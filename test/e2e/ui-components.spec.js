@@ -37,6 +37,9 @@ const fullHeightPageRoutes = [
     '/#/radius/radius-config',
     '/#/radius/radius-request-log',
     '/#/radius/radius-session',
+    '/#/hwtacacs/hwtacacs-config',
+    '/#/hwtacacs/hwtacacs-request-log',
+    '/#/hwtacacs/hwtacacs-session',
     '/#/tftp/tftp-config',
     '/#/tftp/tftp-transfer-log',
     '/#/syslog/syslog-config',
@@ -53,6 +56,7 @@ const moduleDefaultRoutes = [
     ['/#/dhcp', '/#/dhcp/dhcp-config'],
     ['/#/ntp', '/#/ntp/ntp-config'],
     ['/#/radius', '/#/radius/radius-config'],
+    ['/#/hwtacacs', '/#/hwtacacs/hwtacacs-config'],
     ['/#/tftp', '/#/tftp/tftp-config'],
     ['/#/syslog', '/#/syslog/syslog-config']
 ];
@@ -346,6 +350,7 @@ test.describe('Custom UI component interactions', () => {
             'DHCP服务器',
             'NTP服务器',
             'RADIUS服务器',
+            'HWTACACS+服务器',
             'TFTP服务器',
             'Syslog服务器'
         ]);

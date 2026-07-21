@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const bgp = require('./bgp');
 const dhcp = require('./dhcp');
 const ftp = require('./ftp');
+const hwtacacs = require('./hwtacacs');
 const native = require('./native');
 const ntp = require('./ntp');
 const radius = require('./radius');
@@ -19,6 +20,7 @@ const featureHandlers = {
     bgp,
     dhcp,
     ftp,
+    hwtacacs,
     native,
     ntp,
     radius,
@@ -45,6 +47,7 @@ class FeaturePageE2eController {
             bgp: bgp.createBgpPageState(),
             dhcp: dhcp.createDhcpPageState(now),
             ftp: ftp.createFtpPageState(this.protocolRoot),
+            hwtacacs: hwtacacs.createHwtacacsPageState(now, this.protocolRoot),
             ntp: ntp.createNtpPageState(now),
             radius: radius.createRadiusPageState(now, this.protocolRoot),
             rpki: rpki.createRpkiPageState(),

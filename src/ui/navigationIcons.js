@@ -26,6 +26,7 @@ export const moduleNavigationIcons = Object.freeze({
     dhcp: WifiOutlined,
     ntp: ClockCircleOutlined,
     radius: KeyOutlined,
+    hwtacacs: CloudServerOutlined,
     tftp: SwapOutlined,
     syslog: FileTextOutlined
 });

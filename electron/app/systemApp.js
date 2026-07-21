@@ -21,6 +21,7 @@ const SnmpApp = require('./snmpApp');
 const DhcpApp = require('./dhcpApp');
 const NtpApp = require('./ntpApp');
 const RadiusApp = require('./radiusApp');
+const HwtacacsApp = require('./hwtacacsApp');
 const TftpApp = require('./tftpApp');
 const SyslogApp = require('./syslogApp');
 const AppUpdater = require('./updater');
@@ -70,6 +71,7 @@ class SystemApp {
         this.dhcpApp = new DhcpApp(ipc, this.programStore);
         this.ntpApp = new NtpApp(ipc, this.programStore);
         this.radiusApp = new RadiusApp(ipc, this.programStore);
+        this.hwtacacsApp = new HwtacacsApp(ipc, this.programStore);
         this.tftpApp = new TftpApp(ipc, this.programStore);
         this.syslogApp = new SyslogApp(ipc, this.programStore);
         this.updaterApp = new AppUpdater(ipc, win);
@@ -204,6 +206,7 @@ class SystemApp {
                 this.dhcpApp,
                 this.ntpApp,
                 this.radiusApp,
+                this.hwtacacsApp,
                 this.tftpApp,
                 this.syslogApp,
                 this.toolsApp
@@ -650,6 +653,7 @@ class SystemApp {
             this.dhcpApp,
             this.ntpApp,
             this.radiusApp,
+            this.hwtacacsApp,
             this.tftpApp,
             this.syslogApp
         ].forEach(appInstance => this.applyLogLevelToApp(appInstance));
@@ -788,6 +792,7 @@ class SystemApp {
         const isSnmpRunning = this.snmpApp.getSnmpRunning();
         const isNtpRunning = this.ntpApp.getNtpRunning();
         const isRadiusRunning = this.radiusApp.getRadiusRunning();
+        const isHwtacacsRunning = this.hwtacacsApp.getHwtacacsRunning();
         const isTftpRunning = this.tftpApp.getTftpRunning();
         const isSyslogRunning = this.syslogApp.getSyslogRunning();
         const isApiRunning = this.externalApiServer.getRunning();
@@ -801,6 +806,7 @@ class SystemApp {
             isSnmpRunning ||
             isNtpRunning ||
             isRadiusRunning ||
+            isHwtacacsRunning ||
             isTftpRunning ||
             isSyslogRunning ||
             isApiRunning ||
@@ -838,6 +844,9 @@ class SystemApp {
                 }
                 if (isRadiusRunning) {
                     await this.radiusApp.handleStopRadius();
+                }
+                if (isHwtacacsRunning) {
+                    await this.hwtacacsApp.handleStop();
                 }
                 if (isTftpRunning) {
                     await this.tftpApp.handleStopTftp();

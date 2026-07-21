@@ -81,6 +81,7 @@
         "mock:bgp": "node scripts/mockBgpClient.js",
         "mock:bmp": "node scripts/mockBmpClient.js",
         "mock:radius": "node scripts/mockRadiusClient.js",
+        "mock:hwtacacs": "node scripts/mockHwtacacsClient.js",
         "mock:ftp": "node scripts/mockFtpClient.js",
         "mock:tftp": "node scripts/mockTftpClient.js",
         "mock:tcp": "node scripts/mockTcpServer.js",

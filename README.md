@@ -19,6 +19,7 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 - [DHCP 服务器](docs/DHCP_SERVER.md)：DHCPv4/DHCPv6 地址分配、租约列表和测试脚本。
 - [NTP 服务器](docs/NTP_SERVER.md)：本地 NTP 响应、时间参数配置和请求日志。
 - [RADIUS 服务器](docs/RADIUS_SERVER.md)：RADIUS 认证、计费、动态授权、请求日志和会话状态。
+- [HWTACACS+ 服务器](docs/HWTACACS_SERVER.md)：TACACS+ 认证、命令授权、计费、请求日志和会话状态。
 - [TFTP 服务器](docs/TFTP_SERVER.md)：TFTP 上传/下载、选项协商和传输日志。
 - [Syslog 服务器](docs/SYSLOG_SERVER.md)：UDP/TCP Syslog 接收、RFC3164/RFC5424 解析、消息日志和详情查看。
 
@@ -129,6 +130,7 @@ NetNexus/
 - [DHCP 服务器](docs/DHCP_SERVER.md)
 - [NTP 服务器](docs/NTP_SERVER.md)
 - [RADIUS 服务器](docs/RADIUS_SERVER.md)
+- [HWTACACS+ 服务器](docs/HWTACACS_SERVER.md)
 - [TFTP 服务器](docs/TFTP_SERVER.md)
 - [Syslog 服务器](docs/SYSLOG_SERVER.md)
 - [工具集合](docs/TOOLS.md)

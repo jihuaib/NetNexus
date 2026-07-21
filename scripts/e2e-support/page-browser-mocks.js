@@ -2,6 +2,7 @@ const { buildFeaturePageBrowserMockScript } = require('./common');
 const { bgpPageApiScript } = require('./bgp');
 const { dhcpPageApiScript } = require('./dhcp');
 const { ftpPageApiScript } = require('./ftp');
+const { hwtacacsPageApiScript } = require('./hwtacacs');
 const { nativePageApiScript } = require('./native');
 const { ntpPageApiScript } = require('./ntp');
 const { radiusPageApiScript } = require('./radius');
@@ -20,6 +21,7 @@ const featurePageBrowserMockScript = buildFeaturePageBrowserMockScript([
     snmpPageApiScript,
     ntpPageApiScript,
     radiusPageApiScript,
+    hwtacacsPageApiScript,
     tftpPageApiScript,
     syslogPageApiScript,
     bgpPageApiScript
