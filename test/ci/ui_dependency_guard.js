@@ -148,7 +148,7 @@ const settingsPageSources = new Map(
     ])
 );
 const expectedSettingsItemCounts = new Map([
-    ['GeneralSettings.vue', 2],
+    ['GeneralSettings.vue', 4],
     ['ToolsSettings.vue', 2],
     ['FtpSettings.vue', 1],
     ['ApiSettings.vue', 5],

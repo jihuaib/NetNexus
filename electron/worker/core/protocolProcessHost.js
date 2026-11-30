@@ -3,6 +3,7 @@ const { EventEmitter } = require('node:events');
 const { StringDecoder } = require('node:string_decoder');
 const logger = require('../../log/logger');
 const { writeProtocolOutput } = require('../../log/protocolOutputLogger');
+const { LOG_FILE_SETTINGS_ENV, LOG_FILE_SETTINGS_MESSAGE } = require('../../log/fileLogPolicy');
 const {
     PROTOCOL_PROCESS_IPC_CODEC,
     PROTOCOL_PROCESS_IPC_CODEC_ENV,
@@ -51,12 +52,21 @@ class ProtocolProcessHost extends EventEmitter {
         // attached its listener. Owners still receive the same error event.
         this.on('error', () => {});
         this.start(options);
+        this.unsubscribeFileSettings = logger.onFileSettingsChange(settings => {
+            if (!this.runtime || this.terminating) return;
+            try {
+                this.postMessage({ type: LOG_FILE_SETTINGS_MESSAGE, settings });
+            } catch (error) {
+                logger.warn(`同步日志文件设置到协议进程失败: ${error.message}`);
+            }
+        });
     }
 
     start(options) {
         const utilityProcess = resolveUtilityProcess(options.utilityProcess);
         const environment = {
             ...process.env,
+            [LOG_FILE_SETTINGS_ENV]: JSON.stringify(logger.getFileSettings()),
             NETNEXUS_PROTOCOL_SERVICE: this.serviceName
         };
         // A nested host chooses its own transport rather than inheriting the
@@ -110,6 +120,8 @@ class ProtocolProcessHost extends EventEmitter {
         this.exitCode = Number.isInteger(code) ? code : this.exitSignal ? 1 : 0;
         this.lastPid = runtime?.pid || this.lastPid;
         this.runtime = null;
+        this.unsubscribeFileSettings?.();
+        this.unsubscribeFileSettings = null;
         this.clearTerminationTimers();
         this.resolveExit(this.exitCode);
         this.emit('exit', this.exitCode, this.exitSignal);

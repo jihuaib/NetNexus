@@ -3,6 +3,7 @@ const { app, dialog, BrowserWindow } = require('electron');
 const Store = require('electron-store');
 const { successResponse, errorResponse } = require('../utils/responseUtils');
 const logger = require('../log/logger');
+const { normalizeLogFileSettings } = require('../../shared/logSettings');
 const {
     DEFAULT_LOG_SETTINGS,
     DEFAULT_TOOLS_SETTINGS,
@@ -377,14 +378,12 @@ class SystemApp {
         try {
             const logLevel = settings.logLevel || DEFAULT_LOG_SETTINGS.logLevel;
             const normalizedSettings = {
-                ...settings
+                ...settings,
+                ...normalizeLogFileSettings(settings)
             };
             delete normalizedSettings.logLevel;
-            if (Object.keys(normalizedSettings).length > 0) {
-                this.store.set(this.generalSettingsFileKey, normalizedSettings);
-            } else {
-                this.store.delete(this.generalSettingsFileKey);
-            }
+            this.store.set(this.generalSettingsFileKey, normalizedSettings);
+            logger.setFileSettings(normalizedSettings);
             this.applyLogLevel(logLevel);
             return successResponse(null, 'Settings saved successfully');
         } catch (error) {
@@ -399,6 +398,7 @@ class SystemApp {
             return successResponse(
                 {
                     ...(settings || {}),
+                    ...normalizeLogFileSettings(settings),
                     logLevel: this.currentLogLevel
                 },
                 'Settings loaded successfully'
@@ -735,7 +735,8 @@ class SystemApp {
 
     async loadSettings() {
         this.updateStartupProgress(50, '正在加载基础设置...');
-        this.purgeStoredLogLevel();
+        const generalSettings = this.purgeStoredLogLevel();
+        logger.setFileSettings(normalizeLogFileSettings(generalSettings));
 
         // 日志级别不再持久化，启动时固定关闭。设置页保存后仅当前运行期间生效。
         this.applyLogLevel(DEFAULT_LOG_SETTINGS.logLevel);

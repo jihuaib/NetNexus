@@ -21,10 +21,10 @@ function getSqliteLogger() {
     });
     Object.assign(dedicatedLogger.transports.file, {
         level: 'debug',
-        maxSize: 5 * 1024 * 1024,
         format: runtimeLogger.transports.file.format,
         resolvePathFn: () => logPath
     });
+    dedicatedLogger.transports.file = logger.registerFileTransport(dedicatedLogger.transports.file);
     sqliteLogger = dedicatedLogger;
     return sqliteLogger;
 }

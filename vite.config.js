@@ -23,7 +23,8 @@ export default defineConfig({
                         '/shared/bgpExtendedCommunities.js',
                         '/shared/bgpRouteDistinguisher.js',
                         '/shared/bgpAttributeConditions.js',
-                        '/shared/bgpEvpnSrv6.js'
+                        '/shared/bgpEvpnSrv6.js',
+                        '/shared/logSettings.js'
                     ].some(path => filename.endsWith(path))
                 ) {
                     return transformWithEsbuild(code, id, { format: 'esm', loader: 'js' });

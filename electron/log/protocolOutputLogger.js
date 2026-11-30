@@ -25,10 +25,10 @@ function writeProtocolOutput(serviceName, level, message) {
         });
         Object.assign(outputLogger.transports.file, {
             level: 'debug',
-            maxSize: 5 * 1024 * 1024,
             format: runtimeLogger.transports.file.format,
             resolvePathFn: () => logPath
         });
+        outputLogger.transports.file = logger.registerFileTransport(outputLogger.transports.file);
         outputLoggers.set(suffix, outputLogger);
     }
 

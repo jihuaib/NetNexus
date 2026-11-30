@@ -1,5 +1,8 @@
 const log = require('electron-log');
 const path = require('path');
+const { BroadcastChannel } = require('worker_threads');
+const { normalizeLogFileSettings } = require('../../shared/logSettings');
+const { LOG_FILE_SETTINGS_ENV, configureFileTransport } = require('./fileLogPolicy');
 
 let isMainThread = true;
 let threadId = 0;
@@ -14,8 +17,6 @@ try {
 }
 
 // 配置 electron-log
-log.transports.file.maxSize = 5 * 1024 * 1024; // 5MB
-log.transports.file.maxFiles = 3; // 最多保留3个日志文件
 const protocolServiceName = process.env.NETNEXUS_PROTOCOL_SERVICE;
 if (protocolServiceName) {
     const logSuffix = protocolServiceName
@@ -45,6 +46,63 @@ class Logger {
     constructor() {
         this.logger = log;
         this.logLevel = LOG_LEVEL_OFF;
+        this.fileTransports = new Map();
+        this.fileSettingsListeners = new Set();
+        let inheritedSettings;
+        try {
+            inheritedSettings = JSON.parse(process.env[LOG_FILE_SETTINGS_ENV] || '{}');
+        } catch (_error) {
+            inheritedSettings = {};
+        }
+        this.fileSettings = normalizeLogFileSettings(inheritedSettings);
+        process.env[LOG_FILE_SETTINGS_ENV] = JSON.stringify(this.fileSettings);
+        this.logger.transports.file = this.registerFileTransport(this.logger.transports.file);
+
+        if (typeof BroadcastChannel === 'function') {
+            this.fileSettingsChannel = new BroadcastChannel(`netnexus-log-file-settings-${process.pid}`);
+            this.fileSettingsChannel.unref();
+            this.fileSettingsChannel.onmessage = ({ data }) => {
+                if (data?.request) {
+                    if (isMainThread) this.fileSettingsChannel.postMessage({ settings: this.getFileSettings() });
+                } else if (data?.settings) {
+                    this.setFileSettings(data.settings, false);
+                }
+            };
+            // Close the worker startup race between copying its environment and
+            // subscribing to live updates from the process's main thread.
+            if (!isMainThread) this.fileSettingsChannel.postMessage({ request: true });
+        }
+    }
+
+    registerFileTransport(transport) {
+        if (!this.fileTransports.has(transport)) {
+            const configured = configureFileTransport(transport, this.fileSettings);
+            this.fileTransports.set(configured.transport, configured.update);
+            return configured.transport;
+        }
+        return transport;
+    }
+
+    getFileSettings() {
+        return { ...this.fileSettings };
+    }
+
+    setFileSettings(settings, broadcast = true) {
+        const normalizedSettings = normalizeLogFileSettings(settings);
+        const changed = Object.keys(normalizedSettings).some(key => normalizedSettings[key] !== this.fileSettings[key]);
+        if (!changed) return this.getFileSettings();
+
+        this.fileSettings = normalizedSettings;
+        process.env[LOG_FILE_SETTINGS_ENV] = JSON.stringify(normalizedSettings);
+        this.fileTransports.forEach(update => update(normalizedSettings));
+        if (broadcast) this.fileSettingsChannel?.postMessage({ settings: this.getFileSettings() });
+        this.fileSettingsListeners.forEach(listener => listener(this.getFileSettings()));
+        return this.getFileSettings();
+    }
+
+    onFileSettingsChange(listener) {
+        this.fileSettingsListeners.add(listener);
+        return () => this.fileSettingsListeners.delete(listener);
     }
 
     normalizeLevel(level) {

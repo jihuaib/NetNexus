@@ -35,7 +35,7 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <nn-settings-section title="日志" description="控制主进程及协议服务的运行日志级别。">
+        <nn-settings-section title="日志" description="控制运行日志级别、单个文件大小和保留文件数量。">
             <nn-settings-item
                 title="日志级别"
                 description="高频场景建议保持关闭或警告"
@@ -52,6 +52,42 @@
                     </nn-select>
                 </template>
             </nn-settings-item>
+            <nn-settings-item
+                title="单个日志文件大小（MB）"
+                description="1–1024 MB，达到上限后自动轮转；保存后立即生效并保留配置"
+                label-for="general-log-max-size"
+                align="center"
+                :actions-width="240"
+            >
+                <template #actions>
+                    <nn-input-number
+                        id="general-log-max-size"
+                        v-model:value="settingsForm.logMaxSizeMb"
+                        :min="LOG_FILE_LIMITS.logMaxSizeMb.min"
+                        :max="LOG_FILE_LIMITS.logMaxSizeMb.max"
+                        :precision="0"
+                        style="width: 100%"
+                    />
+                </template>
+            </nn-settings-item>
+            <nn-settings-item
+                title="最多保留日志文件数"
+                description="每组日志保留 1–100 个文件，包含当前文件；超出后删除最旧文件"
+                label-for="general-log-max-files"
+                align="center"
+                :actions-width="240"
+            >
+                <template #actions>
+                    <nn-input-number
+                        id="general-log-max-files"
+                        v-model:value="settingsForm.logMaxFiles"
+                        :min="LOG_FILE_LIMITS.logMaxFiles.min"
+                        :max="LOG_FILE_LIMITS.logMaxFiles.max"
+                        :precision="0"
+                        style="width: 100%"
+                    />
+                </template>
+            </nn-settings-item>
         </nn-settings-section>
 
         <div class="settings-page-actions">
@@ -64,15 +100,17 @@
     import { ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_LOG_SETTINGS } from '../../const/toolsConst';
+    import logSettings from '../../../shared/logSettings';
     import { APP_THEME_PRESET_OPTIONS, DEFAULT_THEME_PRESET, normalizeThemePreset } from 'netnexus-ui/theme';
     import { CheckCircleOutlined } from 'netnexus-ui/icons';
     import { getThemeState, setThemePreset } from '../../utils/themeManager';
 
     const { themePreset } = getThemeState();
+    const { LOG_FILE_LIMITS, normalizeLogFileSettings } = logSettings;
     const themePresetOptions = APP_THEME_PRESET_OPTIONS;
     const settingsForm = ref({
         themePreset: normalizeThemePreset(themePreset.value, DEFAULT_THEME_PRESET),
-        logLevel: DEFAULT_LOG_SETTINGS.logLevel
+        ...DEFAULT_LOG_SETTINGS
     });
 
     // 获取设置
@@ -82,6 +120,7 @@
             if (settings.status === 'success' && settings.data) {
                 settingsForm.value = {
                     ...DEFAULT_LOG_SETTINGS,
+                    ...normalizeLogFileSettings(settings.data),
                     logLevel: settings.data.logLevel || DEFAULT_LOG_SETTINGS.logLevel,
                     themePreset: normalizeThemePreset(settings.data.themePreset, themePreset.value)
                 };
@@ -100,6 +139,14 @@
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
             payload.themePreset = normalizeThemePreset(payload.themePreset);
+            for (const [key, { min, max }] of Object.entries(LOG_FILE_LIMITS)) {
+                if (!Number.isInteger(payload[key]) || payload[key] < min || payload[key] > max) {
+                    notify.error(
+                        `${key === 'logMaxSizeMb' ? '日志文件大小' : '保留日志文件数'}需为 ${min}–${max} 的整数`
+                    );
+                    return;
+                }
+            }
             const result = await window.commonApi.saveGeneralSettings(payload);
             if (result?.status && result.status !== 'success') {
                 throw new Error(result.message || '保存设置失败');

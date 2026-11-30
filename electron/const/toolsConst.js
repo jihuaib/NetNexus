@@ -1,3 +1,5 @@
+const { DEFAULT_LOG_FILE_SETTINGS } = require('../../shared/logSettings');
+
 const PROTOCOL_TYPE = {
     AUTO: 1,
     BGP: 2,
@@ -31,7 +33,8 @@ const DEFAULT_TOOLS_SETTINGS = {
 
 // 默认日志设置
 const DEFAULT_LOG_SETTINGS = {
-    logLevel: 'off'
+    logLevel: 'off',
+    ...DEFAULT_LOG_FILE_SETTINGS
 };
 
 const LOG_REQ_TYPES = {

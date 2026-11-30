@@ -1,3 +1,5 @@
+import logSettings from '../../shared/logSettings';
+
 // 需要和后台定义保持一致, 后台会
 // 直接使用这个值处理
 export const PROTOCOL_TYPE = {
@@ -32,7 +34,8 @@ export const DEFAULT_TOOLS_SETTINGS = {
 
 // 默认日志设置
 export const DEFAULT_LOG_SETTINGS = {
-    logLevel: 'off'
+    logLevel: 'off',
+    ...logSettings.DEFAULT_LOG_FILE_SETTINGS
 };
 
 export const START_LAYER_NAME = {
