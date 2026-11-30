@@ -1404,7 +1404,7 @@ test.describe('Custom UI component interactions', () => {
                 description: '界面主题与运行日志',
                 root: '.general-settings',
                 layout: '.theme-preset-options',
-                items: 2,
+                items: 4,
                 sections: ['主题', '日志']
             },
             {
