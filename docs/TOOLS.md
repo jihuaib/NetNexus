@@ -27,7 +27,7 @@
 
 ## 报文解析器
 
-解析十六进制报文，并展示协议字段树。
+解析十六进制报文，并展示协议字段树。BGP 的标准 Community 会保留 `ASN:值` 并标注常用公认名称；Extended Community 按完整类型和子类型解码 RT、SoO、链路带宽、Color、封装、起源验证状态及常见 EVPN 属性。未知类型保留原始十六进制值，便于核对设备扩展。
 
 ![报文解析器界面](images/tools/tools_packet_parser.png)
 

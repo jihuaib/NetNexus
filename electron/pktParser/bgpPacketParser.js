@@ -23,7 +23,7 @@ const {
     getBgpAsPathTypeName,
     getBgpAddPathTypeName
 } = require('../utils/bgp/bgpUtils');
-const { extCommunitiesBufferToString } = require('../utils/bgp/bgpEncoding');
+const { parseStandardCommunity, parseExtendedCommunity } = require('../../shared/bgpCommunityParser');
 
 const bgpAddressFamily = require('../utils/bgp/addressFamily');
 
@@ -1265,6 +1265,74 @@ function addAggregatorNode(buffer, attrNode, valueOffset, attrLength, asnSize, n
     aggregatorNode.value = `AS: ${aggregatorAs}, IP: ${aggregatorIp}`;
 }
 
+function addCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd) {
+    const communitiesNode = createTreeNode('Communities', valueOffset, attrValueEnd - valueOffset);
+    attrNode.children.push(communitiesNode);
+    const values = [];
+    let position = valueOffset;
+    while (position + 4 <= attrValueEnd) {
+        const community = parseStandardCommunity(buffer.subarray(position, position + 4));
+        const node = createTreeNode(`Community ${values.length + 1}`, position, 4, community.display);
+        addLeafNode(node, 'High-order', position, 2, buffer.readUInt16BE(position));
+        addLeafNode(node, 'Low-order', position + 2, 2, buffer.readUInt16BE(position + 2));
+        if (community.name) addLeafNode(node, 'Name', position, 4, community.name);
+        if (community.description) addLeafNode(node, 'Description', position, 4, community.description);
+        communitiesNode.children.push(node);
+        values.push(community.display);
+        position += 4;
+    }
+    if (position < attrValueEnd) {
+        addLeafNode(
+            communitiesNode,
+            'Trailing Data',
+            position,
+            attrValueEnd - position,
+            formatHex(buffer, position, attrValueEnd)
+        );
+    }
+    communitiesNode.value = values.join(', ');
+}
+
+function addExtendedCommunityFields(node, community, offset) {
+    const fields = community.fields || {};
+    const wideAdministrator = community.type !== 0 && community.kind !== 'linkBandwidth';
+    const metadata = {
+        globalAdministrator: ['Global Administrator', 2, wideAdministrator ? 4 : 2],
+        localAdministrator: ['Local Administrator', wideAdministrator ? 6 : 4, wideAdministrator ? 2 : 4],
+        administratorType: ['Administrator Type', 0, 1],
+        flags: ['Flags', 2, ['color', 'l2Attributes'].includes(community.kind) ? 2 : 1],
+        color: ['Color', 4, 4],
+        bandwidthBytesPerSecond: ['Bandwidth (bytes/s)', 4, 4],
+        bandwidthBitsPerSecond: ['Bandwidth (bits/s)', 4, 4],
+        tunnelType: ['Tunnel Type', 6, 2],
+        tunnelTypeName: ['Tunnel Type Name', 6, 2],
+        validationState: ['Validation State', 7, 1],
+        validationStateName: ['Validation State Name', 7, 1],
+        sticky: ['Sticky MAC', 2, 1],
+        sequenceNumber: ['Sequence Number', 4, 4],
+        singleActive: ['Single-Active', 2, 1],
+        redundancyMode: ['Redundancy Mode', 2, 1],
+        label: ['MPLS Label', 5, 3],
+        esImport: ['ES-Import Route Target', 2, 6],
+        macAddress: ["Router's MAC", 2, 6],
+        controlWord: ['Control Word', 2, 2],
+        primary: ['Primary', 2, 2],
+        backup: ['Backup', 2, 2],
+        mtu: ['MTU', 4, 2],
+        leaf: ['Leaf', 2, 1]
+    };
+    for (const [key, value] of Object.entries(fields)) {
+        const [label, start, length] = metadata[key] || [key, 0, 8];
+        addLeafNode(node, label, offset + start, length, typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value);
+    }
+    if (community.name) addLeafNode(node, 'Name', offset, 8, community.name);
+    if (community.description) addLeafNode(node, 'Description', offset, 8, community.description);
+    addLeafNode(node, 'Transitive', offset, 1, community.transitive ? 'Yes' : 'No');
+    for (const message of [...(community.warnings || []), ...(community.errors || [])]) {
+        addLeafNode(node, 'Diagnostic', offset, 8, message);
+    }
+}
+
 function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd) {
     const extNode = createTreeNode('Extended Communities', valueOffset, attrValueEnd - valueOffset, '', []);
     attrNode.children.push(extNode);
@@ -1276,11 +1344,10 @@ function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd)
         const commLength = Math.min(8, attrValueEnd - commOffset);
         const commBuffer = buffer.subarray(commOffset, commOffset + commLength);
         let formatted;
+        let community;
         try {
-            formatted =
-                commLength === 8
-                    ? extCommunitiesBufferToString(commBuffer)
-                    : `truncated(${commBuffer.toString('hex')})`;
+            if (commLength === 8) community = parseExtendedCommunity(commBuffer);
+            formatted = community ? community.formatted : `truncated(${commBuffer.toString('hex')})`;
         } catch (_error) {
             formatted = `unknown(${commBuffer.toString('hex')})`;
         }
@@ -1308,6 +1375,7 @@ function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd)
                 formatHex(buffer, commOffset + 2, commOffset + commLength)
             );
         }
+        if (community) addExtendedCommunityFields(commNode, community, commOffset);
         communities.push(formatted);
         commOffset += commLength;
         index += 1;
@@ -1742,37 +1810,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.COMMUNITY: {
-                    const communitiesNode = {
-                        name: 'Communities',
-                        offset: valueOffset,
-                        length: attrLength,
-                        value: '',
-                        children: []
-                    };
-                    attrNode.children.push(communitiesNode);
-
-                    // Each community is 4 bytes (32 bits)
-                    const communityCount = attrLength / 4;
-                    const communities = [];
-
-                    for (let i = 0; i < communityCount; i++) {
-                        const commOffset = valueOffset + i * 4;
-                        const highOrder = buffer.readUInt16BE(commOffset);
-                        const lowOrder = buffer.readUInt16BE(commOffset + 2);
-                        const communityValue = `${highOrder}:${lowOrder}`;
-                        communities.push(communityValue);
-
-                        const communityNode = {
-                            name: `Community ${i + 1}`,
-                            offset: commOffset,
-                            length: 4,
-                            value: communityValue,
-                            children: []
-                        };
-                        communitiesNode.children.push(communityNode);
-                    }
-
-                    communitiesNode.value = communities.join(', ');
+                    addCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd);
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.EXTENDED_COMMUNITIES: {

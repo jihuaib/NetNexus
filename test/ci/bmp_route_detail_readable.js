@@ -120,6 +120,72 @@ for (const value of [
 }
 const legacyStandard = legacy.attributes.find(group => group.title === '标准 Community');
 assert.equal(legacyStandard.tags.length, 2, 'legacy mixed RT/SOO values must be classified as extended communities');
+const communityPolicies = {
+    pathAttributes: [
+        {
+            typeCode: 8,
+            communities: ['65535:0', '65535:666', '65535:6', '65535:7', 'no-export', '65000:123']
+        },
+        {
+            typeCode: 16,
+            extCommunities: [
+                { rawHex: '030b000000000064', formatted: 'unknown(3|11)' },
+                { rawHex: '060000000000002a', formatted: 'unknown(6|0)' },
+                { rawHex: '0601000000000060', formatted: 'unknown(6|1)' },
+                // Historical parsers mislabeled these subtype collisions as RT/SOO.
+                { rawHex: '0602aabbccddeeff', formatted: 'RT 2864434397:61183' },
+                { rawHex: '0603aabbccddeeff', formatted: 'SOO 2864434397:61183' },
+                { rawHex: '9902000100000002', formatted: 'RT 65536:2' },
+                'hex:030c000000000008',
+                'hex:430c000000000008'
+            ]
+        }
+    ]
+};
+const policiesBefore = JSON.stringify(communityPolicies);
+const policyDetails = buildReadableRouteDetailModel(communityPolicies);
+const policyText = text(policyDetails.attributes);
+for (const value of [
+    'GRACEFUL_SHUTDOWN',
+    'BLACKHOLE',
+    'LLGR_STALE',
+    'NO_LLGR',
+    'NO_EXPORT',
+    '65535:666',
+    '65000:123',
+    '颜色值',
+    '100',
+    'MAC 迁移序号',
+    '42',
+    'MPLS 标签',
+    'aa:bb:cc:dd:ee:ff',
+    'VXLAN',
+    '兼容性提示',
+    'Non-standard'
+]) {
+    assert.ok(policyText.includes(value), `community meaning or field is missing: ${value}`);
+}
+assert.ok(!policyText.includes('2864434397:61183'), 'stored EVPN values must override stale RT/SOO interpretation');
+assert.ok(!policyText.includes('65536:2'), 'unknown type must not inherit an unrelated RT subtype interpretation');
+assert.ok(policyDetails.attributes.some(group => group.title.includes('ES-Import RT')));
+assert.ok(policyDetails.attributes.some(group => group.title === '路由器 MAC'));
+assert.ok(policyDetails.attributes.some(group => group.raw === '9902000100000002'));
+assert.equal(
+    JSON.stringify(communityPolicies),
+    policiesBefore,
+    'historical community decoding must not mutate snapshots'
+);
+for (const rawHex of ['40040000bf800000', '000400007fc00000', '000400007f800000']) {
+    const invalidBandwidth = { pathAttributes: [{ typeCode: 16, extCommunities: [{ rawHex }] }] };
+    const before = JSON.stringify(invalidBandwidth);
+    const detail = buildReadableRouteDetailModel(invalidBandwidth).attributes[0];
+    assert.equal(detail.raw, rawHex, 'invalid IEEE bandwidth encoding remains available as original bytes');
+    assert.ok(detail.items.some(item => item.label === '解析状态' && item.value === '无效'));
+    assert.ok(detail.items.some(item => item.label === '解析说明' && item.value.length));
+    assert.equal(detail.tags.length, 0, 'invalid bandwidth must not appear as an ordinary parsed value');
+    assert.ok(!detail.items.some(item => item.label.startsWith('带宽（')));
+    assert.equal(JSON.stringify(invalidBandwidth), before, 'invalid bandwidth decoding must not mutate raw snapshots');
+}
 const legacyPathBytes = Buffer.concat([
     pathAttribute(2, Buffer.concat([Buffer.from([2, 2]), builders.u16(65000), builders.u16(23456)])),
     pathAttribute(17, Buffer.concat([Buffer.from([2, 1]), builders.u32(70000)]), 0xc0)

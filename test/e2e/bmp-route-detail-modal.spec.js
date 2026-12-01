@@ -442,6 +442,50 @@ test('Route Lens opens the shared modal and preserves route plus client/session 
     await expect(page.locator('.nn-drawer-content:visible')).toHaveCount(0);
 });
 
+test('shows common community meanings and decoded EVPN fields from historical raw values', async ({
+    page
+}, testInfo) => {
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    const { fullRoutes, release } = await installMock(page, 'session');
+    fullRoutes[0].pathAttributes = [
+        { typeCode: 8, communities: ['65535:0', '65535:666', '65535:65281', '65000:123'] },
+        {
+            typeCode: 16,
+            extCommunities: [
+                { rawHex: '030b000000000064', formatted: 'unknown(3|11)' },
+                { rawHex: '060000000000002a', formatted: 'unknown(6|0)' },
+                { rawHex: '0602aabbccddeeff', formatted: 'RT 2864434397:61183' },
+                { rawHex: '0603aabbccddeeff', formatted: 'SOO 2864434397:61183' },
+                { rawHex: '000400007fc00000', formatted: 'unknown(0|4)' }
+            ]
+        }
+    ];
+    release();
+    const clientKey = encodeURIComponent(`source:${CLIENT.persistentSourceId}`);
+    await page.goto(`/#/monitor/bmp-client?clientKey=${clientKey}&view=session`);
+    await page.getByTestId('bmp-session-route-detail').click();
+    const modal = page.getByTestId('bmp-route-detail-modal');
+    await modal.getByRole('tab', { name: 'BGP 属性', exact: true }).click();
+    const attributes = modal.getByTestId('bmp-route-detail-attributes');
+    await expectDetailTables(attributes);
+    for (const value of ['GRACEFUL_SHUTDOWN', 'BLACKHOLE', 'NO_EXPORT', '65535:666', '65000:123', 'aa:bb:cc:dd:ee:ff'])
+        await expect(attributes).toContainText(value);
+    await expect(attributes.getByRole('row').filter({ hasText: '颜色值' })).toContainText('100');
+    await expect(attributes.getByRole('row').filter({ hasText: 'MAC 迁移序号' })).toContainText('42');
+    await expect(attributes).toContainText('以太网段导入（ES-Import RT）');
+    await expect(attributes).toContainText('路由器 MAC');
+    await expect(attributes).not.toContainText('2864434397:61183');
+    await expect(attributes.getByRole('row').filter({ hasText: '解析状态' })).toContainText('无效');
+    await expect(attributes.getByRole('row').filter({ hasText: '解析说明' })).toContainText('finite non-negative');
+    await expect(attributes).not.toContainText('NaN bytes/s');
+    await page.screenshot({
+        path: testInfo.outputPath('common-community-meanings.png'),
+        fullPage: true,
+        animations: 'disabled'
+    });
+    await expectOriginalJson(modal, fullRoutes[0]);
+});
+
 test('shows every parsed community tag in its table row without expansion', async ({ page }, testInfo) => {
     const { fullRoutes, release } = await installMock(page, 'session');
     Object.assign(

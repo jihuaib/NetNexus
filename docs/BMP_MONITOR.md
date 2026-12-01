@@ -150,13 +150,17 @@ Session RIB 路由详情：
 Session、Loc-RIB 和路由追踪共用固定高度的路由详情弹窗，保留以下四个页签：
 
 - **路由概览**：顶部保留地址族、路由身份和四个摘要卡片，分别展示路由状态、解析状态、路径状态信息和路由属性数量；下方以表格展示路由来源、RIB 阶段和观测生命周期，并保留 Path Marking 提示。
-- **BGP 属性**：以表格展示路径属性的解析值，包括路由来源、下一跳、本地优先级、MED、AS 路径、Community、聚合与隧道信息。标准 Community 显示约定名称，扩展 Community 显示 Route Target、Site of Origin 等含义。
+- **BGP 属性**：以表格展示路径属性的解析值，包括路由来源、下一跳、本地优先级、MED、AS 路径、Community、聚合与隧道信息。标准 Community 保留原始数值并显示 NO_EXPORT、BLACKHOLE、GRACEFUL_SHUTDOWN 等约定名称与说明；普通数值的策略含义仍由运营者定义。扩展 Community 区分完整类型，解析 Route Target、Site of Origin、链路带宽、Color、封装、起源验证以及常用 EVPN 标记，并显示 MAC、迁移序号、标签、MTU 等字段。已保存的原始扩展团体也会按当前解码器展示；无法识别的值在原始数据中保留，不推断其策略含义。
 - **NLRI / TLV**：按地址族展示前缀、RD、MPLS 标签、EVPN 的 MAC/VNI、FlowSpec 匹配规则、BGP-LS 描述符和 Route Monitoring TLV。
 - **原始数据**：完整详情 JSON，进入该页签时才加载，保留原始字段和值。
 
 概览不再重复展示下一跳、本地优先级、MED 和 AS 路径，可在“BGP 属性”页签查看。来源与观测信息、BGP 属性和 NLRI / TLV 的解析明细使用表格，保留解析错误和告警；没有解码结果的原始字节不作为字段值展示。字段内不提供原始编码展开，完整 JSON 仍可在“原始数据”页签查看。
 
 ![BMP 路由完整属性](images/bmp/bmp-route-detail-attributes.png)
+
+常用 Community 与 EVPN 扩展团体解析示例：
+
+![BMP 路由团体属性解析](images/bmp/bmp-route-communities.png)
 
 后续上报会保存原先未进入详情的路径属性；历史记录中未保存的属性需要设备重新上报后才能补齐。MP_REACH/MP_UNREACH 的已解析属性字段在 BGP 属性分组中展示，当前路由的 NLRI 单独展示，不混入同一 UPDATE 内其他路由。
 

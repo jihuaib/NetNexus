@@ -1,4 +1,7 @@
 import ipaddr from 'ipaddr.js';
+import communityParser from '../../../shared/bgpCommunityParser';
+
+const { parseStandardCommunity, parseExtendedCommunity } = communityParser;
 
 const FIELD_LABELS = {
     origin: 'Origin',
@@ -531,13 +534,6 @@ const MVPN_ROUTE_NAMES = {
     6: '共享组播树加入',
     7: '源组播树加入'
 };
-// RFC 1997 well-known communities. Other values remain operator-defined.
-const WELL_KNOWN_COMMUNITIES = {
-    '65535:65281': ['NO_EXPORT', '不向本 AS 或本 AS 联邦之外发布'],
-    '65535:65282': ['NO_ADVERTISE', '不向任何 BGP 邻居发布'],
-    '65535:65283': ['NO_EXPORT_SUBCONFED', '不向其他 AS 发布，包括同一联邦中的其他成员 AS']
-};
-
 const hasReadableValue = value => value !== undefined && value !== null && value !== '';
 const readableScalar = value => (typeof value === 'boolean' ? (value ? '是' : '否') : String(value));
 const card = (key, title, description = '') => ({ key, title, description, items: [], tags: [] });
@@ -660,12 +656,12 @@ function communityText(entry) {
     const raw = typeof entry === 'object' ? (entry.formatted ?? entry.value) : entry;
     if (!hasReadableValue(raw) || !['number', 'string'].includes(typeof raw)) return '';
     if (typeof raw === 'number' && (!Number.isInteger(raw) || raw < 0 || raw > 0xffffffff)) return '';
-    const value = typeof raw === 'number' ? `${Math.floor(raw / 65536)}:${raw % 65536}` : String(raw);
-    const named = Object.entries(WELL_KNOWN_COMMUNITIES).find(
-        ([, [name]]) => name === value.toUpperCase().replace(/-/gu, '_')
-    );
-    const known = WELL_KNOWN_COMMUNITIES[value] || named?.[1];
-    return known ? `${known[0]}（${known[1]}）` : value;
+    try {
+        const community = parseStandardCommunity(raw);
+        return community.name ? `${community.display}（${community.description}）` : community.formatted;
+    } catch (_error) {
+        return typeof raw === 'number' ? `${Math.floor(raw / 65536)}:${raw % 65536}` : String(raw);
+    }
 }
 
 function ipv4Words(raw, single = false) {
@@ -704,12 +700,51 @@ function splitLegacyCommunities(value) {
 
 function formatExtendedCommunity(entry) {
     if (!entry || (typeof entry !== 'string' && typeof entry !== 'object')) return { type: 'other', text: '', raw: '' };
-    const bytes = hexBytes(entry.rawHex || entry.rawValueHex || '');
-    if (bytes?.length === 8 && [0, 1, 2].includes(bytes[0]) && [2, 3].includes(bytes[1])) {
-        // RFC 4360/5668: AS2 uses 2+4 bytes, IPv4 and AS4 use 4+2.
-        const admin = bytes[0] === 1 ? bytes.slice(2, 6).join('.') : unsignedBytes(bytes, 2, bytes[0] === 0 ? 2 : 4);
-        const local = unsignedBytes(bytes, bytes[0] === 0 ? 4 : 6, bytes[0] === 0 ? 4 : 2);
-        return { type: bytes[1] === 2 ? 'rt' : 'soo', text: `${admin}:${local}` };
+    const raw =
+        typeof entry === 'string' && /^(?:hex:)?[0-9a-f]{16}$/iu.test(entry)
+            ? entry.replace(/^hex:/iu, '')
+            : entry.rawHex || entry.rawValueHex || '';
+    if (raw) {
+        try {
+            // Re-decode snapshots too: older parsers could mistake EVPN type
+            // 0x06/subtype 0x02 for the RT subtype in a different namespace.
+            const decoded = parseExtendedCommunity(raw);
+            if (!decoded.recognized) return { type: 'other', text: '', raw };
+            if (decoded.valid === false)
+                return {
+                    type: decoded.kind,
+                    name: decoded.name,
+                    description: '该扩展 Community 的编码值无效，原始数据已保留。',
+                    invalid: true,
+                    errors: decoded.errors || ['扩展 Community 解码失败'],
+                    warnings: decoded.warnings,
+                    raw
+                };
+            const match = /^(RT|SOO)\s+(.+)$/iu.exec(decoded.formatted);
+            if (match) return { type: match[1].toLowerCase(), text: match[2], warnings: decoded.warnings };
+            if (decoded.kind === 'encapsulation')
+                return {
+                    type: 'encapsulation',
+                    text: decoded.fields.tunnelTypeName || decoded.formatted,
+                    warnings: decoded.warnings
+                };
+            if (decoded.kind === 'originValidation')
+                return {
+                    type: 'validation',
+                    text: decoded.fields.validationStateName || decoded.formatted,
+                    warnings: decoded.warnings
+                };
+            return {
+                type: decoded.kind,
+                text: decoded.formatted,
+                name: decoded.name,
+                description: decoded.description,
+                fields: decoded.fields,
+                warnings: decoded.warnings
+            };
+        } catch (_error) {
+            return { type: 'other', text: '', raw };
+        }
     }
     if (entry.encapsulation)
         return {
@@ -737,18 +772,57 @@ function extendedCommunityCards(attribute, key) {
         soo: ['路由来源站点（SOO）', '标识路由源站点，帮助避免 VPN 站点之间的路由环路。'],
         encapsulation: ['封装方式', '对端为这条路由通告的隧道封装。'],
         validation: ['路由起源验证', '设备附带的起源验证结果。'],
+        linkBandwidth: ['链路带宽', '用于通告链路带宽，支持按带宽分配流量。'],
+        color: ['路由颜色（Color）', '用于将路由与相应的传输策略关联。'],
+        macMobility: ['MAC 迁移', '携带 MAC 迁移序号与静态绑定标记。'],
+        esiLabel: ['以太网段标签（ESI Label）', '携带以太网段标签和冗余模式。'],
+        esImport: ['以太网段导入（ES-Import RT）', '用于识别应导入以太网段路由的对端。'],
+        routerMac: ['路由器 MAC', '携带 EVPN 路由器的 MAC 地址。'],
+        l2Attributes: ['二层属性', '携带二层服务的 MTU 和转发标记。'],
+        eTree: ['以太网树（E-Tree）', '携带 E-Tree 叶节点标记与标签。'],
         other: ['扩展 Community', '设备携带的扩展策略标记。']
+    };
+    const fieldLabels = {
+        globalAdministrator: '全局管理员（AS）',
+        bandwidthBytesPerSecond: '带宽（字节/秒）',
+        bandwidthBitsPerSecond: '带宽（比特/秒）',
+        color: '颜色值',
+        flags: '标记位',
+        sticky: '静态 MAC 绑定',
+        sequenceNumber: 'MAC 迁移序号',
+        singleActive: '单活模式',
+        redundancyMode: '冗余模式',
+        label: 'MPLS 标签',
+        esImport: 'ES-Import 地址',
+        macAddress: '路由器 MAC 地址',
+        controlWord: '携带控制字',
+        primary: '主用路径',
+        backup: '备用路径',
+        mtu: 'MTU',
+        leaf: '叶节点'
     };
     entries.forEach((entry, index) => {
         const formatted = formatExtendedCommunity(entry);
-        const groupKey = formatted.type === 'other' ? `other-${index}` : formatted.type;
+        const grouped = ['rt', 'soo', 'encapsulation', 'validation'].includes(formatted.type);
+        const groupKey = grouped ? formatted.type : `${formatted.type}-${index}`;
         if (!groups.has(groupKey)) {
-            const [title, description] = definitions[formatted.type];
-            groups.set(groupKey, card(`${key}-${groupKey}`, title, description));
+            const [title, description] = definitions[formatted.type] || [formatted.name, formatted.description];
+            groups.set(
+                groupKey,
+                card(`${key}-${groupKey}`, title, formatted.invalid ? formatted.description : description)
+            );
         }
         const group = groups.get(groupKey);
         if (formatted.text) group.tags.push(formatted.text);
         if (formatted.raw) group.raw = formatted.raw;
+        for (const [field, value] of Object.entries(formatted.fields || {})) {
+            if (fieldLabels[field]) addItem(group, fieldLabels[field], value);
+        }
+        if (formatted.invalid) {
+            addItem(group, '解析状态', '无效');
+            addItem(group, '解析说明', formatted.errors);
+        }
+        addItem(group, '兼容性提示', formatted.warnings);
     });
     if (!groups.size) groups.set('empty', card(key, '扩展 Community', '该属性尚无可读的解码结果。'));
     const result = Array.from(groups.values());

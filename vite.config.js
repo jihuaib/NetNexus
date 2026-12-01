@@ -21,6 +21,7 @@ export default defineConfig({
                 if (
                     [
                         '/shared/bgpExtendedCommunities.js',
+                        '/shared/bgpCommunityParser.js',
                         '/shared/bgpRouteDistinguisher.js',
                         '/shared/bgpAttributeConditions.js',
                         '/shared/bgpEvpnSrv6.js',

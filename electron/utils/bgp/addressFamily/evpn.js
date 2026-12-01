@@ -2,6 +2,7 @@ const BgpConst = require('../../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
 const { rdBufferToString } = require('../bgpEncoding');
 const { formatIpAddressList } = require('./common');
+const { getBgpTunnelTypeName } = require('../../../../shared/bgpCommunityParser');
 
 const EVPN_ROUTE_TYPE_NAMES = {
     1: 'Ethernet A-D',
@@ -26,38 +27,6 @@ const BGP_TUNNEL_TYPE = {
     VXLAN_GPE: 12,
     MPLS_IN_UDP: 13,
     GENEVE: 19
-};
-
-const BGP_TUNNEL_TYPE_NAMES = {
-    0: 'Reserved',
-    1: 'L2TPv3 over IP',
-    2: 'GRE',
-    3: 'Transmit tunnel endpoint',
-    4: 'IPsec in Tunnel-mode',
-    5: 'IP in IP tunnel with IPsec Transport Mode',
-    [BGP_TUNNEL_TYPE.MPLS_IN_IP_WITH_IPSEC]: 'MPLS-in-IP tunnel with IPsec Transport Mode',
-    7: 'IP in IP',
-    [BGP_TUNNEL_TYPE.VXLAN]: 'VXLAN',
-    [BGP_TUNNEL_TYPE.NVGRE]: 'NVGRE',
-    [BGP_TUNNEL_TYPE.MPLS]: 'MPLS',
-    [BGP_TUNNEL_TYPE.MPLS_IN_GRE]: 'MPLS in GRE',
-    [BGP_TUNNEL_TYPE.VXLAN_GPE]: 'VXLAN GPE',
-    [BGP_TUNNEL_TYPE.MPLS_IN_UDP]: 'MPLS in UDP',
-    14: 'IPv6 Tunnel',
-    15: 'SR Policy',
-    16: 'Bare',
-    17: 'SR Tunnel',
-    18: 'Cloud Security',
-    [BGP_TUNNEL_TYPE.GENEVE]: 'Geneve',
-    20: 'Any-Encapsulation',
-    21: 'GTP',
-    22: 'Dynamic Path Selection',
-    23: 'Originating PE',
-    24: 'Dynamic Path Selection Policy',
-    25: 'SDWAN-Hybrid',
-    26: 'X-over-UDP',
-    27: 'Distributed Etherlink Switch',
-    28: 'ESP-Protected-Payload'
 };
 
 const EVPN_VNI_TUNNEL_TYPES = new Set([
@@ -288,10 +257,6 @@ const SRV6_ENDPOINT_BEHAVIOR_NAMES = {
     32767: 'The SID defined in [RFC8754]',
     65535: 'Opaque'
 };
-
-function getBgpTunnelTypeName(tunnelType) {
-    return BGP_TUNNEL_TYPE_NAMES[tunnelType] || `Unknown (${tunnelType})`;
-}
 
 function getPmsiTunnelTypeName(tunnelType) {
     return PMSI_TUNNEL_TYPE_NAMES[tunnelType] || `Unknown (${tunnelType})`;

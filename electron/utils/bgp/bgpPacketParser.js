@@ -21,7 +21,7 @@ const {
     getBgpNotificationErrorName,
     getBgpAddPathTypeName
 } = require('./bgpUtils');
-const { extCommunitiesBufferToString } = require('./bgpEncoding');
+const { parseStandardCommunity, parseExtendedCommunity } = require('../../../shared/bgpCommunityParser');
 
 const bgpAddressFamily = require('./addressFamily');
 const MINIMUM_MESSAGE_LENGTHS = { 1: 29, 2: 23, 3: 21, 4: 19, 5: 23 };
@@ -945,14 +945,7 @@ function parseCommunities(buffer) {
     const communities = [];
 
     for (let i = 0; i < buffer.length; i += 4) {
-        const value = buffer.readUInt32BE(i);
-        const highOrder = (value >> 16) & 0xffff;
-        const lowOrder = value & 0xffff;
-
-        communities.push({
-            value,
-            formatted: `${highOrder}:${lowOrder}`
-        });
+        communities.push(parseStandardCommunity(buffer.subarray(i, i + 4)));
     }
 
     return communities;
@@ -972,31 +965,10 @@ function parseExtCommunities(buffer) {
             continue;
         }
 
-        const type = subBuffer[0];
-        const subType = subBuffer[1];
-        const community = {
-            type,
-            subType,
-            rawHex: subBuffer.toString('hex'),
-            valueHex: subBuffer.subarray(2).toString('hex'),
-            valid: true
-        };
-
-        try {
-            community.formatted = extCommunitiesBufferToString(subBuffer);
-        } catch (error) {
-            community.formatted = `unknown(${type}|${subType})`;
-            community.error = error.message;
-        }
-
-        const isEncapsulation =
-            (type === bgpAddressFamily.EXT_COMMUNITY_TYPE_TRANSITIVE_OPAQUE ||
-                type === bgpAddressFamily.EXT_COMMUNITY_TYPE_NON_TRANSITIVE_OPAQUE) &&
-            subType === bgpAddressFamily.EXT_COMMUNITY_SUB_TYPE_ENCAPSULATION;
-        if (isEncapsulation) {
+        const community = parseExtendedCommunity(subBuffer);
+        if (community.kind === 'encapsulation') {
             const tunnelType = subBuffer.readUInt16BE(6);
             community.encapsulation = bgpAddressFamily.buildBgpTunnelEncapsulation(tunnelType, 'extended-community');
-            community.formatted = `Encapsulation ${community.encapsulation.tunnelTypeName} (${tunnelType})`;
         }
 
         extCommunities.push(community);
@@ -1777,7 +1749,7 @@ function getBgpPacketSummary(parsedPacket) {
                         summary += `: ${attr.localPref}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.COMMUNITY) {
                         if (attr.communities) {
-                            summary += `: ${attr.communities.map(c => c.formatted).join(' ')}`;
+                            summary += `: ${attr.communities.map(c => c.display || c.formatted).join(' ')}`;
                         }
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.EXTENDED_COMMUNITIES) {
                         if (attr.extCommunities) {
