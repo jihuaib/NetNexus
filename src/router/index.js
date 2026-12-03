@@ -56,6 +56,10 @@ const RadiusMain = () => import('../view/radius/RadiusMain.vue');
 const RadiusConfig = () => import('../view/radius/RadiusConfig.vue');
 const RadiusRequestLog = () => import('../view/radius/RadiusRequestLog.vue');
 const RadiusSession = () => import('../view/radius/RadiusSession.vue');
+const HwtacacsMain = () => import('../view/hwtacacs/HwtacacsMain.vue');
+const HwtacacsConfig = () => import('../view/hwtacacs/HwtacacsConfig.vue');
+const HwtacacsRequestLog = () => import('../view/hwtacacs/HwtacacsRequestLog.vue');
+const HwtacacsSession = () => import('../view/hwtacacs/HwtacacsSession.vue');
 const TftpMain = () => import('../view/tftp/TftpMain.vue');
 const TftpConfig = () => import('../view/tftp/TftpConfig.vue');
 const TftpTransferLog = () => import('../view/tftp/TftpTransferLog.vue');
@@ -523,6 +527,33 @@ const routes = [
                         path: 'radius-session',
                         name: 'RadiusSession',
                         component: RadiusSession,
+                        meta: { keepAlive: true }
+                    }
+                ]
+            },
+            {
+                path: '/hwtacacs',
+                name: 'HwtacacsMain',
+                component: HwtacacsMain,
+                meta: { keepAlive: true },
+                redirect: '/hwtacacs/hwtacacs-config',
+                children: [
+                    {
+                        path: 'hwtacacs-config',
+                        name: 'HwtacacsConfig',
+                        component: HwtacacsConfig,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'hwtacacs-request-log',
+                        name: 'HwtacacsRequestLog',
+                        component: HwtacacsRequestLog,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'hwtacacs-session',
+                        name: 'HwtacacsSession',
+                        component: HwtacacsSession,
                         meta: { keepAlive: true }
                     }
                 ]

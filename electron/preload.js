@@ -375,6 +375,17 @@ contextBridge.exposeInMainWorld('radiusApi', {
     getSessionList: () => ipcRenderer.invoke('radius:getSessionList')
 });
 
+// HWTACACS+模块
+contextBridge.exposeInMainWorld('hwtacacsApi', {
+    saveConfig: config => ipcRenderer.invoke('hwtacacs:saveConfig', config),
+    getConfig: () => ipcRenderer.invoke('hwtacacs:getConfig'),
+    start: config => ipcRenderer.invoke('hwtacacs:start', config),
+    stop: () => ipcRenderer.invoke('hwtacacs:stop'),
+    getRequestList: () => ipcRenderer.invoke('hwtacacs:getRequestList'),
+    clearRequestHistory: () => ipcRenderer.invoke('hwtacacs:clearRequestHistory'),
+    getSessionList: () => ipcRenderer.invoke('hwtacacs:getSessionList')
+});
+
 // tftp模块
 contextBridge.exposeInMainWorld('tftpApi', {
     saveTftpConfig: config => ipcRenderer.invoke('tftp:saveTftpConfig', config),

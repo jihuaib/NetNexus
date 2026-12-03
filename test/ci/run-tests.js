@@ -32,6 +32,7 @@ const utilityProcessTests = new Set([
     'bmp_reconnect_no_eor_timeout.js',
     'bmp_restart_page_restore.js',
     'log_file_rotation.js',
+    'hwtacacs_protocol.js',
     'mib_source_read.js',
     'protocol_process_transport.js',
     'protocol_service_process_smoke.js',

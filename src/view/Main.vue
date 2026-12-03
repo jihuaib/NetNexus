@@ -222,6 +222,13 @@
             route: '/radius'
         },
         {
+            key: 'HWTACACS+服务器',
+            icon: h(moduleNavigationIcons.hwtacacs),
+            label: 'HWTACACS+',
+            title: 'HWTACACS+服务器',
+            route: '/hwtacacs'
+        },
+        {
             key: 'TFTP服务器',
             icon: h(moduleNavigationIcons.tftp),
             label: 'TFTP',

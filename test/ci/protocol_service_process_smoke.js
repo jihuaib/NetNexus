@@ -14,6 +14,7 @@ const FtpConst = require('../../electron/const/ftpConst');
 const GrpcConst = require('../../electron/const/grpcConst');
 const NtpConst = require('../../electron/const/ntpConst');
 const RadiusConst = require('../../electron/const/radiusConst');
+const HwtacacsConst = require('../../electron/const/hwtacacsConst');
 const RpkiConst = require('../../electron/const/rpkiConst');
 const SnmpConst = require('../../electron/const/snmpConst');
 const SyslogConst = require('../../electron/const/syslogConst');
@@ -393,6 +394,21 @@ function createServiceSpecs() {
             }),
             verify: async (_client, result) => {
                 assert(result.data.authPort > 0, 'RADIUS must bind a real UDP port');
+            }
+        },
+        {
+            serviceName: PROTOCOL_PROCESS_SERVICES.HWTACACS,
+            worker: 'services/hwtacacsWorker.js',
+            startOp: HwtacacsConst.HWTACACS_REQ_TYPES.START_HWTACACS,
+            stopOp: HwtacacsConst.HWTACACS_REQ_TYPES.STOP_HWTACACS,
+            createConfig: async () => ({
+                ...HwtacacsConst.DEFAULT_HWTACACS_CONFIG,
+                bindAddress: '127.0.0.1',
+                port: await getFreeTcpPort(),
+                enableIpv6: false
+            }),
+            verify: async (_client, result) => {
+                assert(result.data.port > 0, 'HWTACACS+ must bind a real TCP port');
             }
         },
         {

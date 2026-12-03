@@ -108,6 +108,7 @@ function verifySystemAppInjection() {
         './dhcpApp',
         './ntpApp',
         './radiusApp',
+        './hwtacacsApp',
         './tftpApp',
         './syslogApp',
         './grpcApp',

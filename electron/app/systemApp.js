@@ -22,6 +22,7 @@ const SnmpApp = require('./snmpApp');
 const DhcpApp = require('./dhcpApp');
 const NtpApp = require('./ntpApp');
 const RadiusApp = require('./radiusApp');
+const HwtacacsApp = require('./hwtacacsApp');
 const TftpApp = require('./tftpApp');
 const SyslogApp = require('./syslogApp');
 const GrpcApp = require('./grpcApp');
@@ -104,6 +105,7 @@ class SystemApp {
         this.dhcpApp = new DhcpApp(ipc, this.programStore);
         this.ntpApp = new NtpApp(ipc, this.programStore);
         this.radiusApp = new RadiusApp(ipc, this.programStore);
+        this.hwtacacsApp = new HwtacacsApp(ipc, this.programStore);
         this.tftpApp = new TftpApp(ipc, this.programStore);
         this.syslogApp = new SyslogApp(ipc, this.programStore, {
             closeMonitorWindows: () => this.monitorWindowManager?.closeByProtocol('syslog')
@@ -266,6 +268,7 @@ class SystemApp {
                 this.dhcpApp,
                 this.ntpApp,
                 this.radiusApp,
+                this.hwtacacsApp,
                 this.tftpApp,
                 this.syslogApp,
                 this.grpcApp,
@@ -677,6 +680,7 @@ class SystemApp {
             this.dhcpApp,
             this.ntpApp,
             this.radiusApp,
+            this.hwtacacsApp,
             this.tftpApp,
             this.syslogApp,
             this.grpcApp,
@@ -814,6 +818,7 @@ class SystemApp {
             dhcp: this.dhcpApp.getDhcpRunning(),
             ntp: this.ntpApp.getNtpRunning(),
             radius: this.radiusApp.getRadiusRunning(),
+            hwtacacs: this.hwtacacsApp.getHwtacacsRunning(),
             tftp: this.tftpApp.getTftpRunning(),
             syslog: this.syslogApp.getSyslogRunning(),
             grpc: this.grpcApp.getGrpcRunning(),
@@ -856,6 +861,7 @@ class SystemApp {
             this.bmpApp.bmpStarting ||
             this.rpkiApp.rpkiStarting ||
             this.radiusApp.radiusStarting ||
+            this.hwtacacsApp.hwtacacsStarting ||
             this.snmpApp.snmpStarting
         ) {
             if (Date.now() >= deadline) {
@@ -891,6 +897,7 @@ class SystemApp {
             this.bmpApp.cancelPendingStart?.();
             this.rpkiApp.cancelPendingStart?.();
             this.radiusApp.cancelPendingStart?.();
+            this.hwtacacsApp.cancelPendingStart?.();
             this.snmpApp.cancelPendingStart?.();
             await run('协议启动任务', () => this.waitForPendingProtocolStarts(), this.pendingStartWaitTimeoutMs + 100);
 
@@ -908,6 +915,7 @@ class SystemApp {
                 ['DHCP', () => this.dhcpApp.getDhcpRunning(), () => this.dhcpApp.handleStopDhcp()],
                 ['NTP', () => this.ntpApp.getNtpRunning(), () => this.ntpApp.handleStopNtp()],
                 ['RADIUS', () => this.radiusApp.getRadiusRunning(), () => this.radiusApp.handleStopRadius()],
+                ['HWTACACS+', () => this.hwtacacsApp.getHwtacacsRunning(), () => this.hwtacacsApp.handleStop()],
                 ['TFTP', () => this.tftpApp.getTftpRunning(), () => this.tftpApp.handleStopTftp()],
                 ['Syslog', () => this.syslogApp.getSyslogRunning(), () => this.syslogApp.handleStopSyslog()],
                 ['gRPC', () => this.grpcApp.hasWorker(), () => this.grpcApp.handleShutdown()]

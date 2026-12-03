@@ -22,6 +22,7 @@ function loadSystemAppClass() {
         './dhcpApp',
         './ntpApp',
         './radiusApp',
+        './hwtacacsApp',
         './tftpApp',
         './syslogApp',
         './grpcApp',

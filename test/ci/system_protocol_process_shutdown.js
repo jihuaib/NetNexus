@@ -17,6 +17,7 @@ function loadSystemApp() {
         './dhcpApp',
         './ntpApp',
         './radiusApp',
+        './hwtacacsApp',
         './tftpApp',
         './syslogApp',
         './grpcApp',
@@ -113,6 +114,15 @@ function createHarness(SystemApp, options = {}) {
         }
     };
     app.tftpApp = protocolApp('Tftp', trace, Boolean(options.tftpRunning));
+    app.hwtacacsApp = {
+        hwtacacsStarting: false,
+        getHwtacacsRunning: () => Boolean(options.hwtacacsRunning),
+        cancelPendingStart() {
+            trace.push('hwtacacs:cancel-start');
+            this.hwtacacsStarting = false;
+        },
+        handleStop: async () => trace.push('Hwtacacs:stop')
+    };
     app.syslogApp = protocolApp('Syslog', trace, Boolean(options.syslogRunning));
     app.grpcApp = {
         hasWorker: () => Boolean(options.grpcRunning),
@@ -143,6 +153,7 @@ async function testFailureIsolation(SystemApp) {
         dhcpRunning: true,
         ntpRunning: true,
         radiusRunning: true,
+        hwtacacsRunning: true,
         tftpRunning: true,
         syslogRunning: true,
         grpcRunning: true
@@ -162,6 +173,7 @@ async function testFailureIsolation(SystemApp) {
         'Dhcp:stop',
         'Ntp:stop',
         'Radius:stop',
+        'Hwtacacs:stop',
         'Tftp:stop',
         'Syslog:stop',
         'Grpc:stop',
@@ -186,6 +198,16 @@ async function testTimeoutContinues(SystemApp) {
     assert(errors.some(entry => entry.name === 'BGP' && entry.error.code === 'SHUTDOWN_TIMEOUT'));
     assert(trace.includes('Ntp:stop'));
     assert(Date.now() - startedAt < 500, 'shutdown must not remain blocked by a hung protocol stop');
+}
+
+async function testHwtacacsRuntimeAndPendingStart(SystemApp) {
+    const { app, trace } = createHarness(SystemApp, { hwtacacsRunning: true });
+    app.hwtacacsApp.hwtacacsStarting = true;
+    assert.equal(app.getRuntimeState().hwtacacs, true);
+    assert.equal(app.hasRunningService(), true, 'HWTACACS+ must participate in the close confirmation');
+    assert.deepEqual(await app.shutdownServices(), []);
+    assert(trace.indexOf('hwtacacs:cancel-start') < trace.indexOf('Hwtacacs:stop'));
+    assert.equal(app.hwtacacsApp.hwtacacsStarting, false);
 }
 
 async function testConcurrentCloseSharesOneRun(SystemApp) {
@@ -227,6 +249,7 @@ async function main() {
     const { SystemApp, dialogStub } = loadSystemApp();
     await testFailureIsolation(SystemApp);
     await testTimeoutContinues(SystemApp);
+    await testHwtacacsRuntimeAndPendingStart(SystemApp);
     await testConcurrentCloseSharesOneRun(SystemApp);
     await testDialogStateIsNotShutdownSnapshot(SystemApp, dialogStub);
     console.log('System protocol-process shutdown lifecycle tests passed');

@@ -33,6 +33,9 @@ const fullHeightPageRoutes = [
     '/#/radius/radius-config',
     '/#/radius/radius-request-log',
     '/#/radius/radius-session',
+    '/#/hwtacacs/hwtacacs-config',
+    '/#/hwtacacs/hwtacacs-request-log',
+    '/#/hwtacacs/hwtacacs-session',
     '/#/tftp/tftp-config',
     '/#/tftp/tftp-transfer-log',
     '/#/syslog/syslog-config'
@@ -48,6 +51,7 @@ const moduleDefaultRoutes = [
     ['/#/dhcp', '/#/dhcp/dhcp-config'],
     ['/#/ntp', '/#/ntp/ntp-config'],
     ['/#/radius', '/#/radius/radius-config'],
+    ['/#/hwtacacs', '/#/hwtacacs/hwtacacs-config'],
     ['/#/tftp', '/#/tftp/tftp-config'],
     ['/#/syslog', '/#/syslog/syslog-config']
 ];
@@ -573,6 +577,7 @@ test.describe('Custom UI component interactions', () => {
             { route: '/#/dhcp/dhcp-config', title: 'DHCP服务器配置', minimumCount: 1 },
             { route: '/#/tftp/tftp-config', title: 'TFTP服务器配置', minimumCount: 1 },
             { route: '/#/ntp/ntp-config', title: 'NTP服务器配置', minimumCount: 2 },
+            { route: '/#/hwtacacs/hwtacacs-config', title: 'HWTACACS+服务器配置', minimumCount: 1 },
             { route: '/#/syslog/syslog-config', title: 'Syslog服务器配置', minimumCount: 1 },
             { route: '/#/rpki/rpki-config', title: 'RPKI服务器配置', minimumCount: 2 }
         ];
@@ -611,6 +616,7 @@ test.describe('Custom UI component interactions', () => {
             'DHCP',
             'NTP',
             'RADIUS',
+            'HWTACACS+',
             'TFTP',
             'Syslog'
         ]);

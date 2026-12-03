@@ -119,6 +119,7 @@
         "mock:bmp:scale": "node scripts/mockBmpScaleClient.js",
         "mock:netconf": "node scripts/mockNetconfServer.js",
         "mock:radius": "node scripts/mockRadiusClient.js",
+        "mock:hwtacacs": "node scripts/mockHwtacacsClient.js",
         "mock:snmp": "node scripts/manual/snmp/snmp_mib_browser_agent.js",
         "mock:ftp": "node scripts/mockFtpClient.js",
         "mock:tftp": "node scripts/mockTftpClient.js",
