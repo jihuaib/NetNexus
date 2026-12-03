@@ -8,6 +8,9 @@ const BGP_MAX_PKT_SIZE = 4096;
 // BGP version number
 const BGP_VERSION = 4;
 
+// RFC 6793 placeholder for a four-octet ASN in the two-octet OPEN field.
+const BGP_AS_TRANS = 23456;
+
 // BGP marker length (16 bytes of 0xff)
 const BGP_MARKER_LEN = 16;
 
@@ -360,6 +363,7 @@ module.exports = {
     BGP_HEAD_LEN,
     BGP_MAX_PKT_SIZE,
     BGP_VERSION,
+    BGP_AS_TRANS,
     IP_HOST_BYTE_LEN,
     IPV6_HOST_BYTE_LEN,
     IP_HOST_LEN,

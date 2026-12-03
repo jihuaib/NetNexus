@@ -506,11 +506,18 @@ class BgpSession {
                 this.sendKeepAliveMsg();
                 this.changeSessionFsmState(BgpConst.BGP_PEER_STATE.OPEN_CONFIRM);
 
-                if (parseInt(this.localAs) === parseInt(parsedPacket.asn)) {
-                    this.peerType = BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP;
-                } else if (parseInt(this.localAs) !== parseInt(parsedPacket.asn)) {
-                    this.peerType = BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP;
-                }
+                const as4Capability = parsedPacket.capabilities.find(
+                    cap => cap.code === BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS
+                );
+                // RFC 6793: negotiated AS4 carries the peer's actual ASN in place of My AS.
+                const peerAs =
+                    CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS) && as4Capability
+                        ? as4Capability.as4
+                        : parsedPacket.asn;
+                this.peerType =
+                    Number(this.localAs) === Number(peerAs)
+                        ? BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP
+                        : BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP;
             } else if (header.type === BgpConst.BGP_PACKET_TYPE.KEEPALIVE) {
                 if (this.sessState !== BgpConst.BGP_PEER_STATE.ESTABLISHED) {
                     logger.info(`${this.peerIp} recv keepalive message ${getBgpPacketSummary(parsedPacket)}`);
@@ -827,8 +834,9 @@ class BgpSession {
         const openHeadMsg = [];
         // 版本号
         openHeadMsg.push(BgpConst.BGP_VERSION);
-        // 本地AS号
-        openHeadMsg.push(...writeUInt16(this.localAs));
+        // 四字节 ASN 在两字节字段中使用 AS_TRANS，真实值由 AS4 能力携带。
+        const openAs = Number(this.localAs) > 0xffff ? BgpConst.BGP_AS_TRANS : this.localAs;
+        openHeadMsg.push(...writeUInt16(openAs));
         // holdTime
         openHeadMsg.push(...writeUInt16(this.holdTime));
         // routerID
