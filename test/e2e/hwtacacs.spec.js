@@ -15,8 +15,9 @@ test.describe('HWTACACS+ pages', () => {
     test('starts and stops the service, restoring runtime status after reload', async ({ page }, testInfo) => {
         await page.goto('/#/hwtacacs');
         await expect(page).toHaveURL(/#\/hwtacacs\/hwtacacs-config$/u);
+        // Collapsed navigation uses the full title as its accessible name.
         await expect(
-            page.locator('.main-menu').getByRole('menuitem', { name: 'HWTACACS+', exact: true })
+            page.locator('.main-menu').getByRole('menuitem', { name: /^HWTACACS\+(?:服务器)?$/u })
         ).toHaveAttribute('aria-current', 'page');
         await expect(page.getByRole('tab')).toHaveText(['HWTACACS+配置', '请求日志', '计费会话']);
         await expect(page.getByLabel('配置文件', { exact: true })).toHaveAttribute('readonly', '');
