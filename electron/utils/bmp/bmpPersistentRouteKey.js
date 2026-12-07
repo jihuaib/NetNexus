@@ -775,6 +775,8 @@ function canonicalizeNlriIdentity(input = {}) {
     if (!semantic || Object.keys(semantic).length === 0) {
         throw new Error(`No canonical NLRI identity is available for AFI ${afi}, SAFI ${safi}`);
     }
+    // Match the installed route's default RD when MP_UNREACH carries the raw parsed NLRI.
+    semantic.rd = normalizeRouteDistinguisher(firstDefined(nlri.rd, route.rd));
     return { kind: 'structured-nlri', semantic };
 }
 

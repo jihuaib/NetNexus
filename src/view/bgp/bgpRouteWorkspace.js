@@ -1,19 +1,25 @@
 import ipaddr from 'ipaddr.js';
-import { BGP_ADDR_FAMILY as AF } from '../../const/bgpConst';
+import { BGP_ADDR_FAMILY as AF, isSrPolicyFamily } from '../../const/bgpConst';
 import registry from '../../../shared/bgpAttributes.json';
+import srPolicy from '../../../shared/bgpSrPolicy.js';
+import nlriSequence from '../../../shared/bgpNlriSequence.js';
 import { isSchemaFieldVisible } from '../../utils/schemaForm';
 import { isValidIpv4 } from '../../utils/validationCommon';
+import { formatBgpRoutePrefix } from '../../utils/bgp/routePrefix';
 import { intersectRouteSequences } from './bgpRouteRange';
+import { intersectSrPolicySequences } from './bgpSrPolicyOverlap';
 import { IPV4_ROUTE_SECTIONS } from './ipv4RouteSchema';
+import { getSrPolicyField } from './bgpSrPolicyTree';
+export { getSrPolicyTree } from './bgpSrPolicyTree';
 import {
     createAttributeRule,
     normalizeAttributeRules,
+    normalizeAddPathConfig,
     getDefaultAttributeRules,
     compileRouteRulePayload,
     getAttributeResultColumns,
     getRouteTreeRules,
-    isAttributeRuleApplicable,
-    isMpNlriEncoding,
+    isRouteRuleVisible,
     getGeneratedRouteCount,
     validateAttributeRule
 } from './bgpAttributeRules';
@@ -34,11 +40,20 @@ import {
     getVpnEvpnRouteSections,
     validateVpnEvpnRouteConfig,
     getVpnEvpnRouteSequences,
+    getVpnEvpnPrefixSequence,
     describeVpnEvpnRouteNlri,
     getVpnEvpnRouteResultColumns
 } from './bgpVpnEvpnSchema';
 
 const clone = value => JSON.parse(JSON.stringify(value));
+const srPolicyDefaults = { distinguisher: '1', color: '100', preference: '', weight: '', bindingSid: '', count: '1' };
+const mvpnDefaults = {
+    rd: '100:1',
+    routeType: 1,
+    sourceAs: '65535',
+    leafRouteKey: '020c00000064000000010000ffff',
+    count: '1'
+};
 const families = {
     ipv4: {
         title: 'IPv4-UNC',
@@ -54,6 +69,16 @@ const families = {
         title: 'IPv6-UNC',
         addressFamily: AF.IPV6_UNC,
         defaults: { prefix: '2001:db8::', mask: '64', count: '10', ipStep: '1' }
+    },
+    'ipv4-sr-policy': {
+        title: 'IPv4 SR Policy',
+        addressFamily: AF.IPV4_SR_POLICY,
+        defaults: { ...srPolicyDefaults, endpoint: '192.0.2.1', segments: [16000] }
+    },
+    'ipv6-sr-policy': {
+        title: 'IPv6 SR Policy',
+        addressFamily: AF.IPV6_SR_POLICY,
+        defaults: { ...srPolicyDefaults, endpoint: '2001:db8::1', segments: ['2001:db8:1::1'] }
     },
     'ipv4-qp': {
         title: 'IPv4-QP',
@@ -71,18 +96,24 @@ const families = {
             ipRangeStartBit: '112'
         }
     },
-    mvpn: {
+    'ipv4-mvpn': {
         title: 'IPv4-MVPN',
         addressFamily: AF.IPV4_MVPN,
         defaults: {
-            rd: '100:1',
-            routeType: 1,
+            ...mvpnDefaults,
             sourceIp: '1.1.1.1',
             groupIp: '239.1.1.1',
-            originatingRouterIp: '192.168.56.1',
-            sourceAs: '65535',
-            leafRouteKey: '020c00000064000000010000ffff',
-            count: '1'
+            originatingRouterIp: '192.168.56.1'
+        }
+    },
+    'ipv6-mvpn': {
+        title: 'IPv6-MVPN',
+        addressFamily: AF.IPV6_MVPN,
+        defaults: {
+            ...mvpnDefaults,
+            sourceIp: '2001:db8::1',
+            groupIp: 'ff3e::1',
+            originatingRouterIp: '2001:db8::2'
         }
     },
     ...VPN_EVPN_ROUTE_PROFILES
@@ -113,9 +144,11 @@ const profileFor = config =>
     ROUTE_PROFILES.ipv4;
 const isQp = config => [AF.IPV4_QP, AF.IPV6_QP].includes(Number(config.addressFamily));
 const isIpv6Qp = config => Number(config.addressFamily) === AF.IPV6_QP;
-const isRangeIncrementIp = config => config.ipGenerationMode === 'rangeIncrement';
+const isRangeIncrementIp = config =>
+    (config.nlriPatterns?.prefix?.mode ?? config.ipGenerationMode) === 'rangeIncrement';
 const IPV6_IP_START_BITS = [64, 80, 92, 96, 112];
-const isMvpn = config => Number(config.addressFamily) === AF.IPV4_MVPN;
+const isSrPolicy = config => isSrPolicyFamily(config.addressFamily);
+const isMvpn = config => [AF.IPV4_MVPN, AF.IPV6_MVPN].includes(Number(config.addressFamily));
 const isIpv6 = config => [AF.IPV6_UNC, AF.IPV6_QP].includes(Number(config.addressFamily));
 const isIpv4Route = config => [AF.IPV4_UNC, AF.IPV4_LABEL_UNICAST].includes(Number(config.addressFamily));
 const isIpv4Profile = profile => ['ipv4', 'ipv4-label'].includes(profile.key);
@@ -146,6 +179,16 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
     if (!profile.addressFamilies.includes(Number(normalized.addressFamily)))
         normalized.addressFamily = profile.addressFamily;
     normalized.addressFamily = Number(normalized.addressFamily);
+    if (isSrPolicy(normalized)) {
+        if (!Array.isArray(normalized.segments)) normalized.segments = [];
+        if (!normalized.segmentType) {
+            const sid = normalized.segments.find(value => String(value ?? '').trim());
+            normalized.segmentType = /^\d+$/.test(String(sid ?? profile.defaults.segments[0]).trim()) ? 'mpls' : 'srv6';
+        }
+        normalized.srPolicyPatterns = Object.fromEntries(
+            ['distinguisher', 'color', 'endpoint'].map(key => [key, srPolicy.getSrPolicyPattern(normalized, key)])
+        );
+    }
     if (isQp(normalized)) {
         if (normalized.routeGrowthMode === 'dqpn' && !isRangeIncrementIp(normalized)) normalized.ipStep = 0;
         delete normalized.routeGrowthMode;
@@ -176,7 +219,11 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
         for (const field of ['rd', 'labelMode', 'labelStart', 'labelStep']) delete normalized[field];
     }
     if (isEvpnRoute(normalized)) normalized = normalizeEvpnRouteConfig(normalized);
-    return { id: `${profile.key}-group-${Date.now().toString(36)}-${++sequence}`, name, config: normalized };
+    return {
+        id: `${profile.key}-group-${Date.now().toString(36)}-${++sequence}`,
+        name,
+        config: normalizeAddPathConfig(normalized)
+    };
 }
 export function restoreRouteWorkspace(profile, saved) {
     profile = getRouteProfile(profile);
@@ -192,9 +239,10 @@ export function restoreRouteWorkspace(profile, saved) {
         };
     }
     const workspace = saved?.routeWorkspace;
+    const savedProfile = workspace?.profile === 'mvpn' ? 'ipv4-mvpn' : workspace?.profile;
     const used = new Set();
     const groups =
-        workspace?.version === 1 && workspace.profile === profile.key && Array.isArray(workspace.groups)
+        workspace?.version === 1 && savedProfile === profile.key && Array.isArray(workspace.groups)
             ? workspace.groups
                   .filter(group => group?.config && typeof group.config === 'object')
                   .map((group, index) => {
@@ -238,26 +286,31 @@ const types = [
 export const MVPN_ROUTE_TYPES = types;
 const condition = routeTypes => ({ any: routeTypes.map(equals => ({ field: 'routeType', equals })) });
 export function getRouteEditorConfig(config) {
-    return isQp(config)
-        ? {
-              ...config,
-              ipGenerationMode: config.ipGenerationMode ?? (integer(config.ipStep, 0, 0) ? 'fixed' : 'increment')
-          }
-        : config;
+    if (!isQp(config)) return config;
+    const mode = config.nlriPatterns?.prefix?.mode;
+    return {
+        ...config,
+        ipGenerationMode:
+            mode === 'rangeIncrement'
+                ? mode
+                : (config.ipGenerationMode ?? (integer(config.ipStep, 0, 0) ? 'fixed' : 'increment'))
+    };
 }
 export function normalizeQpRouteIpChange(previous, next) {
     if (!isQp(next)) return next;
     const { ipGenerationMode, ...config } = next;
+    const pattern = config.nlriPatterns?.prefix;
     if (ipGenerationMode === 'rangeIncrement' && isIpv6Qp(config)) {
         config.ipGenerationMode = ipGenerationMode;
         const modeChanged = getRouteEditorConfig(previous).ipGenerationMode !== ipGenerationMode;
         if (modeChanged) config.mask = '128';
         if (config.ipRangeStartBit === undefined) config.ipRangeStartBit = '112';
         if (modeChanged && !integer(config.ipStep, 1, Number.MAX_SAFE_INTEGER)) config.ipStep = '1';
+        if (pattern?.step !== undefined) config.ipStep = pattern.step;
         return config;
     }
     if (ipGenerationMode && ipGenerationMode !== getRouteEditorConfig(previous).ipGenerationMode)
-        config.ipStep = ipGenerationMode === 'fixed' ? '0' : '1';
+        config.ipStep = ipGenerationMode === 'fixed' ? '0' : (pattern?.step ?? '1');
     return config;
 }
 export function getRouteSections(config, profileKey) {
@@ -280,13 +333,19 @@ export function getRouteSections(config, profileKey) {
                     testId: field.testId?.replace('bgp-ipv4-', `${profile.testPrefix}-`)
                 }))
         }));
-    const count = field('count', 'Count', {
-        help: isMvpn(config)
-            ? 'Type 1/4 递增 Orig Router；Type 2 递增 Source AS；其余类型递增 Group IP。'
-            : isQp(config)
-              ? '生成的路由数量；IP 前缀与 DQPN 分别按各自规则逐条取值。'
-              : '生成的 NLRI 数；添加 ADD-PATH 后总路由数为 Count × 每前缀路径数。'
-    });
+    if (isSrPolicy(config))
+        return [
+            {
+                id: 'nlri',
+                fields: [
+                    field('count', 'Count', {
+                        help: '本组生成的不同 NLRI 条数。每一条由 Distinguisher、Color 和 Endpoint 共同区分。'
+                    }),
+                    ...['distinguisher', 'color', 'endpoint'].map(key => getSrPolicyField(key, profile))
+                ]
+            }
+        ];
+    const count = field('count', 'Count', { help: '本组生成的路由总条数。各字段按同一行号取值。' });
     let fields;
     if (isMvpn(config)) {
         fields = [
@@ -337,8 +396,8 @@ export function getRouteSections(config, profileKey) {
                         ...(isIpv6Qp(config) ? [{ label: '区间递增', value: 'rangeIncrement' }] : [])
                     ],
                     help: isIpv6Qp(config)
-                        ? '区间递增只改变选定低位段，高位保持固定；DQPN 在其节点独立配置，可固定为 1。'
-                        : '固定 IP 时每条路由使用相同前缀；可在 DQPN 节点选择递增，生成同 IP、不同 DQPN 的路由。'
+                        ? '区间递增只改变选定低位段，高位保持固定。DQPN 可独立设置。'
+                        : '固定 IP 时每条路由使用相同前缀，可让 DQPN 递增。'
                 })
             );
         if (isIpv6Qp(config))
@@ -360,7 +419,7 @@ export function getRouteSections(config, profileKey) {
                     help: isRangeIncrementIp(config)
                         ? '低位段每次增加的数值，必须为正整数；不会进位改变高位。'
                         : isQp(config)
-                          ? '以子网为单位递增，0 表示固定 IP。DQPN 的生成规则在 DQPN 节点配置，独立生效。'
+                          ? '以子网为单位递增，0 表示固定 IP。DQPN 可单独设置生成规则。'
                           : '以子网为单位递增，默认为 1。例如 /64、步长 2 时，每次跳过一个 /64 子网。'
                 })
             );
@@ -369,15 +428,35 @@ export function getRouteSections(config, profileKey) {
 }
 export function compileRouteTreePayload(config, group) {
     if (isIpv4Route(config)) return compileRouteRulePayload(config, group);
+    const model = getRouteEditorConfig(config);
     const schemaFields = getRouteSections(config).flatMap(section => section.fields);
-    const fields = schemaFields.filter(field => !field.editorOnly && isSchemaFieldVisible(field, config));
-    const payload = {
-        ...Object.fromEntries(fields.map(field => [field.key, config[field.key]])),
-        ...compileRouteRulePayload(config, group)
-    };
-    for (const field of schemaFields) if (!isSchemaFieldVisible(field, config)) delete payload[field.key];
+    const fields = schemaFields.filter(field => !field.editorOnly && isSchemaFieldVisible(field, model));
+    const routeFields = isSrPolicy(config)
+        ? {
+              ...srPolicy.normalizeSrPolicyRoute(config),
+              segmentType: config.segmentType,
+              srPolicyPatterns: config.srPolicyPatterns
+          }
+        : Object.fromEntries(fields.map(field => [field.key, model[field.key]]));
+    const payload = { ...routeFields, ...compileRouteRulePayload(config, group) };
+    for (const field of schemaFields) if (!isSchemaFieldVisible(field, model)) delete payload[field.key];
     for (const key of ['prefix', 'mask', 'rd']) if (!fields.some(field => field.key === key)) delete payload[key];
     return clone(payload);
+}
+export function getRouteEditorSections(config, profileKey) {
+    const nlri = { id: 'nlri', title: 'NLRI', fields: [], childFields: [] };
+    if (isSrPolicy(config)) nlri.editor = 'srPolicyNlri';
+    const attributes = { id: 'attributes', title: 'Path Attributes', fields: [], childFields: [] };
+    const model = getRouteEditorConfig(config);
+    for (const section of getRouteSections(config, profileKey)) {
+        for (const field of section.fields) {
+            if (!isSchemaFieldVisible(field, model)) continue;
+            if (['ipStep', 'macStep', 'ethernetTagStep', 'ipGenerationMode'].includes(field.key)) continue;
+            if (['esImportRt', 'encapsulationType'].includes(field.key)) attributes.childFields.push(field);
+            else nlri.fields.push(field);
+        }
+    }
+    return [nlri, attributes];
 }
 const integer = (value, min, max) =>
     value !== '' &&
@@ -423,6 +502,19 @@ function leafHex(value) {
 }
 export function validateRouteConfig(config) {
     const errors = {};
+    let generationError;
+    if (!isSrPolicy(config)) {
+        try {
+            const sequence = nlriSequence.buildNlriSequence(config);
+            // List and random modes replace the scalar input. Validate the value used by the generator.
+            const first = sequence.at(0);
+            config = { ...config };
+            for (const [key, pattern] of Object.entries(config.nlriPatterns || {}))
+                if (['list', 'random'].includes(pattern.mode) && Object.hasOwn(first, key)) config[key] = first[key];
+        } catch (error) {
+            generationError = error;
+        }
+    }
     const check = (key, test, message) => {
         try {
             if (!test()) errors[key] = message;
@@ -453,15 +545,31 @@ export function validateRouteConfig(config) {
             '递增起始位请选择 64、80、92、96 或 112'
         );
     }
-    if (isVpnEvpnRoute(config)) {
+    if (isSrPolicy(config)) {
+        try {
+            srPolicy.normalizeSrPolicyRoute(config);
+            srPolicy.buildSrPolicySequence(config);
+        } catch (error) {
+            errors[error.field || 'count'] = error.message;
+        }
+    } else if (isVpnEvpnRoute(config)) {
         Object.assign(errors, validateVpnEvpnRouteConfig(config));
     } else if (isMvpn(config)) {
         check('routeType', () => integer(config.routeType, 1, 7), '请选择路由类型');
         for (const field of getRouteSections(config)
             .flatMap(section => section.fields)
             .filter(field => isSchemaFieldVisible(field, config))) {
-            if (['sourceIp', 'groupIp', 'originatingRouterIp'].includes(field.key))
-                check(field.key, () => ipNumber(config[field.key], 32) >= 0n, '请输入有效的 IPv4 地址');
+            if (['sourceIp', 'groupIp', 'originatingRouterIp'].includes(field.key)) {
+                const ipv6Mvpn = Number(config.addressFamily) === AF.IPV6_MVPN;
+                if (ipv6Mvpn && field.key === 'originatingRouterIp')
+                    check(field.key, () => ipaddr.isValid(config[field.key]), '请输入有效的 IPv4 或 IPv6 地址');
+                else
+                    check(
+                        field.key,
+                        () => ipNumber(config[field.key], ipv6Mvpn ? 128 : 32) >= 0n,
+                        `请输入有效的 IPv${ipv6Mvpn ? 6 : 4} 地址`
+                    );
+            }
             if (field.key === 'rd') check('rd', () => Boolean(canonicalRd(config.rd)), '请输入有效的 RD');
             if (field.key === 'sourceAs')
                 check('sourceAs', () => integer(config.sourceAs, 0, 0xffffffff), 'AS 范围为 0–4294967295');
@@ -487,30 +595,26 @@ export function validateRouteConfig(config) {
                     : (isIpv4Route(config) ? decimalInteger : integer)(config.mask, 0, bits),
             isRangeIncrementIp(config) ? '区间递增的路由掩码必须为 128' : `前缀长度范围为 0–${bits}`
         );
-        check(
-            'ipStep',
-            () =>
-                (isIpv4Route(config) ? decimalInteger : integer)(
-                    config.ipStep === undefined ? 1 : config.ipStep,
-                    isQp(config) && !isRangeIncrementIp(config) ? 0 : 1,
-                    Number.MAX_SAFE_INTEGER
-                ),
-            isQp(config) && !isRangeIncrementIp(config) ? 'IP 步长必须为非负整数，0 表示固定 IP' : 'IP 步长必须为正整数'
-        );
+        if (!config.nlriPatterns?.prefix)
+            check(
+                'ipStep',
+                () =>
+                    (isIpv4Route(config) ? decimalInteger : integer)(
+                        config.ipStep === undefined ? 1 : config.ipStep,
+                        isQp(config) && !isRangeIncrementIp(config) ? 0 : 1,
+                        Number.MAX_SAFE_INTEGER
+                    ),
+                isQp(config) && !isRangeIncrementIp(config)
+                    ? 'IP 步长必须为非负整数，0 表示固定 IP'
+                    : 'IP 步长必须为正整数'
+            );
     }
-    for (const rule of getRouteTreeRules(config).filter(
-        rule => isAttributeRuleApplicable(rule, config) && (rule.type !== 'mpNextHop' || isMpNlriEncoding(config))
-    )) {
+    for (const rule of getRouteTreeRules(config).filter(rule => isRouteRuleVisible(rule, config))) {
         const error = validateAttributeRule(rule, config);
         if (error) errors[`rule:${rule.id}`] = error;
     }
-    if (!Object.keys(errors).length) {
-        try {
-            routeSequences(config);
-        } catch (error) {
-            errors.count = error.message;
-        }
-    }
+    if (generationError && !Object.keys(errors).length)
+        errors[generationError.field || 'count'] = generationError.message;
     return errors;
 }
 
@@ -520,27 +624,8 @@ function routeSequences(config) {
     const count = BigInt(config.count);
     if (count < 1n) throw new Error('数量必须为正整数');
     const af = Number(config.addressFamily);
+    if (isSrPolicy(config)) return [{ srPolicy: srPolicy.buildSrPolicySequence(config), format: describeSrPolicyNlri }];
     if (isVpnEvpnRoute(config)) return getVpnEvpnRouteSequences(config);
-    if (isMvpn(config)) {
-        const type = Number(config.routeType);
-        const variable = type === 2 ? 'sourceAs' : [1, 4].includes(type) ? 'originatingRouterIp' : 'groupIp';
-        const start = type === 2 ? BigInt(config.sourceAs) : ipNumber(config[variable], 32);
-        if (start + count - 1n > 0xffffffffn) throw new Error('生成范围超出 IPv4 地址或 AS 空间');
-        const fixed = type === 4 ? ['leaf', leafHex(config.leafRouteKey)] : ['rd', canonicalRd(config.rd)];
-        if ([3, 5, 6, 7].includes(type)) fixed.push('source', ipaddr.parse(config.sourceIp).toString());
-        if ([6, 7].includes(type)) fixed.push('as', Number(config.sourceAs));
-        if (type === 3) fixed.push('origin', ipaddr.parse(config.originatingRouterIp).toString());
-        return [
-            {
-                signature: JSON.stringify([af, type, ...fixed]),
-                start: [start],
-                step: [1n],
-                count,
-                format: value =>
-                    `${type === 2 ? `Source AS ${value[0]}` : `${variable === 'originatingRouterIp' ? 'Orig Router' : 'Group IP'} ${ipString(value[0], 32)}`} · Type ${type}`
-            }
-        ];
-    }
     const bits = isIpv6(config) ? 128 : 32;
     const mask = Number(config.mask);
     const ipStep = config.ipStep === undefined ? 1 : config.ipStep;
@@ -613,17 +698,49 @@ function routeSequences(config) {
     if (count > 1n && step === 0n && dqpnStep === 0n) throw new Error('当前规则生成重复 NLRI；请让 IP 或 DQPN 递增');
     return [{ signature, start: [start, dqpn], step: [step, dqpnStep], count, format }];
 }
+const hasNlriPatterns = config =>
+    Object.keys(config.nlriPatterns || {}).length > 0 ||
+    (config.nlriRules || []).some(rule => rule.type === 'addPath' || rule.repeat > 1 || rule.cycle > 0);
 export function findRouteGroupOverlap(groups, groupId) {
     const active = groups.find(group => group.id === groupId);
     if (!active) return null;
-    if (isIpv4Route(active.config)) return findIpv4RouteGroupOverlap(groups, groupId);
+    const peers = groups.filter(
+        group =>
+            group.id !== groupId &&
+            Number(group.config.addressFamily) === Number(active.config.addressFamily) &&
+            Number(group.config.routeType || 0) === Number(active.config.routeType || 0)
+    );
+    const usesFieldRules = config =>
+        isMvpn(config) ||
+        hasNlriPatterns(config) ||
+        (config.nlriRules || []).some(rule => ['rd', 'dqpn'].includes(rule.type) && rule.mode === 'random');
+    const custom = peers.filter(group => usesFieldRules(active.config) || usesFieldRules(group.config));
+    for (const group of custom) {
+        try {
+            const match = intersectNlriGroups(active.config, group.config);
+            if (match)
+                return {
+                    groupId: group.id,
+                    groupName: group.name,
+                    prefix: match.prefix,
+                    mask: match.mask,
+                    nlri: formatBgpRoutePrefix(match, active.config.addressFamily),
+                    addressFamily: Number(active.config.addressFamily)
+                };
+        } catch (_error) {
+            // A draft with invalid fields has no generated route keys.
+        }
+    }
+    const plain = peers.filter(group => !custom.includes(group));
+    if (!plain.length) return null;
+    if (isIpv4Route(active.config)) return findIpv4RouteGroupOverlap([active, ...plain], groupId);
     let ranges;
     try {
         ranges = routeSequences(active.config);
     } catch (_error) {
         return null;
     }
-    for (const group of groups.filter(group => group.id !== groupId)) {
+    for (const group of plain) {
         let others;
         try {
             others = routeSequences(group.config);
@@ -632,7 +749,11 @@ export function findRouteGroupOverlap(groups, groupId) {
         }
         for (const range of ranges)
             for (const other of others) {
-                const match = intersectRouteSequences(range, other);
+                let match;
+                if (range.srPolicy || other.srPolicy) {
+                    if (range.srPolicy && other.srPolicy)
+                        match = intersectSrPolicySequences(range.srPolicy, other.srPolicy);
+                } else match = intersectRouteSequences(range, other);
                 if (match)
                     return {
                         groupId: group.id,
@@ -646,40 +767,169 @@ export function findRouteGroupOverlap(groups, groupId) {
     }
     return null;
 }
+
+function intersectNlriGroups(leftConfig, rightConfig) {
+    const left = nlriSequence.buildNlriSequence(leftConfig);
+    const right = nlriSequence.buildNlriSequence(rightConfig);
+    if (left.linear && right.linear) {
+        const match = intersectRouteSequences(left.linear, right.linear);
+        if (!match) return null;
+        const dim = left.linear.step.findIndex(step => step !== 0n);
+        const index = dim < 0 ? 0 : Number((match[dim] - left.linear.start[dim]) / left.linear.step[dim]);
+        return left.at(index * (left.linearRepeat || 1));
+    }
+    // Held and cycling counters describe long blocks without enumerating every key.
+    const counters = sequence => {
+        const fields = sequence.axes.filter(field => field.identity && field.key !== 'pathId');
+        if (
+            fields.some(
+                field =>
+                    typeof field.step !== 'bigint' || field.step < 0n || (field.key === 'mask' && field.step !== 0n)
+            )
+        )
+            return null;
+        const implicitRd = fields.some(field => field.key === 'rd') ? '' : sequence.at(0).rd || '0:0';
+        return {
+            count: sequence.count,
+            at: sequence.at,
+            fields,
+            signature: JSON.stringify([implicitRd, fields.map(field => [field.key, field.domain])])
+        };
+    };
+    const a = counters(left);
+    const b = counters(right);
+    if (a && b) return a.signature === b.signature ? intersectSrPolicySequences(a, b) : null;
+    if (left.linear || right.linear) {
+        const [linear, other] = left.linear ? [left, right] : [right, left];
+        for (let i = 0; i < other.count; i++) {
+            const row = other.at(i);
+            const vector = linear.vector(row);
+            if (
+                vector &&
+                intersectRouteSequences(linear.linear, {
+                    signature: linear.linear.signature,
+                    start: vector,
+                    step: vector.map(() => 0n),
+                    count: 1n
+                })
+            )
+                return row;
+        }
+        return null;
+    }
+    const [small, big, smallConfig, bigConfig] =
+        left.count <= right.count ? [left, right, leftConfig, rightConfig] : [right, left, rightConfig, leftConfig];
+    const key = (config, row) => nlriSequence.getNlriRouteKey(config, row, { includePathId: false });
+    const keys = new Set();
+    for (let i = 0; i < small.count; i++) keys.add(key(smallConfig, small.at(i)));
+    for (let i = 0; i < big.count; i++) {
+        const row = big.at(i);
+        if (keys.has(key(bigConfig, row))) return row;
+    }
+    return null;
+}
+function describeSrPolicyNlri({ distinguisher, color, endpoint }) {
+    return `Distinguisher ${distinguisher} · Color ${color} · ${endpoint}`;
+}
+export function getRouteNlriPreview(config) {
+    try {
+        const sequence = nlriSequence.buildNlriSequence(config);
+        const columns = nlriSequence.getNlriFields(config).map(({ key, label }) => ({ key, label }));
+        const rows = Array.from({ length: Math.min(6, sequence.count) }, (_, index) => sequence.at(index));
+        const format = isSrPolicy(config)
+            ? describeSrPolicyNlri
+            : row => formatBgpRoutePrefix(row, config.addressFamily);
+        const last = sequence.count <= rows.length ? rows[rows.length - 1] : sequence.at(sequence.count - 1);
+        let range = `${format(rows[0])} → ${format(last)}`;
+        if (isRangeIncrementIp(config)) range = `bit ${config.ipRangeStartBit ?? 112}–127 区间递增 · ${range}`;
+        return { count: sequence.count, columns, rows, range };
+    } catch (error) {
+        return {
+            count: 0,
+            columns: [],
+            rows: [],
+            range: error.message,
+            error: { field: error.field || 'count', message: error.message }
+        };
+    }
+}
 export function describeRouteRange(config) {
+    if (isMvpn(config) || (!isSrPolicy(config) && hasNlriPatterns(config))) {
+        try {
+            const sequence = nlriSequence.buildNlriSequence(config);
+            const prefixAt = index => formatBgpRoutePrefix(sequence.at(index), config.addressFamily);
+            return `${prefixAt(0)} → ${prefixAt(sequence.count - 1)}`;
+        } catch (error) {
+            return error.message;
+        }
+    }
     if (isIpv4Route(config)) return describeIpv4RouteRange(config);
     try {
-        const range = routeSequences(config)[0];
-        if (!range)
-            return `${isEvpnRoute(config) ? `Type ${config.routeType}` : `${config.prefix}/${config.mask}`} · ${isVpnEvpnRoute(config) ? 'RD' : 'DQPN'} 按随机规则生成`;
+        if (isSrPolicy(config)) {
+            const sequence = srPolicy.buildSrPolicySequence(config);
+            return `${describeSrPolicyNlri(sequence.at(0))} → ${describeSrPolicyNlri(sequence.at(sequence.count - 1))}`;
+        }
+        const vpn = isVpnEvpnRoute(config);
+        const range = vpn ? getVpnEvpnPrefixSequence(config) : routeSequences(config)[0];
+        if (!range) return `${config.prefix}/${config.mask} · DQPN 按随机规则生成`;
         const span = `${range.format(range.start)} → ${range.format(range.start.map((value, index) => value + range.step[index] * (range.count - 1n)))}`;
+        if (vpn && config.nlriRules?.some(rule => rule.type === 'rd' && rule.mode === 'random'))
+            return `${span} · RD 按随机规则生成`;
         if (isRangeIncrementIp(config)) return `bit ${Number(config.ipRangeStartBit)}–127 区间递增 · ${span}`;
-        return !isQp(config) && !isMvpn(config) && Number(config.ipStep ?? 1) > 1
-            ? `${span} · 步长 ${config.ipStep}`
-            : span;
+        return !isQp(config) && Number(config.ipStep ?? 1) > 1 ? `${span} · 步长 ${config.ipStep}` : span;
     } catch (error) {
         return error.message;
     }
 }
-export const describeRouteNlri = config =>
-    isVpnEvpnRoute(config)
-        ? describeVpnEvpnRouteNlri(config)
-        : isMvpn(config)
-          ? `Type ${config.routeType} · ${Number(config.count) || 0} 条路由`
-          : `${config.prefix}/${config.mask} · ${Number(config.count) || 0} 个 NLRI`;
-export function getRouteResultColumns(config) {
+export function describeRouteNlri(config) {
+    if (Object.keys(config.nlriPatterns || {}).length) {
+        try {
+            const first = nlriSequence.buildNlriSequence({ ...config, count: 1 }).at(0);
+            return formatBgpRoutePrefix(first, config.addressFamily);
+        } catch {
+            return '';
+        }
+    }
+    return isSrPolicy(config)
+        ? `${config.distinguisher} · Color ${config.color} · ${config.endpoint}`
+        : isVpnEvpnRoute(config)
+          ? describeVpnEvpnRouteNlri(config)
+          : isMvpn(config)
+            ? `Type ${config.routeType}`
+            : `${config.prefix}/${config.mask}`;
+}
+export function getRouteResultColumns(config, rules) {
+    const column = (key, title, width = 140) => ({ key, dataIndex: key, title, width, ellipsis: true });
+    const prefixColumn = {
+        ...column('nlri', '前缀', isEvpnRoute(config) || isMvpn(config) ? 480 : 280),
+        customRender: ({ record }) => formatBgpRoutePrefix(record, record.addressFamily ?? config.addressFamily)
+    };
     if (isVpnEvpnRoute(config)) {
-        const primary = getVpnEvpnRouteResultColumns(config);
+        const primary = getVpnEvpnRouteResultColumns(config, prefixColumn);
         return [
             ...primary,
-            ...getAttributeResultColumns(config).filter(
+            ...getAttributeResultColumns(config, rules).filter(
                 column =>
                     !primary.some(item => item.key === column.key) &&
                     !(isEvpnRoute(config) && ['label', 'label2', 'vni', 'vni2'].includes(column.key))
             )
         ];
     }
-    const column = (key, title, width = 140) => ({ key, dataIndex: key, title, width, ellipsis: true });
+    if (isSrPolicy(config))
+        return [
+            prefixColumn,
+            column('distinguisher', 'Distinguisher'),
+            column('color', 'Color', 100),
+            column('endpoint', 'Endpoint', 200),
+            {
+                ...column('segments', 'Segment List', 290),
+                customRender: ({ record }) => record.segments?.join(' → ')
+            },
+            column('preference', 'Preference', 120),
+            column('weight', 'Weight', 100),
+            column('bindingSid', 'Binding SID', 200),
+            ...getAttributeResultColumns(config, rules)
+        ];
     const primary = isMvpn(config)
         ? [
               ...(Number(config.routeType) === 4
@@ -694,11 +944,66 @@ export function getRouteResultColumns(config) {
                     ]
                   : [])
           ]
-        : [
-              {
-                  ...column('ip', '前缀', isIpv6(config) ? 240 : 140),
-                  customRender: ({ record }) => `${record.ip}/${record.mask}`
-              }
-          ];
-    return [...primary, ...getAttributeResultColumns(config)];
+        : [];
+    return [prefixColumn, ...primary, ...getAttributeResultColumns(config, rules)];
+}
+
+// Older snapshots and imported routes may have no stored column layout.
+function getStoredRowRuleTypes(record, defaults) {
+    const nlriTypes = [];
+    const hasValue = value => value !== null && value !== undefined;
+    if (Number(record.pathId) > 0) nlriTypes.push('addPath');
+    if (hasValue(record.dqpn)) nlriTypes.push('dqpn');
+    if (hasValue(record.label)) nlriTypes.push('label');
+    if (
+        hasValue(record.mpNextHop) &&
+        (Number(record.addressFamily) !== AF.IPV4_UNC || record.nlriEncoding === 'mpReach')
+    )
+        nlriTypes.push(isQp(record) ? 'bsid' : 'mpNextHop');
+    const attributes = record.pathAttributes;
+    if (Array.isArray(attributes))
+        return [
+            ...nlriTypes,
+            ...attributes.map(attribute => (attribute.type === 'rt' ? 'extendedCommunities' : attribute.type))
+        ];
+    const extra = registry.attributes.filter(entry => {
+        if (entry.section === 'nlri' || !entry.resultColumn || defaults.includes(entry.type)) return false;
+        const value = record[entry.resultColumn.key];
+        return Array.isArray(value) ? value.length > 0 : hasValue(value) && value !== '';
+    });
+    return [...defaults, ...nlriTypes.filter(type => !defaults.includes(type)), ...extra.map(entry => entry.type)];
+}
+
+export function getGeneratedRouteColumns({ addressFamily, routeType }, groups, rows, total) {
+    const view = { addressFamily, routeType };
+    const snapshots = groups.filter(
+        group =>
+            Number(group.addressFamily) === addressFamily &&
+            group.routeCount > 0 &&
+            group.resultColumns &&
+            (!isMvpn(view) || Number(group.resultColumns.routeType) === routeType)
+    );
+    const layouts = snapshots.map(group => group.resultColumns.rules);
+    if (!total || snapshots.reduce((count, group) => count + Number(group.routeCount), 0) < total) {
+        const config = createRouteGroup(profileFor(view), '', routeType === undefined ? {} : { routeType }).config;
+        if (!total) return getRouteResultColumns(config);
+        const defaults = getRouteTreeRules(config)
+            .filter(rule => isRouteRuleVisible(rule, config))
+            .map(rule => rule.type);
+        for (const row of rows) layouts.push(getStoredRowRuleTypes(row, defaults));
+    }
+    // Match repeated attributes by occurrence across groups, retaining their order within a group.
+    const rules = [];
+    const maximum = new Map();
+    for (const layout of layouts) {
+        const occurrences = new Map();
+        for (const type of layout) {
+            const count = (occurrences.get(type) || 0) + 1;
+            occurrences.set(type, count);
+            if (count <= (maximum.get(type) || 0)) continue;
+            rules.push({ type });
+            maximum.set(type, count);
+        }
+    }
+    return getRouteResultColumns(view, rules);
 }

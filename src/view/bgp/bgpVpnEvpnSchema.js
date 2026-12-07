@@ -7,12 +7,11 @@ import {
     createAttributeRule,
     normalizeAttributeRules,
     isAttributeRuleApplicable,
-    isAttributeRuleRequired,
-    describeAttributeRule
+    isAttributeRuleRequired
 } from './bgpAttributeRules';
 
 const { normalizeRouteDistinguisher, parseRouteDistinguisher, composeRouteDistinguisher } = routeDistinguisher;
-const { isEvpnPerEs, normalizeEvpnSrv6Parameters } = evpnSrv6;
+const { isEvpnPerEsTemplate: isEvpnPerEs, normalizeEvpnSrv6Parameters } = evpnSrv6;
 
 export const EVPN_ETHERNET_SEGMENT_DEFAULTS = {
     esi: '01:02:00:00:00:00:01:00:00:00'
@@ -291,7 +290,7 @@ export function validateVpnEvpnRouteConfig(config) {
         const rules = (config.nlriRules || []).filter(rule => rule.type === definition.type);
         const required = isAttributeRuleRequired(definition, config);
         if ((required && rules.length !== 1) || (!definition.repeatable && rules.length > 1)) {
-            const message = `${required ? 'NLRI 必须包含唯一的' : 'NLRI 不允许重复的'} ${definition.label} 节点`;
+            const message = required ? `请配置一个 ${definition.label} 节点` : `${definition.label} 节点只能配置一次`;
             if (!rules.length) errors[`rule:${definition.type}`] = message;
             else rules.forEach(rule => (errors[`rule:${rule.id}`] = message));
         }
@@ -361,8 +360,7 @@ function applyRouteDistinguisherSequence(config, base) {
             start: [...base.start.map((value, index) => value + base.step[index] * offset), assigned],
             step: [...base.step.map(value => value * period), rdStep],
             count: remaining,
-            format: value =>
-                `${isEvpnRoute(config) ? `Type ${config.routeType} · ` : ''}RD ${composeRouteDistinguisher(rd.base, String(value[value.length - 1]))} · ${base.format(value.slice(0, -1))}`
+            format: value => base.format(value.slice(0, -1))
         };
     };
     const fixedIdentity = base.step.every(value => value === 0n);
@@ -402,7 +400,7 @@ function applyRouteDistinguisherSequence(config, base) {
     throw new Error('不支持的 RD 生成方式');
 }
 
-function getVpnRouteSequences(config) {
+function getVpnPrefixSequence(config) {
     const count = BigInt(config.count);
     const bits = Number(config.addressFamily) === AF.VPNV6 ? 128 : 32;
     const mask = Number(config.mask);
@@ -414,19 +412,19 @@ function getVpnRouteSequences(config) {
     const startIp = (address.number / subnet) * subnet;
     const stride = subnet * BigInt(ipStep);
     if (startIp + stride * (count - 1n) >= 1n << BigInt(bits)) throw new Error('生成范围超出地址或字段空间');
-    return applyRouteDistinguisherSequence(config, {
+    return {
         signature: [Number(config.addressFamily), bits, mask],
         start: [startIp],
         step: [stride],
         count,
         format: value => `${ipString(value[0], bits)}/${mask}`
-    });
+    };
 }
 
 // Labels, ESIs in Type 2/5, and Type 5 gateways are forwarding information,
 // not route identity. Keep overlap detection consistent with the worker keys.
-export function getVpnEvpnRouteSequences(config) {
-    if (isVpnRoute(config)) return getVpnRouteSequences(config);
+export function getVpnEvpnPrefixSequence(config) {
+    if (isVpnRoute(config)) return getVpnPrefixSequence(config);
     const count = BigInt(config.count);
     const af = Number(config.addressFamily);
     const type = Number(config.routeType);
@@ -470,51 +468,27 @@ export function getVpnEvpnRouteSequences(config) {
     if ([3, 4].includes(type)) addIp(config.originatingRouterIp, config.ipStep);
     if (type === 5) addIp(config.prefix, config.ipStep, config.mask);
     if (!start.length) throw new Error('请选择 EVPN 路由类型');
-    return applyRouteDistinguisherSequence(config, {
+    return {
         signature,
         start,
         step,
         count,
-        format: value => value.map((item, index) => formatters[index](item)).join(' · ')
-    });
+        format: value => `Type ${type} · ${value.map((item, index) => formatters[index](item)).join(' · ')}`
+    };
 }
 
-export const describeVpnEvpnRouteNlri = config => {
-    const rd = (config.nlriRules || []).find(rule => rule.type === 'rd');
-    if (isEvpnRoute(config))
-        return `Type ${config.routeType} · RD ${rd ? describeAttributeRule(rd) : '未配置'} · ${Number(config.count) || 0} 个 NLRI`;
-    return `RD ${rd ? describeAttributeRule(rd) : '未配置'} · ${config.prefix}/${config.mask} · ${Number(config.count) || 0} 个 NLRI`;
-};
+export const getVpnEvpnRouteSequences = config =>
+    applyRouteDistinguisherSequence(config, getVpnEvpnPrefixSequence(config));
+export const describeVpnEvpnRouteNlri = config =>
+    isEvpnRoute(config) ? `Type ${config.routeType}` : `${config.prefix}/${config.mask}`;
 
-export function getVpnEvpnRouteResultColumns(config) {
+export function getVpnEvpnRouteResultColumns(config, prefixColumn) {
     const column = (key, title, width = 150) => ({ key, dataIndex: key, title, width, ellipsis: true });
-    const prefix = {
-        ...column('ip', '前缀', Number(config.addressFamily) === AF.VPNV6 ? 240 : 200),
-        customRender: ({ record }) => `${record.ip}/${record.mask}`
-    };
-    if (isVpnRoute(config)) return [column('rd', 'RD'), prefix, column('label', 'MPLS Label', 120)];
+    if (isVpnRoute(config)) return [prefixColumn, column('rd', 'RD'), column('label', 'MPLS Label', 120)];
     return [
+        prefixColumn,
         column('routeType', 'Type', 90),
         column('rd', 'RD'),
-        {
-            ...column('nlri', 'NLRI', 480),
-            customRender: ({ record }) => {
-                const type = Number(record.routeType);
-                const parts = [];
-                if ([1, 2, 3, 5].includes(type)) parts.push(`Tag ${record.ethernetTagId}`);
-                if ([1, 4].includes(type)) parts.push(`ESI ${record.esi}`);
-                if (type === 2) {
-                    parts.push(record.macAddress);
-                    if (!optional(record.ipAddress)) parts.push(record.ipAddress);
-                }
-                if ([3, 4].includes(type)) parts.push(record.originatingRouterIp);
-                if (type === 5) {
-                    parts.push(`${record.ip ?? record.prefix}/${record.mask}`);
-                    if (!optional(record.gatewayIp)) parts.push(`GW ${record.gatewayIp}`);
-                }
-                return parts.filter(value => !optional(value)).join(' · ') || '—';
-            }
-        },
         {
             ...column('forwardingLabel', 'Label / VNI', 180),
             customRender: ({ record }) => {

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const ipaddr = require('ipaddr.js');
 process.env.NODE_ENV = 'test';
 const WorkerMessageHandler = require('../../electron/worker/core/workerMessageHandler');
 WorkerMessageHandler.prototype.init = function initForTest() {};
@@ -104,7 +105,7 @@ async function testPrefixStep(directory, addressFamily) {
     const mask = ipv6 ? 64 : 24;
     const nlriRules = [{ type: 'addPath', count: 2 }];
     if (labeled) nlriRules.push({ type: 'label', value: 16000 });
-    const config = { prefix: ipv6 ? `${prefix(1)}9` : '10.110.1.9', mask, count: 2, nlriRules };
+    const config = { prefix: ipv6 ? `${prefix(1)}9` : '10.110.1.9', mask, count: 4, nlriRules };
     const wireRoutes = withdrawal =>
         f.packets().flatMap(packet => {
             const mp = packet.pathAttributes.find(
@@ -127,7 +128,7 @@ async function testPrefixStep(directory, addressFamily) {
         assert.deepEqual(identities(f.rows()), expected([1, 2]), 'the omitted step remains one subnet');
         assert.deepEqual(identities(wireRoutes(false)), expected([1, 2]));
         f.sent.length = 0;
-        await f.generate('step', { ...config, count: 3, ipStep: 2 });
+        await f.generate('step', { ...config, count: 6, ipStep: 2 });
         const generated = expected([1, 3, 5]);
         assert.deepEqual(identities(f.rows()), generated, 'step two advances subnets, independently of path count');
         assert.deepEqual(identities(wireRoutes(false)), generated, 'all six generated paths must reach the wire');
@@ -135,9 +136,9 @@ async function testPrefixStep(directory, addressFamily) {
         assert.ok(f.sent.every(buffer => buffer.length <= 4096));
         if (labeled) assert.ok(wireRoutes(false).every(route => route.labels[0].label === 16000));
         const snapshot = f.store.getRouteGroupRoutes('step');
-        for (const ipStep of [0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+        for (const ipStep of [1.5, Infinity]) {
             f.sent.length = 0;
-            assert.throws(() => f.generate('step', { ...config, ipStep }), /IP步长必须为正整数/);
+            assert.throws(() => f.generate('step', { ...config, ipStep }), /步长.*整数/);
             assert.deepEqual(f.store.getRouteGroupRoutes('step'), snapshot);
             assert.equal(f.sent.length, 0, 'invalid step must not modify or advertise the old snapshot');
         }
@@ -149,7 +150,7 @@ async function testPrefixStep(directory, addressFamily) {
                     prefix: ipv6 ? 'ffff:ffff:ffff:fffe::' : '255.255.254.0',
                     ipStep: 2
                 }),
-            /超出地址范围/
+            /递增超出(?:地址)?范围/
         );
         assert.deepEqual(f.store.getRouteGroupRoutes('step'), snapshot);
         assert.equal(f.sent.length, 0, 'overflow validation must happen before withdrawals or inserts');
@@ -199,10 +200,10 @@ async function testPrefixStep(directory, addressFamily) {
         );
         assert.deepEqual(identities(wireRoutes(false)), imported);
         await f.worker.withdrawRouteGroup('import-remove', { groupId: 'import' });
-        await f.generate('owner', { ...config, prefix: prefix(5), count: 1 });
+        await f.generate('owner', { ...config, prefix: prefix(5), count: 2 });
         const ownedSnapshot = f.store.getRouteGroupRoutes('owner');
         f.sent.length = 0;
-        assert.throws(() => f.generate(undefined, { ...config, count: 3, ipStep: 2 }), /conflicts/);
+        assert.throws(() => f.generate(undefined, { ...config, count: 6, ipStep: 2 }), /conflicts/);
         assert.deepEqual(f.store.getRouteGroupRoutes('owner'), ownedSnapshot);
         assert.equal(f.rows().length, 2, 'unmanaged tree ownership must preflight every stepped prefix');
         assert.equal(f.sent.length, 0, 'a late stepped collision cannot partly insert or advertise earlier prefixes');
@@ -232,6 +233,7 @@ async function testQp(directory, addressFamily) {
         };
         await f.generate('qp', config);
         assert.equal(f.rows().length, 3);
+        assert.deepEqual(f.store.listRouteGroups()[0].resultColumns, { rules: ['dqpn', 'bsid', 'med', 'med'] });
         assert.deepEqual(
             f.rows().map(route => route.dqpn),
             [0, 1, 2]
@@ -292,33 +294,31 @@ async function testQp(directory, addressFamily) {
             f.rows().map(route => route.dqpn),
             [3, 7, 9]
         );
-        const originalRandom = Math.random;
-        const samples = [0, 0.4, 0.8];
-        try {
-            Math.random = () => samples.shift();
-            await f.generate('qp', {
-                ...independent,
-                nlriRules: [{ type: 'dqpn', mode: 'random', min: 0, max: 9 }]
-            });
-        } finally {
-            Math.random = originalRandom;
-        }
+        const randomConfig = { ...independent, nlriRules: [{ type: 'dqpn', mode: 'random', min: 0, max: 9 }] };
+        await f.generate('qp', randomConfig);
+        const samples = f.rows().map(route => route.dqpn);
         assert.equal(new Set(f.rows().map(route => route.ip)).size, 1);
+        assert.equal(new Set(samples).size, 3, 'the three generated route identities are distinct');
+        assert.ok(samples.every(dqpn => dqpn >= 0 && dqpn <= 9));
+        await f.generate('qp', randomConfig);
         assert.deepEqual(
             f.rows().map(route => route.dqpn),
-            [0, 4, 8],
-            'DQPN random mode samples each route independently'
+            samples,
+            'regeneration retains the previewed DQPNs'
         );
         await assertRejectedSnapshot(
-            { ipStep: -1, nlriRules: [{ type: 'dqpn', mode: 'fixed', value: 7 }] },
-            /非负整数/
+            { ipStep: 1.5, nlriRules: [{ type: 'dqpn', mode: 'fixed', value: 7 }] },
+            /步长.*整数/
         );
-        await assertRejectedSnapshot({ nlriRules: [{ type: 'dqpn', mode: 'fixed', value: 7 }] }, /duplicate route key/);
+        await assertRejectedSnapshot(
+            { nlriRules: [{ type: 'dqpn', mode: 'fixed', value: 7 }] },
+            /duplicate route key|NLRI 重复/
+        );
         await assertRejectedSnapshot(
             { nlriRules: [{ type: 'dqpn', mode: 'list', values: [7, 8] }] },
-            /duplicate route key/
+            /duplicate route key|NLRI 重复/
         );
-        await assertRejectedSnapshot({ nlriRules: [] }, /duplicate route key/);
+        await assertRejectedSnapshot({ nlriRules: [] }, /duplicate route key|NLRI 重复/);
         await f.generate('qp', {
             routeGrowthMode: undefined,
             ipStep: 2,
@@ -447,7 +447,7 @@ async function testIpv6(directory) {
     let f = fixture(dbPath, family.IPV6_UNC);
     try {
         const config = {
-            count: 2,
+            count: 6,
             nlriRules: [
                 { type: 'addPath', count: 3 },
                 { type: 'mpNextHop', mode: 'auto' }
@@ -509,10 +509,27 @@ async function testIpv6(directory) {
     }
 }
 
-async function testMvpn(directory) {
-    const dbPath = path.join(directory, 'mvpn.sqlite');
-    let f = fixture(dbPath, family.IPV4_MVPN);
+async function testMvpn(directory, addressFamily) {
+    const dbPath = path.join(directory, `mvpn-${addressFamily}.sqlite`);
+    let f = fixture(dbPath, addressFamily);
+    const ipv6 = addressFamily === family.IPV6_MVPN;
+    const sourceIp = ipv6 ? '2001:db8:abcd::10' : '192.0.2.10';
+    const groupIp = ipv6 ? 'ff3e:40:2001:db8::1' : '239.1.1.1';
+    const originatingRouterIp = ipv6 ? '2001:db8:beef::20' : '192.0.2.20';
     const leafRouteKey = '020c00000064000000010000ffff';
+    const addressHex = ip => Buffer.from(ipaddr.parse(ip).toByteArray()).toString('hex');
+    const prefixLength = ipv6 ? '80' : '20';
+    const sourceGroup = `${prefixLength}${addressHex(sourceIp)}${prefixLength}${addressHex(groupIp)}`;
+    const rd = '0000006400000001';
+    const bodies = {
+        1: rd + addressHex(originatingRouterIp),
+        2: rd + '00000000',
+        3: rd + sourceGroup + addressHex(originatingRouterIp),
+        4: leafRouteKey + addressHex(originatingRouterIp),
+        5: rd + sourceGroup,
+        6: rd + '00000000' + sourceGroup,
+        7: rd + '00000000' + sourceGroup
+    };
     try {
         for (let routeType = 1; routeType <= 7; routeType += 1) {
             f.sent.length = 0;
@@ -520,13 +537,17 @@ async function testMvpn(directory) {
                 routeType,
                 rd: '100:1',
                 sourceAs: 0,
-                sourceIp: '192.0.2.10',
-                groupIp: '239.1.1.1',
-                originatingRouterIp: '192.0.2.20',
+                sourceIp,
+                groupIp,
+                originatingRouterIp,
                 leafRouteKey,
                 attributeRules: [{ type: 'extendedCommunities', value: 'rt:1:1' }, ...medNodes]
             };
             await f.generate('mvpn', config);
+            assert.deepEqual(f.store.listRouteGroups()[0].resultColumns, {
+                routeType,
+                rules: ['extendedCommunities', 'med', 'med']
+            });
             assert.equal(f.rows().length, 3, `MVPN Type ${routeType} Count must generate distinct NLRIs`);
             assert.equal(reached(f).length, 3);
             assert.deepEqual(
@@ -540,6 +561,12 @@ async function testMvpn(directory) {
             assert.equal(attrs(f, type.PMSI_TUNNEL).length, 0);
             assert.equal(attrs(f, type.PREFIX_SID).length, 0);
             const body = reached(f)[0].rawNlri;
+            assert.equal(body, bodies[routeType], `MVPN type ${routeType}, address family ${addressFamily}`);
+            assert.ok(
+                attrs(f, type.MP_REACH_NLRI).every(
+                    attr => attr.mpReach.afi === (ipv6 ? 2 : 1) && attr.mpReach.safi === 5
+                )
+            );
             if (routeType === 2) {
                 assert.deepEqual(
                     f.rows().map(route => route.sourceAs),
@@ -547,27 +574,21 @@ async function testMvpn(directory) {
                 );
                 assert.equal(body.slice(16), '00000000', 'explicit Source AS zero must not use the session AS');
             }
-            if ([6, 7].includes(routeType)) assert.equal(body, '00000064000000010000000020c000020a20ef010101');
             if (routeType === 4) {
-                assert.equal(
-                    body,
-                    `${leafRouteKey}c0000214`,
-                    'Leaf body is Route Key + Origin IP, without a separate RD'
-                );
                 const storedLeaf = f.rows()[0];
-                f.worker.getRouteDetail('leaf-detail', { addressFamily: family.IPV4_MVPN, route: storedLeaf });
+                f.worker.getRouteDetail('leaf-detail', { addressFamily, route: storedLeaf });
                 assert.equal(f.responses.at(-1).leafRouteKey, leafRouteKey);
                 f.store.close();
-                f = fixture(dbPath, family.IPV4_MVPN);
+                f = fixture(dbPath, addressFamily);
                 assert.equal(f.rows()[0].leafRouteKey, leafRouteKey);
                 f.peer.sendRoute();
                 assert.equal(reached(f)[0].rawNlri, body);
                 f.sent.length = 0;
                 f.worker.deleteMvpnRoutes('leaf-single', {
-                    addressFamily: family.IPV4_MVPN,
+                    addressFamily,
                     routeType: 4,
                     leafRouteKey,
-                    originatingRouterIp: '192.0.2.20',
+                    originatingRouterIp,
                     count: 1
                 });
                 assert.equal(withdrawn(f)[0].rawNlri, body);
@@ -582,11 +603,11 @@ async function testMvpn(directory) {
             await assert.rejects(
                 f.generate('mvpn', {
                     routes: [
-                        { ...config, sourceAs: 99, originatingRouterIp: '192.0.2.100' },
+                        { ...config, sourceAs: 99, originatingRouterIp },
                         { ...config, sourceAs: 'invalid', sourceIp: 'invalid', originatingRouterIp: 'invalid' }
                     ]
                 }),
-                /IPv4|invalid|Source AS/i
+                /IPv4|IPv6|invalid|Source AS/i
             );
             assert.deepEqual(f.store.getRouteGroupRoutes('mvpn'), before);
             assert.equal(f.sent.length, 0);
@@ -597,18 +618,20 @@ async function testMvpn(directory) {
             assert.equal(f.rows().length, 0);
         }
         f.sent.length = 0;
+        const nextHops = ipv6 ? ['2001:db8::200', '2001:db8::201'] : ['192.0.2.200', '192.0.2.201'];
         await f.generate('explicit-pmsi', {
             routeType: 1,
             count: 3,
             rd: '100:1',
-            originatingRouterIp: '192.0.2.1',
+            originatingRouterIp,
             attributeRules: [{ type: 'custom', typeCode: 22, flags: 192, value: '0006000100c0000201' }],
-            nlriRules: [{ type: 'mpNextHop', mode: 'list', values: ['192.0.2.200', '192.0.2.201', '192.0.2.200'] }]
+            nlriRules: [{ type: 'mpNextHop', mode: 'list', values: [...nextHops, nextHops[0]] }]
         });
         assert.equal(attrs(f, type.PMSI_TUNNEL).length, 2, 'PMSI is emitted only when explicitly configured');
         assert.equal(reached(f).length, 3);
         assert.equal(attrs(f, type.MP_REACH_NLRI).length, 2, 'MVPN MP Next Hop lists split equal-attribute UPDATEs');
-        assert.equal(attrs(f, type.MP_REACH_NLRI)[0].value.subarray(4, 8).toString('hex'), 'c00002c8');
+        const reach = attrs(f, type.MP_REACH_NLRI)[0].value;
+        assert.equal(reach.subarray(4, 4 + reach[3]).toString('hex'), addressHex(nextHops[0]));
     } finally {
         f.store.close();
     }
@@ -640,27 +663,22 @@ async function main() {
             const value = getGeneratedAttributeValues(context, 1).dqpn;
             assert.ok(value >= 0 && value <= 0xffffff);
         }
-        let randomCalls = 0;
-        const fixedSample = buildAttributeRuleContext(
-            {
-                addressFamily: family.IPV4_QP,
-                count: 3,
-                routeGrowthMode: 'ip',
-                nlriRules: [{ type: 'dqpn', mode: 'random', min: 0, max: 0xffffff }]
-            },
-            () => (++randomCalls === 1 ? 0 : 0.999999)
-        );
-        assert.deepEqual(
-            [0, 1, 2].map(index => getGeneratedAttributeValues(fixedSample, index).dqpn),
-            [0, 0, 0]
-        );
-        assert.equal(randomCalls, 1, 'IP-only growth must retain the first random DQPN sample');
+        const fixedSample = buildAttributeRuleContext({
+            addressFamily: family.IPV4_QP,
+            count: 3,
+            routeGrowthMode: 'ip',
+            nlriRules: [{ type: 'dqpn', mode: 'random', min: 0, max: 0xffffff }]
+        });
+        const samples = [0, 1, 2].map(index => getGeneratedAttributeValues(fixedSample, index).dqpn);
+        assert.equal(new Set(samples).size, 1, 'IP-only growth retains the same indexed random DQPN');
+        assert.ok(samples[0] >= 0 && samples[0] <= 0xffffff);
         for (const addressFamily of [family.IPV4_UNC, family.IPV4_LABEL_UNICAST, family.IPV6_UNC])
             await testPrefixStep(directory, addressFamily);
         await testIpv6(directory);
         await testQp(directory, family.IPV4_QP);
         await testQp(directory, family.IPV6_QP);
-        await testMvpn(directory);
+        await testMvpn(directory, family.IPV4_MVPN);
+        await testMvpn(directory, family.IPV6_MVPN);
         console.log(
             'IPv6, QP, and MVPN tree generation, ordered wire attributes, node absence, atomic snapshots, ownership, SQLite replay, paging, and actual NLRI withdrawals passed'
         );

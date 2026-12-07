@@ -4,7 +4,6 @@ const util = require('util');
 const BgpConst = require('../../const/bgpConst');
 const {
     forEachGeneratedRouteIp,
-    iterateQpRouteIpInputs,
     validateQpIpGenerationMode
 } = require('../../utils/bgp/simulator/bgpRouteIpGenerator');
 const { getAfiAndSafi, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
@@ -22,7 +21,10 @@ const {
     buildSrv6SidGenerationContext,
     getGeneratedSrv6Sid,
     forEachQpGeneratedRoute,
-    getGeneratedUnicastPathIds,
+    forEachMvpnGeneratedRoute,
+    iterateTreeRouteInputs,
+    iterateGeneratedUnicastRoutes,
+    isAddPathGenerationEnabled,
     buildRandomAsPathGenerationContext,
     getGeneratedRandomAsPath
 } = require('../../utils/bgp/simulator/bgpRouteGenerator');
@@ -34,51 +36,14 @@ const {
     makeVpnRouteKey,
     makeEvpnRouteKey,
     iterateVpnRouteInputs,
-    iterateEvpnRouteInputs,
     applyGeneratedEvpnNlri
 } = require('../../utils/bgp/simulator/bgpVpnEvpn');
+const { iterateSrPolicyRoutes, makeSrPolicyRouteKey } = require('../../utils/bgp/simulator/bgpSrPolicy');
+const { buildNlriSequence } = require('../../../shared/bgpNlriSequence');
+const { buildSrPolicySequence } = require('../../../shared/bgpSrPolicy');
+const BgpPeer = require('./bgpPeer');
+const { parsePathAttributes } = require('../../utils/bgp/bgpPacketParser');
 const { isEvpnPerEs } = require('../../../shared/bgpEvpnSrv6');
-
-function validateTreePrefixRange(config, ipType, prefixStep = 1) {
-    const count = Math.floor(Number(config.count));
-    if (!Number.isFinite(count) || count <= 0) return;
-    const bits = ipType === BgpConst.IP_TYPE.IPV6 ? 128 : 32;
-    const mask = Number(config.mask);
-    if (!Number.isInteger(mask) || mask < 0 || mask > bits) throw new Error('路由前缀长度无效');
-    const address = ipaddr.parse(config.prefix);
-    if ((address.kind() === 'ipv6' ? 128 : 32) !== bits) throw new Error('路由前缀地址族无效');
-    const number = address.toByteArray().reduce((value, byte) => value * 256n + BigInt(byte), 0n);
-    const step = (1n << BigInt(bits - mask)) * BigInt(prefixStep);
-    const networkStep = 1n << BigInt(bits - mask);
-    const network = (number / networkStep) * networkStep;
-    const prefixes = count;
-    if (network + BigInt(prefixes - 1) * step > (1n << BigInt(bits)) - 1n) throw new Error('路由前缀递增超出地址范围');
-}
-
-function* iterateTreeRouteInputs(config, ipType, pathCount, prefixStep = 1) {
-    if (Array.isArray(config.routes)) {
-        yield* config.routes;
-        return;
-    }
-    const bits = ipType === BgpConst.IP_TYPE.IPV6 ? 128 : 32;
-    const address = ipaddr.parse(config.prefix);
-    const raw = address.toByteArray().reduce((value, byte) => value * 256n + BigInt(byte), 0n);
-    const networkStep = 1n << BigInt(bits - Number(config.mask));
-    const step = networkStep * BigInt(prefixStep);
-    const start = (raw / networkStep) * networkStep;
-    for (let index = 0; index < Number(config.count); index += 1) {
-        let number = start + BigInt(index) * step;
-        const bytes = Array(bits / 8).fill(0);
-        for (let byte = bytes.length - 1; byte >= 0; byte -= 1) {
-            bytes[byte] = Number(number & 255n);
-            number >>= 8n;
-        }
-        const ip = ipaddr.fromByteArray(bytes).toString();
-        for (let pathId = 0; pathId < pathCount; pathId += 1) {
-            yield { ip, mask: Number(config.mask), rd: config.rd, pathId };
-        }
-    }
-}
 
 function formatBgpListenError(error, port, platform = process.platform) {
     if (error?.code === 'EADDRINUSE') return `BGP监听端口${port}已被其他进程占用`;
@@ -89,6 +54,8 @@ function formatBgpListenError(error, port, platform = process.platform) {
 }
 
 function makeRouteLookupKey(addressFamily, route) {
+    if ([BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY, BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(addressFamily))
+        return makeSrPolicyRouteKey(route, getAfiAndSafi(addressFamily).afi);
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4 || addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV6) {
         return makeVpnRouteKey(route, addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4 ? 1 : 2);
     }
@@ -104,7 +71,7 @@ function makeRouteLookupKey(addressFamily, route) {
         return BgpRoute.makeQpKey(route?.dqpn, route?.ip, route?.mask);
     }
 
-    if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
+    if ([BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN, BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN].includes(addressFamily)) {
         return makeMvpnRouteKey(route);
     }
 
@@ -113,70 +80,6 @@ function makeRouteLookupKey(addressFamily, route) {
 
 function makeMvpnRouteKey(route) {
     return BgpRoute.makeMvpnKey(route);
-}
-
-function* iterateQpTreeRouteInputs(config, ipType) {
-    yield* iterateQpRouteIpInputs(config, ipType);
-}
-
-function normalizeMvpnTreeInput(input) {
-    const routeType = Number(input.routeType);
-    if (!Number.isInteger(routeType) || routeType < 1 || routeType > 7) throw new Error('MVPN路由类型范围为1~7');
-    const route = { routeType, rd: input.rd };
-    const ipFields =
-        {
-            1: ['originatingRouterIp'],
-            3: ['sourceIp', 'groupIp', 'originatingRouterIp'],
-            4: ['originatingRouterIp'],
-            5: ['sourceIp', 'groupIp'],
-            6: ['sourceIp', 'groupIp'],
-            7: ['sourceIp', 'groupIp']
-        }[routeType] || [];
-    for (const field of ipFields) {
-        let address;
-        try {
-            address = ipaddr.parse(String(input[field] ?? ''));
-        } catch (_error) {
-            throw new Error(`MVPN ${field}必须是IPv4地址`);
-        }
-        if (address.kind() !== 'ipv4') throw new Error(`MVPN ${field}必须是IPv4地址`);
-        route[field] = address.toString();
-    }
-    if ([2, 6, 7].includes(routeType)) {
-        const sourceAs = Number(input.sourceAs);
-        if (input.sourceAs === undefined || !Number.isInteger(sourceAs) || sourceAs < 0 || sourceAs > 0xffffffff)
-            throw new Error('MVPN Source AS范围为0~4294967295');
-        route.sourceAs = sourceAs;
-    }
-    if (routeType === 4) {
-        const leafRouteKey = String(input.leafRouteKey ?? '')
-            .replace(/\s/g, '')
-            .toLowerCase();
-        if (!/^(?:[0-9a-f]{2})+$/.test(leafRouteKey) || leafRouteKey.length / 2 + 4 > 255)
-            throw new Error('Leaf Route Key必须为非空十六进制，含Origin地址后不能超过255字节');
-        route.leafRouteKey = leafRouteKey;
-        delete route.rd;
-    }
-    return route;
-}
-
-function* iterateMvpnTreeRouteInputs(config) {
-    if (Array.isArray(config.routes)) {
-        for (const route of config.routes) yield normalizeMvpnTreeInput(route);
-        return;
-    }
-    const base = normalizeMvpnTreeInput(config);
-    const count = Number(config.count);
-    if (base.routeType === 2) {
-        if (base.sourceAs + count - 1 > 0xffffffff) throw new Error('MVPN Source AS递增超出uint32范围');
-        for (let index = 0; index < count; index += 1) yield { ...base, sourceAs: base.sourceAs + index };
-        return;
-    }
-    const field = [1, 4].includes(base.routeType) ? 'originatingRouterIp' : 'groupIp';
-    const prefix = base[field];
-    validateTreePrefixRange({ prefix, mask: 32, count }, BgpConst.IP_TYPE.IPV4);
-    for (const route of iterateTreeRouteInputs({ prefix, mask: 32, count }, BgpConst.IP_TYPE.IPV4, 1))
-        yield { ...base, [field]: route.ip };
 }
 
 function isUnicastAddressFamily(addressFamily) {
@@ -222,6 +125,96 @@ function getImportedRouteAttr(instance, route) {
     return routeAttr;
 }
 
+function decodeCustomRouteAttributes(routeInfo) {
+    const values = routeInfo.pathAttributes?.filter(entry => entry.type === 'custom').map(entry => entry.value) ?? [
+        routeInfo.customAttr
+    ];
+    const decoded = {};
+    for (const value of new Set(values)) {
+        if (typeof value !== 'string' || !value) continue;
+        const hex = value.replace(/\s+|0x/gi, '');
+        if (!/^(?:[a-f\d]{2})+$/i.test(hex)) continue;
+        const bytes = Buffer.from(hex, 'hex');
+        try {
+            const parsed = parsePathAttributes(bytes, 0, bytes.length);
+            let offset = 0;
+            const attributes = parsed.pathAttributes.map(({ value: raw, ...attribute }) => {
+                const end = offset + ((attribute.flags & 0x10) !== 0 ? 4 : 3) + attribute.length;
+                const encodedHex = bytes.subarray(offset, end).toString('hex');
+                offset = end;
+                return { ...attribute, rawValueHex: raw.toString('hex'), encodedHex };
+            });
+            if (offset < bytes.length)
+                attributes.push({
+                    valid: false,
+                    errors: parsed.errors,
+                    encodedHex: bytes.subarray(offset).toString('hex')
+                });
+            decoded[value] = attributes;
+        } catch {
+            // Keep the complete user-supplied bytes available for malformed test attributes.
+        }
+    }
+    return decoded;
+}
+
+function applySrPolicyPathAttributes(attr, path) {
+    const types = BgpConst.BGP_PATH_ATTR;
+    const entries = [];
+    const rawTypes = new Set();
+    let hasHeadendRt = false;
+    for (const entry of attr.pathAttributes) {
+        if (entry.type !== 'custom') {
+            if (
+                entry.type === 'extendedCommunities' &&
+                entry.value.some(value => /^rt:(?:\d+\.){3}\d+:|^hex:0102/i.test(value))
+            )
+                hasHeadendRt = true;
+            entries.push(entry);
+            continue;
+        }
+        const bytes = Buffer.from(entry.value, 'hex');
+        const parsed = parsePathAttributes(bytes, 0, bytes.length);
+        if (parsed.errors.length) throw new Error(`SR Policy 自定义属性无效: ${parsed.errors.join(', ')}`);
+        let start = 0;
+        for (const raw of parsed.pathAttributes) {
+            const end = start + (raw.flags & 0x10 ? 4 : 3) + raw.length;
+            if ([types.MP_REACH_NLRI, types.MP_UNREACH_NLRI, types.TUNNEL_ENCAPSULATION].includes(raw.typeCode))
+                throw new Error(`SR Policy 自动生成路径属性 ${raw.typeCode}，请移除重复的自定义属性`);
+            if (raw.typeCode === types.COMMUNITY) {
+                if (!raw.communities) throw new Error('SR Policy 自定义 Community 长度无效');
+                entries.push({ type: 'communities', value: raw.communities.map(community => community.formatted) });
+            } else {
+                if (raw.extCommunities?.some(value => value.type === 1 && value.subType === 2)) hasHeadendRt = true;
+                entries.push({ type: 'custom', value: bytes.subarray(start, end).toString('hex') });
+            }
+            rawTypes.add(raw.typeCode);
+            start = end;
+        }
+    }
+    if (!rawTypes.has(types.ORIGIN) && !entries.some(entry => entry.type === 'origin')) {
+        attr.origin = 0;
+        entries.unshift({ type: 'origin', value: 0 });
+    }
+    if (!rawTypes.has(types.AS_PATH) && !entries.some(entry => entry.type === 'asPath'))
+        entries.push({ type: 'asPath', value: '' });
+    const communityEntries = entries.filter(entry => entry.type === 'communities');
+    const values = communityEntries.flatMap(entry => entry.value);
+    if (!hasHeadendRt && !values.includes('65535:65282')) values.push('65535:65282');
+    if (values.length) {
+        attr.communities = values;
+        if (communityEntries.length) communityEntries[0].value = values;
+        else entries.push({ type: 'communities', value: values });
+    }
+    attr.pathAttributes = entries.filter(
+        entry => entry.type !== 'communities' || !communityEntries.length || entry === communityEntries[0]
+    );
+    attr.pathAttributes.push({ type: 'srPolicy', value: path });
+    attr.configuredAttributes = attr.pathAttributes.map(entry => entry.type);
+    if (rawTypes.has(types.LOCAL_PREF)) attr.configuredAttributes.push('localPref');
+    attr.attributePolicy = 'configured';
+}
+
 function getPeerAddressFamilyOptions(config, addressFamily, allowSrv6PrefixSid = false) {
     const familyConfig =
         config?.addressFamilyConfig?.[String(addressFamily)] || config?.addressFamilyConfig?.[addressFamily] || {};
@@ -263,6 +256,10 @@ function getAddressFamilyFlag(addressFamily) {
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV4;
         case BgpConst.BGP_ADDR_FAMILY.VPNV6:
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV6;
+        case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
+            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_SR_POLICY;
+        case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
+            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_SR_POLICY;
         case BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN:
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.L2VPN_EVPN;
         default:
@@ -304,6 +301,22 @@ class BgpWorker {
             this.generateVpnEvpnRoutes.bind(this)
         );
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.DELETE_VPN_EVPN_ROUTES, this.deleteRoute.bind(this));
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_SR_POLICY_ROUTES,
+            this.generateIpv4SrPolicyRoutes.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.DELETE_IPV4_SR_POLICY_ROUTES,
+            this.deleteRoute.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_SR_POLICY_ROUTES,
+            this.generateIpv6SrPolicyRoutes.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.DELETE_IPV6_SR_POLICY_ROUTES,
+            this.deleteRoute.bind(this)
+        );
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.START_BGP, this.startBgp.bind(this));
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.STOP_BGP, this.stopBgp.bind(this));
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.CONFIG_IPV4_PEER, this.configIpv4Peer.bind(this));
@@ -337,14 +350,13 @@ class BgpWorker {
         );
 
         // MVPN
-        this.messageHandler.registerHandler(
-            BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_MVPN_ROUTES,
-            this.generateMvpnRoutes.bind(this)
-        );
-        this.messageHandler.registerHandler(
-            BgpConst.BGP_REQ_TYPES.DELETE_IPV4_MVPN_ROUTES,
-            this.deleteMvpnRoutes.bind(this)
-        );
+        for (const [generateType, deleteType] of [
+            [BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_MVPN_ROUTES, BgpConst.BGP_REQ_TYPES.DELETE_IPV4_MVPN_ROUTES],
+            [BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_MVPN_ROUTES, BgpConst.BGP_REQ_TYPES.DELETE_IPV6_MVPN_ROUTES]
+        ]) {
+            this.messageHandler.registerHandler(generateType, this.generateMvpnRoutes.bind(this));
+            this.messageHandler.registerHandler(deleteType, this.deleteMvpnRoutes.bind(this));
+        }
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.IMPORT_ROUTES, this.importRoutes.bind(this));
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.GET_INSTANCE_INFO, this.getInstanceInfo.bind(this));
 
@@ -822,6 +834,8 @@ class BgpWorker {
         const vpnv4PeerInfoList = [];
         const vpnv6PeerInfoList = [];
         const evpnPeerInfoList = [];
+        const ipv4SrPolicyPeers = [];
+        const ipv6SrPolicyPeers = [];
         const ipv4LabelPeerInfoList = [];
         const ipv4MvpnPeerInfoList = [];
         const ipv6MvpnPeerInfoList = [];
@@ -851,6 +865,10 @@ class BgpWorker {
                         vpnv6PeerInfoList.push(peerInfo);
                     } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN) {
                         evpnPeerInfoList.push(peerInfo);
+                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY) {
+                        ipv4SrPolicyPeers.push(peerInfo);
+                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY) {
+                        ipv6SrPolicyPeers.push(peerInfo);
                     }
                 });
             } else {
@@ -864,6 +882,8 @@ class BgpWorker {
             [BgpConst.BGP_ADDR_FAMILY.VPNV4]: [...vpnv4PeerInfoList],
             [BgpConst.BGP_ADDR_FAMILY.VPNV6]: [...vpnv6PeerInfoList],
             [BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN]: [...evpnPeerInfoList],
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY]: ipv4SrPolicyPeers,
+            [BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY]: ipv6SrPolicyPeers,
             [BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST]: [...ipv4LabelPeerInfoList],
             [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: [...ipv4MvpnPeerInfoList],
             [BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]: [...ipv6MvpnPeerInfoList],
@@ -1050,12 +1070,16 @@ class BgpWorker {
         }
     }
 
-    commitGeneratedRouteGroup(messageId, config, instance, routes) {
+    commitGeneratedRouteGroup(messageId, config, instance, routes, context) {
         return this.serializeRouteGroupMutation(async () => {
             const stats = instance.routeStore.replaceRouteGroup(config.groupId, {
                 groupName: config.groupName || config.groupId,
                 addressFamily: Number(config.addressFamily),
                 instanceKey: instance.instanceKey,
+                resultColumns: {
+                    ...(config.routeType ? { routeType: Number(config.routeType) } : {}),
+                    rules: [...context.nlriRules, ...context.attributeRules].map(rule => rule.type)
+                },
                 routes,
                 includeOldRoutes: false
             });
@@ -1144,17 +1168,8 @@ class BgpWorker {
                 if (route.mpNextHop !== undefined) BgpRoute.normalizeMpNextHop(route.mpNextHop);
             });
         }
-        const generatedUnicastPathIds = isSrv6CapableUnicast
-            ? attributeRuleContext.enabled
-                ? [0]
-                : getGeneratedUnicastPathIds(config)
-            : [null];
-        const prefixStep =
-            attributeRuleContext.enabled && !Array.isArray(config.routes) ? Number(config.ipStep ?? 1) : 1;
-        if (attributeRuleContext.enabled && !Array.isArray(config.routes)) {
-            if (!Number.isSafeInteger(prefixStep) || prefixStep < 1) throw new Error('路由前缀IP步长必须为正整数');
-            validateTreePrefixRange(config, ipType, prefixStep);
-        }
+        const sequence =
+            attributeRuleContext.enabled && !Array.isArray(config.routes) ? buildNlriSequence(config) : null;
         const hasLabelRule = attributeRuleContext.rules.some(rule => rule.type === 'label');
         if (hasLabelRule && !isLabelUnicast) throw new Error('MPLS Label属性仅适用于IPv4 Label地址族');
         if (
@@ -1176,18 +1191,21 @@ class BgpWorker {
                 ? buildSrv6SidGenerationContext(
                       {
                           ...config,
-                          count:
-                              Number.isFinite(routeCount) && routeCount > 0
-                                  ? Math.floor(routeCount) * generatedUnicastPathIds.length
-                                  : config.count
+                          count: Array.isArray(config.routes) ? config.routes.length : config.count
                       },
                       {
                           defaultEndpointBehavior: getDefaultSrv6EndpointBehavior(addressFamily)
                       }
                   )
                 : null;
-        if (!managedGroup)
-            this.assertUnmanagedRouteOwnership(instance, iterateTreeRouteInputs(config, ipType, 1, prefixStep));
+        const unicastInputs = () => iterateGeneratedUnicastRoutes(config, ipType);
+        if (!managedGroup) {
+            const ownershipInputs =
+                !attributeRuleContext.enabled && isSrv6CapableUnicast
+                    ? unicastInputs()
+                    : iterateTreeRouteInputs(config, sequence);
+            this.assertUnmanagedRouteOwnership(instance, ownershipInputs);
+        }
         const nextCustomAttr = config.customAttr || '';
         const nextRt = config.rt || '';
         const hasAttrChanged =
@@ -1298,41 +1316,26 @@ class BgpWorker {
         };
 
         if (managedGroup) {
-            const inputs = iterateTreeRouteInputs(
-                config,
-                ipType,
-                supportsAddPathAddressFamily(addressFamily) ? attributeRuleContext.pathCount : 1,
-                prefixStep
-            );
+            const inputs = iterateTreeRouteInputs(config, sequence);
             const candidates = (function* () {
                 for (const route of inputs) yield addRoute(route);
             })();
-            return this.commitGeneratedRouteGroup(messageId, config, instance, candidates);
+            return this.commitGeneratedRouteGroup(messageId, config, instance, candidates, attributeRuleContext);
         }
         if (Array.isArray(config.routes)) {
             config.routes.forEach(addRoute);
         } else if (attributeRuleContext.enabled) {
-            for (const route of iterateTreeRouteInputs(
-                config,
-                ipType,
-                supportsAddPathAddressFamily(addressFamily) ? attributeRuleContext.pathCount : 1,
-                prefixStep
-            ))
-                addRoute(route);
+            for (const route of iterateTreeRouteInputs(config, sequence)) addRoute(route);
+        } else if (isSrv6CapableUnicast) {
+            for (const route of unicastInputs()) addRoute(route);
         } else {
             forEachGeneratedRouteIp(ipType, config.prefix, config.mask, config.count, (route, index) => {
-                if (isSrv6CapableUnicast) {
-                    generatedUnicastPathIds.forEach(pathId =>
-                        addRoute({ ...route, rd: config.rd, pathId, addressFamily })
-                    );
-                } else {
-                    addRoute({
-                        ...route,
-                        rd: config.rd,
-                        addressFamily,
-                        label: labelContext ? getGeneratedLabel(labelContext, index) : null
-                    });
-                }
+                addRoute({
+                    ...route,
+                    rd: config.rd,
+                    addressFamily,
+                    label: labelContext ? getGeneratedLabel(labelContext, index) : null
+                });
             });
         }
         flush();
@@ -1443,6 +1446,13 @@ class BgpWorker {
 
         if (Array.isArray(config.routes)) {
             config.routes.forEach(deleteInput);
+        } else if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+            const sequence = buildSrPolicySequence(config);
+            for (let i = 0; i < sequence.count; i++) deleteInput(sequence.at(i));
+        } else if (config.nlriPatterns || config.nlriRules) {
+            for (const route of iterateTreeRouteInputs(config)) deleteInput(route);
+        } else if (isUnicastAddressFamily(addressFamily) && isAddPathGenerationEnabled(config)) {
+            for (const route of iterateGeneratedUnicastRoutes(config, ipType)) deleteInput(route);
         } else if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
             for (const route of iterateVpnRouteInputs(config)) deleteInput({ ...route, rd: config.rd });
         } else if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) {
@@ -1523,7 +1533,7 @@ class BgpWorker {
         const isQp = safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP;
         const isVpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN;
         const isEvpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN;
-        if (!isQp && !isVpn && !isEvpn && Number(config.addressFamily) !== BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN)
+        if (!isQp && !isVpn && !isEvpn && safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
             throw new Error('当前地址族不支持专用树生成');
         const context = buildAttributeRuleContext(config, Math.random, count);
         if (!context.enabled) throw new Error('路由组必须使用树属性配置');
@@ -1541,14 +1551,7 @@ class BgpWorker {
             throw new Error('QP的MP下一跳请通过BSID节点配置');
         if ((isVpn || isEvpn) && !context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('VPN/EVPN路由需要MP Next Hop节点');
-        const ipType = afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 ? BgpConst.IP_TYPE.IPV6 : BgpConst.IP_TYPE.IPV4;
-        const inputs = isQp
-            ? iterateQpTreeRouteInputs(config, ipType)
-            : isVpn
-              ? iterateVpnRouteInputs(config)
-              : isEvpn
-                ? iterateEvpnRouteInputs(config)
-                : iterateMvpnTreeRouteInputs(config);
+        const inputs = iterateTreeRouteInputs(config);
         const assertEncodable = route => this.assertTreeRouteEncodable(instance, route);
         const configuredAttributes = context.attributeRules.map(rule => rule.type);
         const constantPathAttributes =
@@ -1706,7 +1709,12 @@ class BgpWorker {
                 yield { routeKey: route.routeKey, ...instance.serializeRoute(route), attr };
             }
         })();
-        if (managed) return this.commitGeneratedRouteGroup(messageId, config, instance, candidates);
+        return this.commitSpecialRouteCandidates(messageId, config, instance, candidates, context);
+    }
+
+    commitSpecialRouteCandidates(messageId, config, instance, candidates, context) {
+        if (config.groupId !== undefined)
+            return this.commitGeneratedRouteGroup(messageId, config, instance, candidates, context);
         const entries = Array.from(candidates, entry => ({
             routeKey: entry.routeKey,
             route: instance.hydrateRoute({ ...entry.route, routeKey: entry.routeKey, routeAttr: entry.attr }),
@@ -1734,6 +1742,79 @@ class BgpWorker {
             { added: inserted, updated, unchanged, total: instance.routeMap.size },
             '路由生成成功'
         );
+    }
+
+    generateIpv4SrPolicyRoutes(messageId, config) {
+        return this.generateSrPolicyRoutes(messageId, {
+            ...config,
+            addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY
+        });
+    }
+
+    generateIpv6SrPolicyRoutes(messageId, config) {
+        return this.generateSrPolicyRoutes(messageId, {
+            ...config,
+            addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY
+        });
+    }
+
+    generateSrPolicyRoutes(messageId, config) {
+        const { addressFamily } = config;
+        const { afi, safi } = getAfiAndSafi(addressFamily);
+        const instance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
+        if (!instance) throw new Error('实例不存在');
+        if (config.groupId === undefined) this.assertRouteMutationsAvailable();
+        const sequence = Array.isArray(config.routes) ? null : buildSrPolicySequence(config);
+        const count = sequence?.count ?? config.routes.length;
+        const rules = buildAttributeRuleContext(
+            {
+                ...config,
+                addressFamily,
+                nlriRules: config.nlriRules ?? [
+                    { type: 'mpNextHop', mode: config.mpNextHop ? 'fixed' : 'auto', value: config.mpNextHop }
+                ]
+            },
+            Math.random,
+            count
+        );
+        const candidates = this.iterateSrPolicyCandidates(instance, config, rules, sequence);
+        return this.commitSpecialRouteCandidates(messageId, { ...config, addressFamily }, instance, candidates, rules);
+    }
+
+    *iterateSrPolicyCandidates(instance, config, rules, sequence) {
+        // Validate the complete UPDATE before storing it, including routes generated while BGP has no peers.
+        const probeSession = new BgpSession(0, '::1', this.bgpInstanceMap, this.messageHandler);
+        probeSession.localIp = '::1';
+        probeSession.routerId = this.bgpConfigData?.routerId || '192.0.2.1';
+        probeSession.localAs = this.bgpConfigData?.localAs || 65000;
+        probeSession.localCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
+        const probePeer = new BgpPeer(probeSession, instance);
+        const constant =
+            !Array.isArray(config.routes) && rules.rules.every(rule => ['auto', 'fixed'].includes(rule.mode));
+        let fixedAttr;
+        let index = 0;
+        for (const { distinguisher, color, endpoint, ...path } of iterateSrPolicyRoutes(config, sequence)) {
+            const { attr, mpNextHop } = getGeneratedAttributeValues(rules, index++);
+            const route = new BgpRoute(instance);
+            Object.assign(route, { distinguisher, color, endpoint, mpNextHop: BgpRoute.normalizeMpNextHop(mpNextHop) });
+            route.routeKey = makeSrPolicyRouteKey(route, instance.afi);
+            if (fixedAttr) {
+                route._routeAttr = fixedAttr;
+            } else {
+                applySrPolicyPathAttributes(attr, path);
+                route._routeAttr = instance.makeRouteAttr(null, attr);
+                // Account for LOCAL_PREF on iBGP and for the four-octet local ASN prepended on eBGP.
+                for (const peerType of [BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP, BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP]) {
+                    probeSession.peerType = peerType;
+                    if (probePeer.buildUpdateMpMsg([route], 0).index !== 1)
+                        throw new Error(`SR Policy 无法编码到 ${BgpConst.BGP_MAX_PKT_SIZE} 字节的 BGP UPDATE 中`);
+                }
+                this.assertTreeRouteEncodable(instance, route);
+                // Within one AFI all SR Policy NLRIs have the same wire length.
+                if (constant) fixedAttr = route._routeAttr = freezeCanonicalAttr(route._routeAttr);
+            }
+            yield { routeKey: route.routeKey, ...instance.serializeRoute(route) };
+        }
     }
 
     generateVpnEvpnRoutes(messageId, config) {
@@ -1915,7 +1996,7 @@ class BgpWorker {
     }
 
     deleteQpRoute(messageId, config) {
-        if (Array.isArray(config.routes)) return this.deleteRoute(messageId, config);
+        if (Array.isArray(config.routes) || config.nlriPatterns) return this.deleteRoute(messageId, config);
         if (Object.hasOwn(config, 'dqpn') || config.startDqpn === null)
             return this.deleteRoute(messageId, {
                 ...config,
@@ -2104,39 +2185,13 @@ class BgpWorker {
         }
 
         const routeInfo = bgpRoute.getRouteInfo(instance.getRouteAttr(bgpRoute));
+        const decoded = decodeCustomRouteAttributes(routeInfo);
+        if (Object.keys(decoded).length) routeInfo.decodedCustomAttributes = decoded;
         const attrEntry = instance.getRouteAttrEntry(bgpRoute);
         routeInfo.attrId = bgpRoute.attrId || '';
         routeInfo.attrRefCount = attrEntry?.refCount || 0;
 
         this.messageHandler.sendSuccessResponse(messageId, routeInfo, '路由详情查询成功');
-    }
-
-    getMvpnBaseIp(config) {
-        if (config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.INTRA_AS_I_PMSI_AD) {
-            return config.originatingRouterIp;
-        }
-
-        if (
-            config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.S_PMSI_AD ||
-            config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_ACTIVE_AD ||
-            config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.SHARED_TREE_JOIN ||
-            config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_TREE_JOIN
-        ) {
-            return config.groupIp;
-        }
-
-        return '';
-    }
-
-    forEachMvpnGeneratedIp(config, callback) {
-        const baseIp = this.getMvpnBaseIp(config);
-        if (baseIp) {
-            return forEachGeneratedRouteIp(BgpConst.IP_TYPE.IPV4, baseIp, BgpConst.IP_HOST_LEN, config.count, callback);
-        }
-
-        // Types without IP increment (for example Type 2) keep the existing single-entry behavior.
-        callback({ ip: '' }, 0);
-        return 1;
     }
 
     generateMvpnRoutes(messageId, config) {
@@ -2155,17 +2210,8 @@ class BgpWorker {
         const hasAttrChanged = instance.rt !== nextRt;
         this.assertLegacyAttributeRefreshAllowed(instance, hasAttrChanged);
         if (instance.routeStore.listRouteGroups().some(group => group.addressFamily === Number(config.addressFamily))) {
-            this.forEachMvpnGeneratedIp(config, ipObj => {
-                const routeType = Number(config.routeType);
-                const row = {
-                    ...config,
-                    originatingRouterIp: routeType === 1 ? ipObj.ip : config.originatingRouterIp,
-                    groupIp: [3, 5, 6, 7].includes(routeType) ? ipObj.ip : config.groupIp
-                };
-                this.assertUnmanagedRouteOwnership(instance, [row]);
-            });
+            forEachMvpnGeneratedRoute(config, route => this.assertUnmanagedRouteOwnership(instance, [route]));
         }
-        instance.rt = nextRt;
         const routeBatchStream = hasAttrChanged ? null : instance.createRouteBatchStream();
         let inserted = 0;
         let updated = 0;
@@ -2182,57 +2228,12 @@ class BgpWorker {
             if (stats.changed > 0 && routeBatchStream) routeBatchStream.write(batch.map(entry => entry.route));
         };
 
-        const generatedCount = this.forEachMvpnGeneratedIp(config, ipObj => {
-            let currentGroupIp = config.groupIp;
-            let currentOrigRouterIp = config.originatingRouterIp;
-            if (config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.INTRA_AS_I_PMSI_AD) {
-                currentOrigRouterIp = ipObj.ip;
-            } else if ([3, 5, 6, 7].includes(config.routeType)) {
-                currentGroupIp = ipObj.ip;
-            }
-            const routeKey = makeMvpnRouteKey({
-                routeType: config.routeType,
-                rd: config.rd,
-                sourceAs: config.sourceAs,
-                sourceIp: config.sourceIp,
-                groupIp: currentGroupIp,
-                originatingRouterIp: currentOrigRouterIp
-            });
+        const generatedCount = forEachMvpnGeneratedRoute(config, route => {
+            const routeKey = makeMvpnRouteKey(route);
             const bgpRoute = new BgpRoute(instance);
-            bgpRoute.routeType = config.routeType;
-            bgpRoute.rd = config.rd;
-            switch (config.routeType) {
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.INTRA_AS_I_PMSI_AD:
-                    bgpRoute.originatingRouterIp = currentOrigRouterIp;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.INTER_AS_I_PMSI_AD:
-                    bgpRoute.sourceAs = config.sourceAs;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.S_PMSI_AD:
-                    bgpRoute.sourceIp = config.sourceIp;
-                    bgpRoute.groupIp = currentGroupIp;
-                    bgpRoute.originatingRouterIp = config.originatingRouterIp;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD:
-                    bgpRoute.originatingRouterIp = config.originatingRouterIp;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_ACTIVE_AD:
-                    bgpRoute.sourceIp = config.sourceIp;
-                    bgpRoute.groupIp = currentGroupIp;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.SHARED_TREE_JOIN:
-                    bgpRoute.sourceAs = config.sourceAs;
-                    bgpRoute.sourceIp = config.sourceIp;
-                    bgpRoute.groupIp = currentGroupIp;
-                    break;
-                case BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_TREE_JOIN:
-                    bgpRoute.sourceAs = config.sourceAs;
-                    bgpRoute.sourceIp = config.sourceIp;
-                    bgpRoute.groupIp = currentGroupIp;
-                    break;
-            }
+            instance.copyRouteNlriFields(bgpRoute, route);
             const attr = instance.makeRouteAttr(null, {
-                rt: instance.rt,
+                rt: nextRt,
                 asPath: randomAsPathContext.enabled ? getGeneratedRandomAsPath(randomAsPathContext) : undefined
             });
             bgpRoute._routeAttr = attr;
@@ -2240,6 +2241,7 @@ class BgpWorker {
             if (entries.length >= 2000) flush();
         });
         flush();
+        instance.rt = nextRt;
         if (routeBatchStream) routeBatchStream.end();
         if (hasAttrChanged) {
             updated += instance.refreshRouteAttrs(null, { rt: instance.rt });
@@ -2253,8 +2255,10 @@ class BgpWorker {
     }
 
     deleteMvpnRoutes(messageId, config) {
-        if (Array.isArray(config.routes)) return this.deleteRoute(messageId, config);
-        if (config.leafRouteKey) return this.deleteRoute(messageId, { ...config, routes: [config] });
+        if (Array.isArray(config.routes) || config.nlriPatterns || config.nlriRules)
+            return this.deleteRoute(messageId, config);
+        if (Number(config.routeType) === BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD && config.leafRouteKey)
+            return this.deleteRoute(messageId, { ...config, routes: [config] });
         this.assertRouteMutationsAvailable();
         const { afi, safi } = getAfiAndSafi(config.addressFamily);
         const instance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
@@ -2275,29 +2279,8 @@ class BgpWorker {
             if (stats.deleted > 0) instance.withdrawRoute(withdrawnRoutes);
             withdrawnRoutes = [];
         };
-        const generatedCount = this.forEachMvpnGeneratedIp(config, ipObj => {
-            const currentIp = ipObj.ip;
-
-            // Construct dynamic values based on the incrementing IP
-            let currentGroupIp = config.groupIp;
-            let currentOrigRouterIp = config.originatingRouterIp;
-
-            if (config.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.INTRA_AS_I_PMSI_AD) {
-                currentOrigRouterIp = currentIp;
-            } else if ([3, 5, 6, 7].includes(config.routeType)) {
-                currentGroupIp = currentIp;
-            }
-
-            const routeKey = makeMvpnRouteKey({
-                routeType: config.routeType,
-                rd: config.rd,
-                sourceAs: config.sourceAs,
-                sourceIp: config.sourceIp,
-                groupIp: currentGroupIp,
-                originatingRouterIp: currentOrigRouterIp,
-                leafRouteKey: config.leafRouteKey
-            });
-
+        const generatedCount = forEachMvpnGeneratedRoute(config, route => {
+            const routeKey = makeMvpnRouteKey(route);
             const bgpRoute = instance.routeMap.get(routeKey);
             if (bgpRoute) {
                 withdrawnRoutes.push(bgpRoute);
@@ -2358,7 +2341,9 @@ class BgpWorker {
                 route.rd = BgpRoute.normalizeRd(route.rd);
                 route.pathId = BgpRoute.normalizePathId(route.pathId);
                 key = BgpRoute.makeUnicastKey(route.pathId, route.rd, route.ip, route.mask);
-            } else if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
+            } else if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+                key = makeSrPolicyRouteKey(route, instance.afi);
+            } else if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
                 key = makeMvpnRouteKey(route);
             } else if (
                 addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_QP ||

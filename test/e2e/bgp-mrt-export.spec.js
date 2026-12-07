@@ -159,6 +159,7 @@ test.describe('BGP MRT export', () => {
         );
         await page.keyboard.press('Escape');
         await expect(page.getByTestId('route-field-addressFamily')).toHaveCount(0);
+        await page.getByTestId(`bgp-ipv4-label-tree-nlri-${firstId}`).click();
         await page.getByTestId('bgp-ipv4-label-route-prefix-input').fill('draft is not regenerated');
         await page.getByTestId('bgp-ipv4-label-add-group-button').click();
         const secondId = await activeGroupId(page, 'ipv4-label');
@@ -184,7 +185,7 @@ test.describe('BGP MRT export', () => {
         expect(exports[1]).toEqual({ addressFamily: 12 });
         await dismissToasts(page);
 
-        for (const key of ['ipv4-qp', 'ipv6-qp', 'mvpn']) {
+        for (const key of ['ipv4-qp', 'ipv6-qp', 'ipv4-mvpn', 'ipv6-mvpn']) {
             await page.goto(`/#/bgp/route-${key}`);
             await expect(page.getByTestId(`bgp-${key}-generate-routes-button`)).toBeEnabled();
             await expect(page.getByTestId(`bgp-${key}-export-mrt-button`)).toHaveCount(0);

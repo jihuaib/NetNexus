@@ -11,6 +11,8 @@ const logger = require('../log/logger');
 const BgpConst = require('../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../utils/ipUtils');
 const {
+    formatBgpRoutePrefix,
+    getNlriRouteAttributes,
     getIpTypeName,
     getBgpPacketTypeName,
     getBgpOpenCapabilityName,
@@ -18,13 +20,15 @@ const {
     getBgpSafiName,
     getBgpOpenRoleName,
     getBgpPathAttrTypeName,
+    isValidPathAttributeLength,
     getBgpNotificationErrorName,
     getBgpOriginType,
-    getBgpAsPathTypeName,
     getBgpAddPathTypeName
 } = require('../utils/bgp/bgpUtils');
+const { parseAsPath } = require('../utils/bgp/bgpAsPath');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../shared/bgpCommunityParser');
 
+const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('../utils/bgp/addressFamily/srPolicy');
 const bgpAddressFamily = require('../utils/bgp/addressFamily');
 
 function readUint24BE(buffer, position) {
@@ -146,19 +150,6 @@ function addSimpleNlriNodes(parentNode, buffer, offset, endOffset, afi, nodeName
     return nlriNode;
 }
 
-function formatRouteSummary(route) {
-    if (!route) {
-        return '';
-    }
-
-    if (route.dqpn !== undefined) {
-        return `${route.prefix}/${route.length} DQPN=${route.dqpn}/${route.dqpnBits}`;
-    }
-
-    const length = route.nlriLength !== undefined ? route.nlriLength : route.length;
-    return route.prefix !== undefined ? `${route.prefix}/${length}` : route.rawNlri || '';
-}
-
 function addRouteFieldIfPresent(routeNode, name, value) {
     if (value === undefined || value === null) {
         return;
@@ -173,11 +164,12 @@ function addParsedNlriNodes(parentNode, buffer, offset, endOffset, afi, safi, no
     let position = offset;
     let routeIndex = 0;
     const routes = [];
+    const nlriBuffer = buffer.subarray(0, endOffset);
     while (position < endOffset) {
         const routeOffset = position;
         let parsed;
         try {
-            parsed = bgpAddressFamily.parseNlriEntry(buffer, position, afi, safi, isWithdrawn);
+            parsed = bgpAddressFamily.parseNlriEntry(nlriBuffer, position, afi, safi, isWithdrawn);
         } catch (error) {
             nlriNode.children.push(
                 createTreeNode(
@@ -210,26 +202,29 @@ function addParsedNlriNodes(parentNode, buffer, offset, endOffset, afi, safi, no
             `Route ${routeIndex + 1}`,
             routeOffset,
             position - routeOffset,
-            formatRouteSummary(route),
+            formatBgpRoutePrefix({ afi, safi, nlriDetail: route }),
             []
         );
         nlriNode.children.push(routeNode);
 
-        addRouteFieldIfPresent(routeNode, 'Prefix', route.prefix);
+        addRouteFieldIfPresent(routeNode, 'Prefix', routeNode.value);
         addRouteFieldIfPresent(routeNode, 'Length', route.length);
-        addRouteFieldIfPresent(routeNode, 'RD', route.rd);
+        if (route.distinguisher !== undefined && route.endpoint) {
+            addLeafNode(routeNode, 'Distinguisher', routeOffset + 1, 4, route.distinguisher);
+            addLeafNode(routeNode, 'Color', routeOffset + 5, 4, route.color);
+            addLeafNode(routeNode, 'Endpoint', routeOffset + 9, route.nlriBits / 8 - 8, route.endpoint);
+        }
         addRouteFieldIfPresent(routeNode, 'Route Type', route.routeType);
         addRouteFieldIfPresent(routeNode, 'Route Type Name', route.routeTypeName);
         addRouteFieldIfPresent(routeNode, 'DQPN', route.dqpn);
         addRouteFieldIfPresent(routeNode, 'DQPN Bits', route.dqpnBits);
         addRouteFieldIfPresent(routeNode, 'NLRI Length', route.nlriLength);
         addRouteFieldIfPresent(routeNode, 'Raw NLRI', route.rawNlri);
-        if (Array.isArray(route.labels) && route.labels.length > 0) {
-            addRouteFieldIfPresent(
-                routeNode,
-                'Labels',
-                route.labels.map(label => label.display || `${label.label}${label.bottom ? '(BOS)' : ''}`).join(', ')
-            );
+        const attributes = getNlriRouteAttributes(route, safi);
+        if (attributes.length) {
+            const attributeNode = createTreeNode('Route Attributes', routeOffset, position - routeOffset, '', []);
+            for (const [name, value] of attributes) addRouteFieldIfPresent(attributeNode, name, value);
+            routeNode.children.push(attributeNode);
         }
         if (route.valid === false && Array.isArray(route.errors) && route.errors.length > 0) {
             addRouteFieldIfPresent(routeNode, 'Errors', route.errors.join('; '));
@@ -1166,93 +1161,44 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
     return curOffset;
 }
 
-function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, nodeName = 'AS_PATH', asnSize = 4) {
-    const asPathNode = createTreeNode(nodeName, valueOffset, attrValueEnd - valueOffset, '', []);
+function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, typeCode) {
+    const asPathNode = createTreeNode(getBgpPathAttrTypeName(typeCode), valueOffset, attrValueEnd - valueOffset);
     attrNode.children.push(asPathNode);
 
-    let segmentOffset = valueOffset;
-    let segmentIndex = 0;
-    const segmentSummaries = [];
-    while (segmentOffset < attrValueEnd) {
-        if (segmentOffset + 2 > attrValueEnd) {
-            asPathNode.children.push(
-                createTreeNode(
-                    'Malformed Segment',
-                    segmentOffset,
-                    attrValueEnd - segmentOffset,
-                    'Truncated AS_PATH segment header'
-                )
-            );
-            break;
-        }
-
-        const segmentType = buffer[segmentOffset];
-        const segmentTypeName = getBgpAsPathTypeName(segmentType);
-        const segmentLength = buffer[segmentOffset + 1];
-        const segmentByteLength = 2 + segmentLength * asnSize;
+    const { segments, asnSize, errors } = parseAsPath(
+        buffer.subarray(valueOffset, attrValueEnd),
+        typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH ? 4 : undefined
+    );
+    let offset = valueOffset;
+    const summaries = [];
+    for (const { type, typeName, asNumbers } of segments) {
+        const asText = asNumbers.join(' ');
+        const summary =
+            type === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE ? `${typeName}: ${asText}` : `${typeName}: {${asText}}`;
         const segmentNode = createTreeNode(
-            `Segment ${segmentIndex + 1} (${segmentTypeName})`,
-            segmentOffset,
-            Math.min(segmentByteLength, attrValueEnd - segmentOffset),
-            segmentTypeName,
-            []
+            `Segment ${summaries.length + 1} (${typeName})`,
+            offset,
+            2 + asNumbers.length * asnSize,
+            summary
         );
         asPathNode.children.push(segmentNode);
-        addLeafNode(segmentNode, 'Type', segmentOffset, 1, `${segmentType} (${segmentTypeName})`);
-        addLeafNode(segmentNode, 'Length', segmentOffset + 1, 1, segmentLength);
-
-        segmentOffset += 2;
-        const asNumbers = [];
-        for (let i = 0; i < segmentLength; i++) {
-            if (segmentOffset + asnSize > attrValueEnd) {
-                segmentNode.children.push(
-                    createTreeNode(
-                        'Malformed AS Number',
-                        segmentOffset,
-                        attrValueEnd - segmentOffset,
-                        'Truncated AS number'
-                    )
-                );
-                segmentOffset = attrValueEnd;
-                break;
-            }
-
-            const asn = asnSize === 2 ? buffer.readUInt16BE(segmentOffset) : buffer.readUInt32BE(segmentOffset);
-            asNumbers.push(asn);
-            addLeafNode(segmentNode, `AS${i + 1}`, segmentOffset, asnSize, asn);
-            segmentOffset += asnSize;
-        }
-
-        segmentNode.value =
-            segmentType === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE
-                ? `${segmentTypeName}: ${asNumbers.join(' ')}`
-                : `${segmentTypeName}: {${asNumbers.join(' ')}}`;
-        segmentSummaries.push(segmentNode.value);
-        segmentIndex += 1;
+        addLeafNode(segmentNode, 'Type', offset, 1, `${type} (${typeName})`);
+        addLeafNode(segmentNode, 'Length', offset + 1, 1, asNumbers.length);
+        offset += 2;
+        asNumbers.forEach((asn, i) => {
+            addLeafNode(segmentNode, `AS${i + 1}`, offset, asnSize, asn);
+            offset += asnSize;
+        });
+        summaries.push(summary);
     }
-
-    asPathNode.value = segmentSummaries.join(' ');
+    if (errors.length) addLeafNode(asPathNode, 'Malformed Segment', offset, attrValueEnd - offset, errors[0]);
+    asPathNode.value = summaries.join(' ');
 }
 
-function addAggregatorNode(buffer, attrNode, valueOffset, attrLength, asnSize, nodeName) {
-    const attrValueEnd = valueOffset + attrLength;
+function addAggregatorNode(buffer, attrNode, valueOffset, attrLength, nodeName) {
+    const asnSize = attrLength - 4;
     const aggregatorNode = createTreeNode(nodeName, valueOffset, attrLength, '', []);
     attrNode.children.push(aggregatorNode);
-
-    if (attrLength < asnSize + 4) {
-        aggregatorNode.value = 'Truncated';
-        if (attrLength > 0) {
-            addLeafNode(
-                aggregatorNode,
-                'Raw Value',
-                valueOffset,
-                attrLength,
-                formatHex(buffer, valueOffset, attrValueEnd)
-            );
-        }
-        return;
-    }
-
     const aggregatorAs = asnSize === 2 ? buffer.readUInt16BE(valueOffset) : buffer.readUInt32BE(valueOffset);
     const aggregatorIpOffset = valueOffset + asnSize;
     const aggregatorIp = ipv4BufferToString(
@@ -1422,6 +1368,17 @@ function addPmsiTunnelNode(buffer, attrNode, valueOffset, attrValueEnd) {
     pmsiNode.value = `${tunnelTypeName}, ${label}`;
 }
 
+function addSrPolicySubTlvNodes(parent, subTlvs, offset) {
+    for (const tlv of subTlvs) {
+        const start = offset + tlv.offset;
+        const node = createTreeNode(tlv.name, start, tlv.headerLength + tlv.length, String(tlv.value), []);
+        parent.children.push(node);
+        addLeafNode(node, 'Type', start, 1, tlv.type);
+        addLeafNode(node, 'Length', start + 1, tlv.headerLength - 1, tlv.length);
+        if (tlv.subTlvs) addSrPolicySubTlvNodes(node, tlv.subTlvs, start + tlv.headerLength + 1);
+    }
+}
+
 function addTunnelEncapsulationNode(buffer, attrNode, valueOffset, attrValueEnd) {
     const encapNode = createTreeNode('Tunnel Encapsulation', valueOffset, attrValueEnd - valueOffset, '', []);
     attrNode.children.push(encapNode);
@@ -1452,7 +1409,15 @@ function addTunnelEncapsulationNode(buffer, attrNode, valueOffset, attrValueEnd)
         encapNode.children.push(tlvNode);
         addLeafNode(tlvNode, 'Tunnel Type', tlvOffset, 2, `${tunnelType} (${tunnelTypeName})`);
         addLeafNode(tlvNode, 'Length', tlvOffset + 2, 2, tlvLength);
-        if (valueStart < valueEnd) {
+        if (tunnelType === SR_POLICY_TUNNEL_TYPE && valueEnd === valueStart + tlvLength) {
+            const errors = [];
+            addSrPolicySubTlvNodes(
+                tlvNode,
+                parseSrPolicySubTlvs(buffer.subarray(valueStart, valueEnd), errors),
+                valueStart
+            );
+            if (errors.length) addLeafNode(tlvNode, 'Errors', valueStart, tlvLength, errors.join('; '));
+        } else if (valueStart < valueEnd) {
             addLeafNode(tlvNode, 'Value', valueStart, valueEnd - valueStart, formatHex(buffer, valueStart, valueEnd));
         }
 
@@ -1563,34 +1528,44 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
 
     // Path Attributes
     if (pathAttributesLength > 0) {
+        const pathAttributesEnd = Math.min(curOffset + pathAttributesLength, messageEndOffset);
         const pathAttributesNode = {
             name: 'Path Attributes',
             offset: curOffset,
-            length: pathAttributesLength,
+            length: pathAttributesEnd - curOffset,
             value: '',
             children: []
         };
         parentNode.children.push(pathAttributesNode);
 
-        const pathAttributesEnd = Math.min(curOffset + pathAttributesLength, messageEndOffset);
-
         while (curOffset < pathAttributesEnd) {
             const attrFlags = buffer[curOffset];
-            const attrTypeCode = buffer[curOffset + 1];
 
             // Check if extended length bit is set
             const extendedLength = (attrFlags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) !== 0;
             const attrLengthSize = extendedLength ? 2 : 1;
-            const attrLength = extendedLength ? buffer.readUInt16BE(curOffset + 2) : buffer[curOffset + 2];
+            const headerLength = 2 + attrLengthSize;
+            if (curOffset + headerLength > pathAttributesEnd) {
+                addLeafNode(
+                    pathAttributesNode,
+                    'Malformed Attribute Header',
+                    curOffset,
+                    pathAttributesEnd - curOffset,
+                    'Truncated'
+                );
+                curOffset = pathAttributesEnd;
+                break;
+            }
 
-            const headerLength = 2 + attrLengthSize; // Flags + Type + Length field
+            const attrTypeCode = buffer[curOffset + 1];
+            const attrLength = extendedLength ? buffer.readUInt16BE(curOffset + 2) : buffer[curOffset + 2];
             const valueOffset = curOffset + headerLength;
             const attrValueEnd = Math.min(valueOffset + attrLength, pathAttributesEnd);
 
             const attrNode = {
                 name: `Attribute (Type: ${attrTypeCode} - ${getBgpPathAttrTypeName(attrTypeCode)})`,
                 offset: curOffset,
-                length: headerLength + attrLength,
+                length: attrValueEnd - curOffset,
                 value: '',
                 children: []
             };
@@ -1635,6 +1610,16 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
             };
             attrNode.children.push(attrLengthNode);
 
+            if (valueOffset + attrLength > pathAttributesEnd || !isValidPathAttributeLength(attrTypeCode, attrLength)) {
+                const error =
+                    valueOffset + attrLength > pathAttributesEnd
+                        ? 'Path attribute value exceeds its section'
+                        : `Invalid attribute length ${attrLength}`;
+                addLeafNode(attrNode, 'Malformed Attribute Value', valueOffset, attrValueEnd - valueOffset, error);
+                curOffset = attrValueEnd;
+                continue;
+            }
+
             // Parse attribute value based on type
             switch (attrTypeCode) {
                 case BgpConst.BGP_PATH_ATTR.ORIGIN: {
@@ -1650,83 +1635,9 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     attrNode.children.push(valueNode);
                     break;
                 }
-                case BgpConst.BGP_PATH_ATTR.AS_PATH: {
-                    const asPathNode = {
-                        name: 'AS_PATH',
-                        offset: valueOffset,
-                        length: attrLength,
-                        value: '',
-                        children: []
-                    };
-                    attrNode.children.push(asPathNode);
-
-                    // Parse AS_PATH segments
-                    let segmentOffset = valueOffset;
-                    let segmentIndex = 0;
-
-                    while (segmentOffset < valueOffset + attrLength) {
-                        const segmentType = buffer[segmentOffset];
-                        const segmentTypeName = getBgpAsPathTypeName(segmentType);
-                        const segmentLength = buffer[segmentOffset + 1]; // Number of ASNs
-
-                        const segmentNode = {
-                            name: `Segment ${segmentIndex + 1} (${segmentTypeName})`,
-                            offset: segmentOffset,
-                            length: 2 + segmentLength * 4, // type + length + AS numbers (4 bytes each)
-                            value: segmentTypeName,
-                            children: []
-                        };
-                        asPathNode.children.push(segmentNode);
-
-                        // Segment Type
-                        const segmentTypeNode = {
-                            name: 'Type',
-                            offset: segmentOffset,
-                            length: 1,
-                            value: `${segmentType} (${segmentTypeName})`,
-                            children: []
-                        };
-                        segmentNode.children.push(segmentTypeNode);
-
-                        // Segment Length
-                        const segmentLengthNode = {
-                            name: 'Length',
-                            offset: segmentOffset + 1,
-                            length: 1,
-                            value: segmentLength,
-                            children: []
-                        };
-                        segmentNode.children.push(segmentLengthNode);
-
-                        segmentOffset += 2;
-
-                        // AS Numbers
-                        const asNumbers = [];
-                        for (let i = 0; i < segmentLength; i++) {
-                            const asn = buffer.readUInt32BE(segmentOffset);
-                            asNumbers.push(asn);
-
-                            const asnNode = {
-                                name: `AS${i + 1}`,
-                                offset: segmentOffset,
-                                length: 4,
-                                value: asn,
-                                children: []
-                            };
-                            segmentNode.children.push(asnNode);
-
-                            segmentOffset += 4;
-                        }
-
-                        // Update segment value with AS numbers
-                        if (segmentType === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE) {
-                            segmentNode.value = `${segmentTypeName}: ${asNumbers.join(' ')}`;
-                        } else {
-                            segmentNode.value = `${segmentTypeName}: {${asNumbers.join(' ')}}`;
-                        }
-
-                        segmentIndex++;
-                    }
+                case BgpConst.BGP_PATH_ATTR.AS_PATH:
+                case BgpConst.BGP_PATH_ATTR.AS4_PATH: {
+                    addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, attrTypeCode);
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.NEXT_HOP: {
@@ -1777,36 +1688,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.AGGREGATOR: {
-                    const aggregatorAs = buffer.readUInt16BE(valueOffset);
-                    const aggregatorIp = `${buffer[valueOffset + 2]}.${buffer[valueOffset + 3]}.${buffer[valueOffset + 4]}.${buffer[valueOffset + 5]}`;
-
-                    const valueNode = {
-                        name: 'Aggregator',
-                        offset: valueOffset,
-                        length: attrLength,
-                        value: `AS: ${aggregatorAs}, IP: ${aggregatorIp}`,
-                        children: []
-                    };
-
-                    const asNode = {
-                        name: 'AS',
-                        offset: valueOffset,
-                        length: 2,
-                        value: aggregatorAs,
-                        children: []
-                    };
-                    valueNode.children.push(asNode);
-
-                    const ipNode = {
-                        name: 'IP',
-                        offset: valueOffset + 2,
-                        length: 4,
-                        value: aggregatorIp,
-                        children: []
-                    };
-                    valueNode.children.push(ipNode);
-
-                    attrNode.children.push(valueNode);
+                    addAggregatorNode(buffer, attrNode, valueOffset, attrLength, 'Aggregator');
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.COMMUNITY: {
@@ -1841,24 +1723,11 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                         clusterOffset += 4;
                         clusterIndex += 1;
                     }
-                    if (clusterOffset < attrValueEnd) {
-                        addLeafNode(
-                            clusterListNode,
-                            'Trailing Data',
-                            clusterOffset,
-                            attrValueEnd - clusterOffset,
-                            formatHex(buffer, clusterOffset, attrValueEnd)
-                        );
-                    }
                     clusterListNode.value = clusters.join(', ');
                     break;
                 }
-                case BgpConst.BGP_PATH_ATTR.AS4_PATH: {
-                    addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, 'AS4_PATH');
-                    break;
-                }
                 case BgpConst.BGP_PATH_ATTR.AS4_AGGREGATOR: {
-                    addAggregatorNode(buffer, attrNode, valueOffset, attrValueEnd - valueOffset, 4, 'AS4 Aggregator');
+                    addAggregatorNode(buffer, attrNode, valueOffset, attrLength, 'AS4 Aggregator');
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI: {

@@ -625,23 +625,23 @@ function makeBgpLsScenario(name, safi, af, namespace, vpn = false) {
                 [1, 2, 3, 4]
             );
             assert.ok(routes.every(route => route.getAddrFamilyType() === af));
-            assert.ok(routes.some(route => route.ip.includes(':Link:')));
-            assert.ok(routes.some(route => route.ip.includes(':IPv6 Prefix:')));
+            assert.ok(routes.some(route => route.ip.includes(':Link ·')));
+            assert.ok(routes.some(route => route.ip.includes(':IPv6 Prefix ·')));
         },
         exactVariant: `${namespace}-node`,
-        scanFilter: `${namespace}:Link:`,
+        scanFilter: `${namespace}:Link ·`,
         scanExpectedTotal: 25,
-        scanPredicate: route => route.ip.includes(`${namespace}:Link:`),
+        scanPredicate: route => route.ip.includes(`${namespace}:Link ·`),
         detailVariant: `${namespace}-ipv4-prefix`,
         locRibDetailVariant: `${namespace}-ipv6-prefix`,
         assertDetail: (sessionDetail, locRibDetail) => {
             assert.equal(sessionDetail.addrFamilyType, af);
             assert.equal(sessionDetail.routeType, 3);
-            assert.ok(sessionDetail.ip.includes(`${namespace}:IPv4 Prefix:`));
+            assert.ok(sessionDetail.ip.includes(`${namespace}:IPv4 Prefix ·`));
             assert.equal(Object.prototype.hasOwnProperty.call(sessionDetail, 'summary'), false);
             assert.equal(locRibDetail.addrFamilyType, af);
             assert.equal(locRibDetail.routeType, 4);
-            assert.ok(locRibDetail.ip.includes(`${namespace}:IPv6 Prefix:`));
+            assert.ok(locRibDetail.ip.includes(`${namespace}:IPv6 Prefix ·`));
             if (vpn) {
                 assert.ok(sessionDetail.rd);
                 assert.ok(locRibDetail.rd);

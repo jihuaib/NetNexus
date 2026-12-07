@@ -9,30 +9,40 @@ const { LOCAL_UI_OPTIMIZE_EXCLUDES, createLocalUiAliases, resolveLocalUiRoot } =
 const localUiRoot = resolveLocalUiRoot(projectRoot, process.env.NETNEXUS_UI_SOURCE);
 const localUiAliases = createLocalUiAliases(localUiRoot);
 
+const bgpSharedHelpers = () => ({
+    name: 'bgp-shared-helpers',
+    enforce: 'pre',
+    transform(code, id) {
+        const filename = id.split('?')[0];
+        if (['/shared/bgpNlriSequence.js', '/shared/bgpEvpnSrv6.js'].some(path => filename.endsWith(path))) {
+            // Expose static CommonJS imports to Vite's module graph in both dev and production.
+            return code
+                .replace(/^const (\w+) = require\(('.*?')\);$/gm, 'import $1 from $2;')
+                .replace(/^module\.exports = /m, 'export default ');
+        }
+        if (
+            [
+                '/shared/bgpExtendedCommunities.js',
+                '/shared/bgpCommunityParser.js',
+                '/shared/bgpNlriPrefix.js',
+                '/shared/bgpLsPrefix.js',
+                '/shared/bgpMvpnKey.js',
+                '/shared/bgpRouteDistinguisher.js',
+                '/shared/bgpRouterIdentifiers.js',
+                '/shared/bgpAttributeConditions.js',
+                '/shared/bgpSrPolicy.js',
+                '/shared/logSettings.js'
+            ].some(path => filename.endsWith(path))
+        ) {
+            return transformWithEsbuild(code, id, { format: 'esm', loader: 'js' });
+        }
+    }
+});
+
 // Vite配置文档: https://vitejs.dev/config/
 export default defineConfig({
-    plugins: [
-        vue(),
-        {
-            name: 'bgp-shared-helpers',
-            enforce: 'pre',
-            transform(code, id) {
-                const filename = id.split('?')[0];
-                if (
-                    [
-                        '/shared/bgpExtendedCommunities.js',
-                        '/shared/bgpCommunityParser.js',
-                        '/shared/bgpRouteDistinguisher.js',
-                        '/shared/bgpAttributeConditions.js',
-                        '/shared/bgpEvpnSrv6.js',
-                        '/shared/logSettings.js'
-                    ].some(path => filename.endsWith(path))
-                ) {
-                    return transformWithEsbuild(code, id, { format: 'esm', loader: 'js' });
-                }
-            }
-        }
-    ],
+    plugins: [vue(), bgpSharedHelpers()],
+    worker: { plugins: [bgpSharedHelpers()] },
     base: './', // 必须设置为相对路径
     resolve: {
         alias: localUiAliases,

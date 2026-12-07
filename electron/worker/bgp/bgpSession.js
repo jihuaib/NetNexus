@@ -20,6 +20,10 @@ function getAddressFamilyFlag(addressFamily) {
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN;
         case BgpConst.BGP_ADDR_FAMILY.IPV4_QP:
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP;
+        case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
+            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_SR_POLICY;
+        case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
+            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_SR_POLICY;
         case BgpConst.BGP_ADDR_FAMILY.IPV6_QP:
             return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP;
         case BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST:
@@ -52,6 +56,7 @@ class BgpSession {
         this.peerCapFlags = 0;
         // 本地使能的地址族
         this.localAddrFamilyFlags = 0;
+        this.advertisedAddrFamilyFlags = 0;
         // 远端使能的地址族
         this.peerAddrFamilyFlags = 0;
         // 本地角色
@@ -119,6 +124,7 @@ class BgpSession {
         this.openCapCustom = '';
         this.localCapFlags = 0;
         this.localAddrFamilyFlags = 0;
+        this.advertisedAddrFamilyFlags = 0;
         this.localRole = BgpConst.BGP_ROLE_TYPE.ROLE_INVALID;
         this.addressFamilyOptions.clear();
         this.localAddPathMap.clear();
@@ -293,6 +299,13 @@ class BgpSession {
         const buf = this.buildOpenMsg();
         this.socket.write(buf);
         const parsedPacket = parseBgpPacket(buf);
+        // Use the capabilities actually sent, including any custom OPEN parameters.
+        this.advertisedAddrFamilyFlags = 0;
+        for (const cap of parsedPacket.capabilities || []) {
+            if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
+                this.advertisedAddrFamilyFlags |= getAddressFamilyFlag(getAddrFamilyType(cap.afi, cap.safi));
+            }
+        }
         logger.info(`${this.peerIp} send open msg ${getBgpPacketSummary(parsedPacket)}`);
     }
 
@@ -494,9 +507,12 @@ class BgpSession {
                 [
                     BgpConst.BGP_ADDR_FAMILY.VPNV4,
                     BgpConst.BGP_ADDR_FAMILY.VPNV6,
+                    BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
+                    BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
                     BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN
                 ].forEach(addressFamily => {
-                    if (!CommonUtils.BIT_TEST(this.peerAddrFamilyFlags, getAddressFamilyFlag(addressFamily))) {
+                    const negotiatedFlags = this.advertisedAddrFamilyFlags & this.peerAddrFamilyFlags;
+                    if (!CommonUtils.BIT_TEST(negotiatedFlags, getAddressFamilyFlag(addressFamily))) {
                         const { afi, safi } = getAfiAndSafi(addressFamily);
                         const instance = this.instanceMap.get(BgpInstance.makeKey(this.vrfIndex, afi, safi));
                         if (instance) this.changePeerState(instance, BgpConst.BGP_PEER_STATE.NO_NEG);
@@ -589,6 +605,8 @@ class BgpSession {
             [
                 BgpConst.BGP_ADDR_FAMILY.VPNV4,
                 BgpConst.BGP_ADDR_FAMILY.VPNV6,
+                BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
+                BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
                 BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN
             ].forEach(addressFamily => {
                 if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, getAddressFamilyFlag(addressFamily))) {

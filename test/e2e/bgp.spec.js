@@ -1,3 +1,4 @@
+const { ipv4TestPrefix, openIpv4Section, configurePrefixPaths } = require('../../scripts/e2e-support/bgp-nlri-editor');
 const { test, expect } = require('../../scripts/e2e-support/electron-test');
 const { BgpE2eController, getBrowserMockScript } = require('../../scripts/e2e-support');
 const BgpConst = require('../../electron/const/bgpConst');
@@ -79,10 +80,11 @@ function managedGroupConfig(groupId, prefix, { count = 1, paths = 1, med = 10, m
         prefix,
         mask: String(mask),
         count: String(count),
+        nlriPatterns: { prefix: { mode: 'increment', step: 1, repeat: paths } },
         nlriEncoding: 'mpReach',
         nlriRules: [
             { type: 'mpNextHop', mode: 'fixed', value: '192.0.2.250' },
-            { type: 'addPath', count: paths }
+            { type: 'addPath', mode: 'increment', start: 0, step: 1, cycle: paths }
         ],
         attributeRules: [
             { type: 'origin', mode: 'fixed', value: 'IGP' },
@@ -113,9 +115,6 @@ async function clearToasts(page) {
     await expect(page.locator('.nn-toast')).toHaveCount(0);
 }
 
-function ipv4TestPrefix(page) {
-    return page.url().includes('/route-ipv4-label') ? 'bgp-ipv4-label' : 'bgp-ipv4';
-}
 function ipv4GenerateButton(page) {
     return page.getByTestId(
         ipv4TestPrefix(page) === 'bgp-ipv4'
@@ -197,7 +196,8 @@ async function setTreeRuleMode(page, name) {
 
 async function addTreeRule(page, type) {
     const registry = require('../../shared/bgpAttributes.json');
-    const section = registry.attributes.find(entry => entry.type === type).section || 'attributes';
+    const definition = registry.attributes.find(entry => entry.type === type);
+    const section = definition.editorSection || definition.section || 'attributes';
     const groupId = await page
         .getByTestId(`${ipv4TestPrefix(page)}-route-workspace`)
         .getAttribute('data-active-group-id');
@@ -393,6 +393,7 @@ test.describe('BGP pages', () => {
 
             await page.goto('/#/bgp/route-ipv4');
             await expect(page.getByTestId('bgp-route-ipv4-page')).toBeVisible();
+            await openIpv4Section(page);
             await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.20.0.0');
             await page.getByTestId('bgp-ipv4-route-mask-input').fill('24');
             await page.getByTestId('bgp-ipv4-route-count-input').fill(String(EXPECTED_ROUTE_COUNT));
@@ -459,15 +460,16 @@ test.describe('BGP pages', () => {
         await openAndStartIpv4Bgp(page, controller, { localAs: 65535, addPath: true });
         await page.goto('/#/bgp/route-ipv4');
         await expect(page.getByTestId('bgp-generate-ipv4-routes-button')).toBeEnabled();
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.51.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
-        await page.getByTestId('bgp-ipv4-route-count-input').fill('5');
-        await expect(page.getByTestId('bgp-ipv4-route-count-input')).toHaveValue('5');
+        await page.getByTestId('bgp-ipv4-route-count-input').fill('10');
+        await expect(page.getByTestId('bgp-ipv4-route-count-input')).toHaveValue('10');
         await page.getByTestId('bgp-ipv4-nlri-encoding-select').click();
         await page.getByRole('option', { name: 'MP_REACH_NLRI', exact: true }).click();
-        await ensureTreeRule(page, 'addPath');
-        await page.getByTestId('bgp-ipv4-attribute-count-input').fill('2');
-        await expect(page.getByTestId('bgp-ipv4-route-range-preview')).toContainText('5 个前缀 × 2 条路径 = 10 条路由');
+        await page.getByTestId(`${ipv4TestPrefix(page)}-nlri-add-addPath`).click();
+        await configurePrefixPaths(page, 2);
+        await expect(page.getByTestId('bgp-ipv4-route-range-preview')).toContainText('10 条路由');
         await configureTreeMpNextHop(page, '固定值', '192.0.2.200');
         await clearTreePathAttributes(page);
         await addTreeRule(page, 'origin');
@@ -559,6 +561,7 @@ test.describe('BGP pages', () => {
         const peer = await controller.waitForPeerState('127.0.0.1', 'Established');
         await page.goto('/#/bgp/route-ipv4');
         await expect(page.getByTestId('bgp-generate-ipv4-routes-button')).toBeEnabled();
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.66.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
         await page.getByTestId('bgp-ipv4-route-count-input').fill('1');
@@ -605,7 +608,7 @@ test.describe('BGP pages', () => {
         await configureTreeMpNextHop(page, '固定值', '192.0.2.210');
         await generateAndVerify('192.0.2.210', 4, '192.0.2.210');
 
-        await removeTreeRule(page, mpNode, 'nlri');
+        await removeTreeRule(page, mpNode);
         await expect(mpNode).toHaveCount(0);
         const groupId = await page.getByTestId('bgp-ipv4-route-workspace').getAttribute('data-active-group-id');
         await expect(page.getByTestId(`bgp-ipv4-tree-mp-nlri-${groupId}`)).toHaveCount(0);
@@ -614,6 +617,7 @@ test.describe('BGP pages', () => {
             .poll(() => controller.savedIpv4RouteConfig.nlriRules.some(rule => rule.type === 'mpNextHop'))
             .toBe(false);
         await page.reload();
+        await openIpv4Section(page);
         await expect(page.getByTestId('bgp-ipv4-nlri-encoding-select')).toContainText('MP_REACH_NLRI');
         await expect(mpNode).toHaveCount(0);
         await generateAndVerify(null, 0);
@@ -686,23 +690,24 @@ test.describe('BGP pages', () => {
 
             await page.goto('/#/bgp/route-ipv4-label');
             await expect(page.getByTestId('bgp-ipv4-label-generate-routes-button')).toBeEnabled();
+            await openIpv4Section(page);
             await page.getByTestId('bgp-ipv4-label-route-prefix-input').fill('10.64.0.1');
             await page.getByTestId('bgp-ipv4-label-route-mask-input').fill('32');
-            await page.getByTestId('bgp-ipv4-label-route-count-input').fill('3');
-            await page.getByTestId('bgp-ipv4-label-tree-attribute-label').click();
-            await page.getByTestId('bgp-ipv4-label-attribute-value-input').fill('100');
-            await ensureTreeRule(page, 'addPath');
-            await page.getByTestId('bgp-ipv4-label-attribute-count-input').fill('2');
+            await page.getByTestId('bgp-ipv4-label-route-count-input').fill('5');
+            await openIpv4Section(page);
+            await page.getByTestId('bgp-ipv4-label-route-label-value').fill('100');
+            await page.getByTestId(`${ipv4TestPrefix(page)}-nlri-add-addPath`).click();
+            await configurePrefixPaths(page, 2);
             await configureTreeMpNextHop(page, '固定值', '192.0.2.242');
             await page.getByTestId('bgp-ipv4-label-tree-attribute-med').click();
             await setTreeRuleMode(page, '递增');
             await page.getByTestId('bgp-ipv4-label-attribute-start-input').fill('10');
             await page.getByTestId('bgp-ipv4-label-attribute-step-input').fill('1');
             await page.getByTestId('bgp-ipv4-label-generate-routes-button').click();
-            await expectGeneratedCount(page, 6);
+            await expectGeneratedCount(page, 5);
             const original = JSON.parse(JSON.stringify(controller.lastGeneratedIpv4RouteConfig));
-            const snapshot = await controller.waitForRoutes(12, 6);
-            const allPaths = [0, 1, 2].flatMap(index => [0, 1].map(id => `10.64.0.${index + 1}/32#${id}`));
+            const snapshot = await controller.waitForRoutes(12, 5);
+            const allPaths = ['10.64.0.1/32#0', '10.64.0.1/32#1', '10.64.0.2/32#0', '10.64.0.2/32#1', '10.64.0.3/32#0'];
             expect(routeIdentities(snapshot.list)).toEqual(allPaths);
             expect(snapshot.list.every(route => route.label === 100)).toBe(true);
             const wirePaths = negotiated ? allPaths : allPaths.filter(key => key.endsWith('#0'));
@@ -725,12 +730,14 @@ test.describe('BGP pages', () => {
             let offset = controller.getClientUpdates().length;
             const overlap = await generateManagedGroup(page, { ...original, groupId: 'label-overlap' });
             expect(overlap.status).toBe('error');
-            expect((await controller.waitForRoutes(12, 6)).total).toBe(6);
+            expect((await controller.waitForRoutes(12, 5)).total).toBe(5);
             expect(controller.getClientUpdates()).toHaveLength(offset);
 
             const shrunk = await generateManagedGroup(page, {
                 ...original,
-                nlriRules: original.nlriRules.map(rule => (rule.type === 'addPath' ? { ...rule, count: 1 } : rule))
+                count: '3',
+                nlriPatterns: { ...original.nlriPatterns, prefix: { mode: 'increment', step: 1, repeat: 1 } },
+                nlriRules: original.nlriRules.map(rule => (rule.type === 'addPath' ? { ...rule, cycle: 1 } : rule))
             });
             expect(shrunk.status).toBe('success');
             const afterShrink = await controller.waitForRoutes(12, 3);
@@ -751,6 +758,7 @@ test.describe('BGP pages', () => {
 
             offset = controller.getClientUpdates().length;
             await page.getByTestId(`bgp-ipv4-label-tree-group-${original.groupId}`).click();
+            await openIpv4Section(page);
             await page.getByTestId('bgp-ipv4-label-route-prefix-input').fill('10.65.0.1');
             await withdrawTreeGroup(page, original.groupId);
             await expectGeneratedCount(page, 0);
@@ -773,14 +781,16 @@ test.describe('BGP pages', () => {
         await openAndStartIpv4Bgp(page, controller, { localAs: 65535, addPath: true });
         await page.goto('/#/bgp/route-ipv4');
         await expect(page.getByTestId('bgp-generate-ipv4-routes-button')).toBeEnabled();
+        await openIpv4Section(page, 'group');
         await page.getByTestId('bgp-ipv4-route-group-name').fill('Snapshot replacement');
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.54.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
-        await page.getByTestId('bgp-ipv4-route-count-input').fill('2');
+        await page.getByTestId('bgp-ipv4-route-count-input').fill('6');
         await page.getByTestId('bgp-ipv4-nlri-encoding-select').click();
         await page.getByRole('option', { name: 'MP_REACH_NLRI', exact: true }).click();
-        await ensureTreeRule(page, 'addPath');
-        await page.getByTestId('bgp-ipv4-attribute-count-input').fill('3');
+        await page.getByTestId(`${ipv4TestPrefix(page)}-nlri-add-addPath`).click();
+        await configurePrefixPaths(page, 3);
         await configureTreeMpNextHop(page, '固定值', '192.0.2.250');
         await clearTreePathAttributes(page);
         await addTreeRule(page, 'origin');
@@ -798,7 +808,9 @@ test.describe('BGP pages', () => {
         let offset = controller.getClientUpdates().length;
         const shrunkConfig = {
             ...originalConfig,
-            nlriRules: originalConfig.nlriRules.map(rule => (rule.type === 'addPath' ? { ...rule, count: 1 } : rule))
+            count: '2',
+            nlriPatterns: { ...originalConfig.nlriPatterns, prefix: { mode: 'increment', step: 1, repeat: 1 } },
+            nlriRules: originalConfig.nlriRules.map(rule => (rule.type === 'addPath' ? { ...rule, cycle: 1 } : rule))
         };
         const shrunk = await generateManagedGroup(page, shrunkConfig);
         expect(shrunk.status).toBe('success');
@@ -865,6 +877,7 @@ test.describe('BGP pages', () => {
         await expect(page.getByTestId('bgp-ipv4-route-table')).toContainText('10.55.0.1/32');
         await expect(page.getByText('共 1 条，每页 25 条')).toBeVisible();
         await page.getByTestId(`bgp-ipv4-tree-nlri-${originalConfig.groupId}`).click();
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.99.0.1');
         await page.getByTestId('bgp-ipv4-route-count-input').fill('9');
         await expectGeneratedCount(page, 1);
@@ -878,6 +891,7 @@ test.describe('BGP pages', () => {
         expect(flattenUpdateNlri(updates.slice(offset))).toEqual([]);
         expect((await getRouteSnapshot(controller)).total).toBe(0);
         expect(await getGroupStates(page)).toEqual([]);
+        await openIpv4Section(page);
         await expect(page.getByTestId('bgp-ipv4-route-prefix-input')).toHaveValue('10.99.0.1');
         await expect(page.getByTestId('bgp-ipv4-route-count-input')).toHaveValue('9');
         const restored = await generateManagedGroup(page, movedConfig);
@@ -892,7 +906,7 @@ test.describe('BGP pages', () => {
         test.setTimeout(60000);
         await openAndStartIpv4Bgp(page, controller, { localAs: 65535, addPath: true });
         await page.goto('/#/bgp/route-ipv4');
-        const firstConfig = managedGroupConfig('group-a', '10.57.0.13', { count: 2, paths: 2, mask: 24 });
+        const firstConfig = managedGroupConfig('group-a', '10.57.0.13', { count: 4, paths: 2, mask: 24 });
         const secondConfig = managedGroupConfig('group-b', '10.58.0.1', { med: 90 });
         expect((await generateManagedGroup(page, firstConfig)).status).toBe('success');
         expect((await generateManagedGroup(page, secondConfig)).status).toBe('success');
@@ -1013,7 +1027,7 @@ test.describe('BGP pages', () => {
             controller.routeDatabasePath = databasePath;
             await openAndStartIpv4Bgp(page, controller, { localAs: 65535, addPath: true });
             await page.goto('/#/bgp/route-ipv4');
-            const config = managedGroupConfig('persisted-group', '10.56.0.1', { paths: 2 });
+            const config = managedGroupConfig('persisted-group', '10.56.0.1', { count: 2, paths: 2 });
             config.attributeRules.splice(2, 0, {
                 type: 'extendedCommunities',
                 mode: 'fixed',
@@ -1105,6 +1119,7 @@ test.describe('BGP pages', () => {
         await openAndStartIpv4Bgp(page, controller, { localAs: 100 });
         await page.goto('/#/bgp/route-ipv4');
         await expect(page.getByTestId('bgp-generate-ipv4-routes-button')).toBeEnabled();
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.52.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
         await page.getByTestId('bgp-ipv4-route-count-input').fill('3');
@@ -1257,6 +1272,7 @@ test.describe('BGP pages', () => {
         await page.setViewportSize({ width: 1440, height: 1000 });
         await openAndStartIpv4Bgp(page, controller, { localAs: 65535 });
         await page.goto('/#/bgp/route-ipv4');
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.62.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
         await page.getByTestId('bgp-ipv4-route-count-input').fill('2');
@@ -1333,6 +1349,7 @@ test.describe('BGP pages', () => {
         await page.setViewportSize({ width: 1440, height: 1000 });
         await openAndStartIpv4Bgp(page, controller, { localAs: 65535 });
         await page.goto('/#/bgp/route-ipv4');
+        await openIpv4Section(page);
         await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.63.0.1');
         await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
         await page.getByTestId('bgp-ipv4-route-count-input').fill('3');
@@ -1582,7 +1599,7 @@ test.describe('BGP pages', () => {
                 {
                     addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
                     prefix: ipv4FromNumber(ipv4BaseIp),
-                    count: ADD_PATH_E2E_PREFIX_COUNT,
+                    count: ipv4TotalPaths,
                     pathCount: ADD_PATH_E2E_PATH_COUNT,
                     fixedSid: ADD_PATH_SRV6_FIXED_SID,
                     endpointBehavior: BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT4,
@@ -1687,7 +1704,7 @@ test.describe('BGP pages', () => {
                     }),
                 {
                     addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV6_UNC,
-                    count: ADD_PATH_E2E_PREFIX_COUNT,
+                    count: ipv4TotalPaths,
                     pathCount: ADD_PATH_E2E_PATH_COUNT,
                     endpointBehavior: BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6,
                     sidMode: BgpConst.BGP_SRV6_SID_MODE.FIXED

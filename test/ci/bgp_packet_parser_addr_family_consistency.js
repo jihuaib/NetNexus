@@ -2,7 +2,7 @@ const assert = require('assert');
 const { parseBgpPacket: parsePacketTree } = require('../../electron/pktParser/bgpPacketParser');
 const { parseBgpPacket: parsePacketObject, getBgpPacketSummary } = require('../../electron/utils/bgp/bgpPacketParser');
 const BgpConst = require('../../electron/const/bgpConst');
-const { getAddrFamilyType, getAfiAndSafi } = require('../../electron/utils/bgp/bgpUtils');
+const { getAddrFamilyType, getAfiAndSafi, formatBgpRoutePrefix } = require('../../electron/utils/bgp/bgpUtils');
 
 function u16(value) {
     return Buffer.from([(value >> 8) & 0xff, value & 0xff]);
@@ -56,12 +56,13 @@ function updatePacket(attrs, nlri = Buffer.alloc(0), withdrawnRoutes = Buffer.al
     );
 }
 
-function mpReachUpdate(afi, safi, nextHop, nlri) {
+function mpReachUpdate(afi, safi, nextHop, nlri, attributes = []) {
     return updatePacket([
         pathAttr(
             BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI,
             Buffer.concat([u16(afi), Buffer.from([safi, nextHop.length]), nextHop, Buffer.from([0]), nlri])
-        )
+        ),
+        ...attributes
     ]);
 }
 
@@ -258,11 +259,15 @@ function assertSummary(parsed, route, fixture, attrName, direction) {
     assert.ok(summary.startsWith('BGP UPDATE Message'), `${fixture.name} ${direction} summary should be UPDATE`);
     assert.ok(summary.includes(attrName), `${fixture.name} ${direction} summary should include ${attrName}`);
     assert.ok(summary.includes('Routes:'), `${fixture.name} ${direction} summary should include route section`);
-    assert.ok(summary.includes(route.prefix), `${fixture.name} ${direction} summary should include ${route.prefix}`);
+    const prefix = formatBgpRoutePrefix({ afi: fixture.afi, safi: fixture.safi, nlriDetail: route });
+    assert.ok(
+        summary.split('\n').some(line => line.trim() === `- ${prefix}`),
+        `${fixture.name} ${direction} summary prefix`
+    );
 }
 
 function assertReach(fixture) {
-    const packet = mpReachUpdate(fixture.afi, fixture.safi, fixture.nextHop, fixture.nlri);
+    const packet = mpReachUpdate(fixture.afi, fixture.safi, fixture.nextHop, fixture.nlri, fixture.attributes);
     const parsed = parsePacketObject(packet);
     assert.equal(parsed.valid, true, parsed.error || `${fixture.name} MP_REACH should parse`);
     const attr = parsed.pathAttributes.find(item => item.typeCode === BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI);
@@ -279,7 +284,13 @@ function assertReach(fixture) {
 }
 
 function assertReachAddPath(fixture, pathId) {
-    const packet = mpReachUpdate(fixture.afi, fixture.safi, fixture.nextHop, addPathNlri(pathId, fixture.nlri));
+    const packet = mpReachUpdate(
+        fixture.afi,
+        fixture.safi,
+        fixture.nextHop,
+        addPathNlri(pathId, fixture.nlri),
+        fixture.attributes
+    );
     const parsed = parsePacketObject(packet, addPathContextFor(fixture.afi, fixture.safi));
     assert.equal(parsed.valid, true, parsed.error || `${fixture.name} ADD-PATH MP_REACH should parse`);
     const attr = parsed.pathAttributes.find(item => item.typeCode === BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI);
@@ -352,6 +363,32 @@ const bgpLsNodeDescriptor = tlv(256, tlv(512, u32(65000)));
 const bgpLsIpv4Reachability = tlv(265, Buffer.from([24, 203, 0, 113]));
 
 const fixtures = [
+    withAfiSafi({
+        name: 'IPV4_SR_POLICY',
+        family: BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
+        nextHop: ipv6Bytes('20010db8000000000000000000000001'),
+        attributes: [pathAttr(23, tlv(15, Buffer.alloc(0)), 0xc0), pathAttr(8, u32(0xffffff02), 0xc0)],
+        nlri: Buffer.from('60ffffffff00000064c0000201', 'hex'),
+        assertReach(route) {
+            assert.equal(route.distinguisher, 0xffffffff);
+            assert.equal(route.color, 100);
+            assert.equal(route.endpoint, '192.0.2.1');
+            assert.equal(route.prefix, 'sr-policy:4294967295:100:192.0.2.1');
+        }
+    }),
+    withAfiSafi({
+        name: 'IPV6_SR_POLICY',
+        family: BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
+        nextHop: ipBytes('192.0.2.1'),
+        attributes: [pathAttr(23, tlv(15, Buffer.alloc(0)), 0xc0), pathAttr(8, u32(0xffffff02), 0xc0)],
+        nlri: Buffer.from('c0ffffffff0000006420010db8000000000000000000000001', 'hex'),
+        assertReach(route) {
+            assert.equal(route.distinguisher, 0xffffffff);
+            assert.equal(route.color, 100);
+            assert.equal(route.endpoint, '2001:db8::1');
+            assert.equal(route.prefix, 'sr-policy:4294967295:100:2001:db8::1');
+        }
+    }),
     withAfiSafi({
         name: 'IPV4_UNC',
         family: BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
@@ -613,7 +650,10 @@ const fixtures = [
         nlri: bgpLsNlri(3, bgpLsBody(3, [bgpLsNodeDescriptor, bgpLsIpv4Reachability])),
         assertReach(route) {
             assert.equal(route.valid, true);
-            assert.equal(route.prefix, 'bgp-ls:IPv4 Prefix:203.0.113.0/24');
+            assert.equal(
+                route.prefix,
+                'bgp-ls:IPv4 Prefix · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · IP Reachability=203.0.113.0/24'
+            );
             assert.equal(route.length, 24);
             assert.equal(route.routeType, 3);
         }
@@ -625,7 +665,10 @@ const fixtures = [
         nlri: bgpLsNlri(3, Buffer.concat([rd65000, bgpLsBody(3, [bgpLsNodeDescriptor, bgpLsIpv4Reachability])])),
         assertReach(route) {
             assert.equal(route.valid, true);
-            assert.equal(route.prefix, 'bgp-ls-vpn:IPv4 Prefix:203.0.113.0/24');
+            assert.equal(
+                route.prefix,
+                'bgp-ls-vpn:IPv4 Prefix · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · IP Reachability=203.0.113.0/24'
+            );
             assert.equal(route.rd, '65000:1');
             assert.equal(route.vpn, true);
         }
@@ -714,4 +757,35 @@ assertUnreach(sixPeFixture);
 assertReachAddPath(sixPeFixture, 3013);
 assertUnreachAddPath(sixPeFixture, 4013);
 
+// Wire RD participates in MVPN route identity, including a Leaf A-D parent,
+// but the user-facing prefix is identical in different RDs.
+for (const afi of [1, 2]) {
+    const host = afi === 1 ? ipBytes('192.0.2.10') : ipv6Bytes('20010db8000000000000000000000010');
+    const group = afi === 1 ? ipBytes('239.1.1.1') : ipv6Bytes('ff0e0000000000000000000000000010');
+    const addresses = Buffer.concat([Buffer.from([host.length * 8]), host, Buffer.from([group.length * 8]), group]);
+    for (const type of [1, 2, 3, 4, 5, 6, 7]) {
+        const displays = [];
+        for (const assigned of [1, 2]) {
+            const rd = Buffer.from(rd65000);
+            rd.writeUInt32BE(assigned, 4);
+            const parts = {
+                1: [rd, host],
+                2: [rd, u32(65010)],
+                3: [rd, addresses, host],
+                4: [mvpnNlri(2, Buffer.concat([rd, u32(65010)])), host],
+                5: [rd, addresses],
+                6: [rd, u32(65010), addresses],
+                7: [rd, u32(65010), addresses]
+            };
+            const route = parsePacketObject(mpUnreachUpdate(afi, 5, mvpnNlri(type, Buffer.concat(parts[type]))))
+                .pathAttributes[0].mpUnreach.withdrawnRoutes[0];
+            assert.equal(route.mvpnKey.rd, `65000:${assigned}`);
+            if (type === 4) assert.equal(route.mvpnKey.leafRoute.sourceAs, 65010);
+            const display = formatBgpRoutePrefix({ afi, safi: 5, nlriDetail: route });
+            assert.doesNotMatch(display, /65000:|0x/);
+            displays.push(display);
+        }
+        assert.equal(displays[0], displays[1]);
+    }
+}
 console.log('BGP packet parser address-family consistency tests passed');

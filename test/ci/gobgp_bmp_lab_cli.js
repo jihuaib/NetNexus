@@ -3,16 +3,15 @@ const {
     DEFAULT_COLLECTOR_HOST,
     DEFAULT_COLLECTOR_PORT,
     execute,
-    expectedRouteCounts,
     formatHelp,
     formatStatus,
     parseArgs
-} = require('../../scripts/frr-bmp-lab-cli');
+} = require('../../scripts/gobgp-bmp-lab-cli');
 const {
-    DEFAULT_FRR_IMAGE,
     DEFAULT_ROUTES_PER_FAMILY,
-    MAX_ROUTES_PER_FAMILY
-} = require('../../scripts/e2e-support/frr-bmp-lab');
+    MAX_ROUTES_PER_FAMILY,
+    GoBgpBmpLab
+} = require('../../scripts/e2e-support/gobgp-bmp-lab');
 
 function assertArgumentError(argv, pattern) {
     assert.throws(() => parseArgs(argv, {}), pattern);
@@ -25,16 +24,12 @@ function sampleStatus(overrides = {}) {
         collectorHost: DEFAULT_COLLECTOR_HOST,
         collectorPort: DEFAULT_COLLECTOR_PORT,
         routesPerFamily: 2,
-        expectedSourceRoutes: 12,
-        expectedPersistedRoutes: 36,
-        router: { name: 'router', running: true, status: 'running' },
-        peer: { name: 'peer', running: true, status: 'running' },
-        networks: ['network'],
+        expectedSourceRoutes: 22,
+        expectedPersistedRoutes: 66,
         ipv4Established: true,
         ipv6Established: true,
         bgpEstablished: true,
         bmpConnected: false,
-        bmpOutput: '',
         ...overrides
     };
 }
@@ -46,7 +41,6 @@ async function main() {
         collectorHost: DEFAULT_COLLECTOR_HOST,
         collectorPort: DEFAULT_COLLECTOR_PORT,
         routesPerFamily: DEFAULT_ROUTES_PER_FAMILY,
-        image: DEFAULT_FRR_IMAGE,
         replace: false
     });
     assert.deepEqual(
@@ -58,8 +52,6 @@ async function main() {
                 '2048',
                 '--collector-host',
                 '192.0.2.10',
-                '--image',
-                'frr:test',
                 '--replace',
                 '--json'
             ],
@@ -71,16 +63,14 @@ async function main() {
             collectorHost: '192.0.2.10',
             collectorPort: 21790,
             routesPerFamily: 2048,
-            image: 'frr:test',
             replace: true
         }
     );
     assert.deepEqual(
         parseArgs(['start'], {
-            FRR_BMP_COLLECTOR_PORT: '31790',
-            FRR_BMP_ROUTES_PER_FAMILY: '5',
-            BMP_COLLECTOR_HOST: 'gateway.example',
-            FRR_IMAGE: 'frr:env'
+            GOBGP_BMP_COLLECTOR_PORT: '31790',
+            GOBGP_BMP_ROUTES_PER_FAMILY: '5',
+            BMP_COLLECTOR_HOST: 'gateway.example'
         }),
         {
             command: 'start',
@@ -88,7 +78,6 @@ async function main() {
             collectorHost: 'gateway.example',
             collectorPort: 31790,
             routesPerFamily: 5,
-            image: 'frr:env',
             replace: false
         }
     );
@@ -109,14 +98,21 @@ async function main() {
     assertArgumentError(['start', '--routes', '2', '--routes-per-family', '3'], /参数重复/u);
     assertArgumentError(['start', '--port', '1790', '--collector-port', '1791'], /参数重复/u);
     assertArgumentError(['start', '--replace=true'], /不接受参数值/u);
-    assertArgumentError(['start', '--collector-host', 'localhost'], /容器自身/u);
-    assertArgumentError(['start', '--collector-host', '127.0.0.1'], /容器自身/u);
+    assert.equal(parseArgs(['start', '--collector-host=localhost'], {}).collectorHost, 'localhost');
+    assert.equal(parseArgs(['start', '--collector-host=[::1]'], {}).collectorHost, '::1');
+    assertArgumentError(['start', '--collector-host', 'two hosts'], /无效/u);
     assertArgumentError(['status', '--routes', '2'], /status 不支持参数/u);
     assertArgumentError(['stop', '--replace'], /stop 不支持参数/u);
 
-    assert.deepEqual(expectedRouteCounts(1), { sourceRoutes: 7, persistedRoutes: 21 });
-    assert.deepEqual(expectedRouteCounts(1024), { sourceRoutes: 5122, persistedRoutes: 15366 });
-    assert.match(formatHelp(), /npm run frr:bmp:lab -- start/u);
+    for (const [routesPerFamily, source, persisted] of [
+        [1, 12, 36],
+        [1024, 10242, 30726]
+    ]) {
+        const lab = new GoBgpBmpLab({ routesPerFamily, collectorPort: DEFAULT_COLLECTOR_PORT });
+        assert.equal(lab.expectedSourceRouteCount, source);
+        assert.equal(lab.expectedPersistedRouteCount, persisted);
+    }
+    assert.match(formatHelp(), /npm run gobgp:bmp:lab -- start/u);
     assert.match(formatHelp(), /--routes-per-family/u);
     assert.match(formatStatus({ exists: false }), /未启动/u);
     assert.match(formatStatus(sampleStatus()), /等待 NetNexus/u);
@@ -132,7 +128,6 @@ async function main() {
             collectorHost: DEFAULT_COLLECTOR_HOST,
             collectorPort: DEFAULT_COLLECTOR_PORT,
             routesPerFamily: 2,
-            image: DEFAULT_FRR_IMAGE,
             replace: false
         },
         {
@@ -158,7 +153,7 @@ async function main() {
         {
             stopManualLab: async () => {
                 calls.push(['stop']);
-                return { stopped: true, removed: { containers: 2, networks: 1 } };
+                return { stopped: true };
             },
             write: value => output.push(value)
         }
@@ -172,11 +167,11 @@ async function main() {
 
     assert.deepEqual(calls, [['start', 2], ['status'], ['stop']]);
     assert.match(output[0], /已启动并完成路由配置/u);
-    assert.equal(JSON.parse(output[1]).expectedSourceRoutes, 12);
-    assert.match(output[2], /2 个容器/u);
-    assert.match(output[3], /FRR BMP 手工联调环境/u);
+    assert.equal(JSON.parse(output[1]).expectedSourceRoutes, 22);
+    assert.match(output[2], /已停止并清理/u);
+    assert.match(output[3], /GoBGP BMP 手工联调环境/u);
 
-    console.log('FRR BMP manual lab CLI tests passed');
+    console.log('GoBGP BMP manual lab CLI tests passed');
 }
 
 main().catch(error => {

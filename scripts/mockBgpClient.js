@@ -33,6 +33,10 @@ const ADDRESS_FAMILY_CAPS = {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
     },
+    'ipv6-mvpn': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
+    },
     'ipv4-qp': {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_QP
@@ -40,6 +44,14 @@ const ADDRESS_FAMILY_CAPS = {
     'ipv6-qp': {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_QP
+    },
+    'ipv4-sr-policy': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+    },
+    'ipv6-sr-policy': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
     }
 };
 
@@ -385,7 +397,7 @@ async function main() {
 
             const parsed = parseBgpPacket(packet, parseContext);
             const summary = getBgpPacketSummary(parsed);
-            emit('received-packet', { type, length, summary });
+            emit('received-packet', { type, length, summary, capabilities: parsed.capabilities });
 
             if (type === BgpConst.BGP_PACKET_TYPE.OPEN) {
                 if (!keepaliveSent) {

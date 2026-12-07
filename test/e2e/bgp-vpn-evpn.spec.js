@@ -13,7 +13,7 @@ async function selectOption(page, testId, label) {
     await page.getByTestId(testId).click();
     await page.getByRole('option', { name: label, exact: true }).click();
 }
-async function activeNlriNode(page, profile, type) {
+async function activeRuleNode(page, profile, type) {
     const prefix = `bgp-${profile}`;
     const groupId = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
     const ruleId = await page.getByTestId(`${prefix}-tree-group-${groupId}`).evaluate((title, testId) => {
@@ -28,49 +28,73 @@ async function activeNlriNode(page, profile, type) {
     return page.locator(`[data-testid="${prefix}-tree-attribute-${type}"][data-rule-id="${ruleId}"]`);
 }
 
-async function configureNlriNode(page, profile, type, mode, values) {
+async function selectNlri(page, profile) {
     const prefix = `bgp-${profile}`;
-    await (await activeNlriNode(page, profile, type)).click();
-    await selectOption(page, `${prefix}-attribute-mode-select`, mode);
-    for (const [key, value] of Object.entries(values))
-        await page.getByTestId(`${prefix}-attribute-${key}-input`).fill(value);
+    const group = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
+    await page.getByTestId(`${prefix}-tree-nlri-${group}`).click();
 }
 
-async function expectNlriNodeValues(page, profile, type, mode, values) {
+async function ruleControls(page, profile, type) {
     const prefix = `bgp-${profile}`;
-    await (await activeNlriNode(page, profile, type)).click();
-    await expect(page.getByTestId(`${prefix}-attribute-mode-select`)).toContainText(mode);
-    for (const [key, value] of Object.entries(values))
-        await expect(page.getByTestId(`${prefix}-attribute-${key}-input`)).toHaveValue(value);
+    const attribute = await page.getByTestId(`${prefix}-tree-attribute-${type}`).count();
+    if (attribute) {
+        await (await activeRuleNode(page, profile, type)).click();
+        return {
+            mode: `${prefix}-attribute-mode-select`,
+            id: key => `${prefix}-attribute-${key}-input`,
+            fixed: '固定值'
+        };
+    }
+    await selectNlri(page, profile);
+    return { mode: `${prefix}-route-${type}-mode`, id: key => `${prefix}-route-${type}-${key}`, fixed: '固定' };
 }
 
-async function expectRequiredNlriNodes(page, profile, types = ['rd', 'label']) {
+async function configureRuleNode(page, profile, type, mode, values) {
+    const controls = await ruleControls(page, profile, type);
+    await selectOption(page, controls.mode, mode === '固定值' ? controls.fixed : mode);
+    for (const [key, value] of Object.entries(values)) await page.getByTestId(controls.id(key)).fill(value);
+}
+
+async function expectRuleNodeValues(page, profile, type, mode, values) {
+    const controls = await ruleControls(page, profile, type);
+    await expect(page.getByTestId(controls.mode)).toContainText(mode === '固定值' ? controls.fixed : mode);
+    for (const [key, value] of Object.entries(values))
+        await expect(page.getByTestId(controls.id(key))).toHaveValue(value);
+}
+
+const attributeRule = type => ['srv6L2', 'srv6L3'].includes(type);
+
+async function expectRequiredRuleNodes(page, profile, types = ['rd', 'label']) {
     const prefix = `bgp-${profile}`;
+    const groupId = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
+    await selectNlri(page, profile);
     for (const type of types) {
         const node = page.getByTestId(`${prefix}-tree-attribute-${type}`);
-        await expect(node).toHaveCount(1);
-        await expect(node).toHaveAttribute('data-rule-section', 'nlri');
+        if (!attributeRule(type)) {
+            await expect(node).toHaveCount(0);
+            await expect(page.getByTestId(`${prefix}-route-${type}-mode`)).toHaveCount(1);
+            await expect(page.getByTestId(`${prefix}-route-${type}-remove`)).toHaveCount(0);
+            await expect(page.getByTestId(`${prefix}-nlri-add-${type}`)).toHaveCount(0);
+            continue;
+        }
+        await expect(node).toHaveAttribute('data-rule-section', 'attributes');
         await node.click({ button: 'right' });
-        const menu = page.getByTestId(`${prefix}-nlri-context-menu`);
+        const menu = page.getByTestId(`${prefix}-attribute-context-menu`);
         await expect(menu).toBeVisible();
-        const remove = page.getByTestId(`${prefix}-remove-attribute-button`);
+        const remove = menu.getByTestId(`${prefix}-remove-attribute-button`);
         await expect(remove.locator('..').locator('..')).toHaveAttribute('aria-disabled', 'true');
         await remove.click({ force: true });
         await expect(node).toHaveCount(1);
         await page.keyboard.press('Escape');
-        await expect(menu).toHaveCount(0);
-    }
-    const groupId = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
-    await page.getByTestId(`${prefix}-tree-nlri-${groupId}`).click({ button: 'right' });
-    await page.getByTestId(`${prefix}-add-attribute-button`).click();
-    for (const type of types) {
+        await page.getByTestId(`${prefix}-tree-attributes-${groupId}`).click({ button: 'right' });
+        await page.getByTestId(`${prefix}-add-attribute-button`).click();
         const add = page.getByTestId(`${prefix}-add-attribute-${type}`);
         await expect(add.locator('..').locator('..')).toHaveAttribute('aria-disabled', 'true');
         await add.click({ force: true });
-        await expect(page.getByTestId(`${prefix}-tree-attribute-${type}`)).toHaveCount(1);
+        await expect(node).toHaveCount(1);
+        await page.keyboard.press('Escape');
+        await expect(menu).toHaveCount(0);
     }
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId(`${prefix}-nlri-context-menu`)).toHaveCount(0);
 }
 
 const evpnTypeNames = [
@@ -82,42 +106,55 @@ const evpnTypeNames = [
 ];
 const evpnForwardingNodes = ['label', 'label2', 'vni', 'vni2', 'srv6L2', 'srv6L3'];
 
-async function selectEvpnRoot(page) {
-    const groupId = await page.getByTestId('bgp-evpn-route-workspace').getAttribute('data-active-group-id');
-    await page.getByTestId(`bgp-evpn-tree-nlri-${groupId}`).click();
-}
+const selectEvpnRoot = page => selectNlri(page, 'evpn');
 async function selectEvpnType(page, type) {
     await selectEvpnRoot(page);
     await selectOption(page, 'bgp-evpn-route-routeType-select', `Type ${type} · ${evpnTypeNames[type - 1]}`);
 }
 async function selectEvpnEncapsulation(page, encapsulation) {
-    await selectEvpnRoot(page);
+    await page.getByTestId('bgp-evpn-tree-field-encapsulationType').click();
     await selectOption(page, 'bgp-evpn-route-encapsulationType-select', encapsulation);
 }
-async function addNlriNode(page, profile, type) {
+async function addRuleNode(page, profile, type) {
     const prefix = `bgp-${profile}`;
+    if (!attributeRule(type)) {
+        await selectNlri(page, profile);
+        await page.getByTestId(`${prefix}-nlri-add-${type}`).click();
+        await expect(page.getByTestId(`${prefix}-route-${type}-mode`)).toBeVisible();
+        return;
+    }
     const groupId = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
-    await page.getByTestId(`${prefix}-tree-nlri-${groupId}`).click({ button: 'right' });
+    await page.getByTestId(`${prefix}-tree-attributes-${groupId}`).click({ button: 'right' });
     await page.getByTestId(`${prefix}-add-attribute-button`).click();
     await page.getByTestId(`${prefix}-add-attribute-${type}`).click();
-    await expect(page.getByTestId(`${prefix}-nlri-context-menu`)).toHaveCount(0);
+    await expect(page.getByTestId(`${prefix}-attribute-context-menu`)).toHaveCount(0);
 }
-async function removeNlriNode(page, profile, type) {
+async function removeRuleNode(page, profile, type) {
     const prefix = `bgp-${profile}`;
-    await (await activeNlriNode(page, profile, type)).click({ button: 'right' });
+    if (!attributeRule(type)) {
+        await selectNlri(page, profile);
+        await page.getByTestId(`${prefix}-route-${type}-remove`).click();
+        await expect(page.getByTestId(`${prefix}-route-${type}-mode`)).toHaveCount(0);
+        return;
+    }
+    await (await activeRuleNode(page, profile, type)).click({ button: 'right' });
     const remove = page.getByTestId(`${prefix}-remove-attribute-button`);
     await expect(remove.locator('..').locator('..')).not.toHaveAttribute('aria-disabled', 'true');
     await remove.click();
     await expect(page.getByTestId(`${prefix}-tree-attribute-${type}`)).toHaveCount(0);
 }
 async function expectEvpnForwardingNodes(page, types) {
-    for (const type of evpnForwardingNodes)
-        await expect(page.getByTestId(`bgp-evpn-tree-attribute-${type}`)).toHaveCount(types.includes(type) ? 1 : 0);
+    await selectNlri(page, 'evpn');
+    for (const type of evpnForwardingNodes) {
+        const control = attributeRule(type) ? `bgp-evpn-tree-attribute-${type}` : `bgp-evpn-route-${type}-mode`;
+        await expect(page.getByTestId(control)).toHaveCount(types.includes(type) ? 1 : 0);
+    }
 }
 async function saveAndReloadEvpn(page) {
     await dismissToasts(page);
     await expect(page.locator('.nn-toast')).toHaveCount(0);
     await page.getByTestId('bgp-evpn-save-workspace-button').click();
+    await expect(page.locator('.nn-toast-success')).toContainText('路由组配置已保存');
     await expect(page.locator('.workspace-save-state')).toContainText('已保存');
     await page.reload();
     await expect(generateButton(page, 'evpn')).toBeEnabled();
@@ -144,10 +181,12 @@ async function selectFamily(page, testId, label) {
 async function dismissToasts(page) {
     const closeButtons = page.locator('.nn-toast:not(.nn-toast-leaving) .nn-toast-close');
     while (await closeButtons.count()) await closeButtons.first().click();
+    await expect(page.locator('.nn-toast')).toHaveCount(0);
 }
 async function generate(page, profile) {
     await dismissToasts(page);
     await generateButton(page, profile).click();
+    await expect(page.locator('.nn-toast-success')).toContainText('路由生成成功');
     await expect(generateButton(page, profile)).toBeEnabled();
     await expect(page.locator('.nn-toast-error')).toHaveCount(0);
 }
@@ -285,13 +324,14 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             const prefix = `bgp-${profile.key}`;
             await page.goto(`/#/bgp/route-${profile.key}`);
             await expect(generateButton(page, profile.key)).toBeEnabled();
+            await selectNlri(page, profile.key);
             await field(page, profile.key, 'prefix').fill(profile.prefix);
             await field(page, profile.key, 'mask').fill(profile.mask);
             await field(page, profile.key, 'count').fill('2');
             await expect(field(page, profile.key, 'rd')).toHaveCount(0);
             await expect(page.getByTestId(`${prefix}-route-labelMode-select`)).toHaveCount(0);
-            await configureNlriNode(page, profile.key, 'rd', '固定值', { value: '65000:100' });
-            await configureNlriNode(page, profile.key, 'label', '递增', { start: '20000', step: '5' });
+            await configureRuleNode(page, profile.key, 'rd', '固定值', { value: '65000:100' });
+            await configureRuleNode(page, profile.key, 'label', '递增', { start: '20000', step: '5' });
             await generate(page, profile.key);
             await expect.poll(() => payloads.length).toBe(1);
             expect(payloads[0]).toMatchObject({
@@ -307,8 +347,8 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             await expect(page.getByTestId(`${prefix}-route-table`)).toContainText('65000:100');
 
             await page.getByTestId(`${prefix}-add-group-button`).click();
-            await configureNlriNode(page, profile.key, 'rd', '固定值', { value: '65000:200' });
-            await page.locator('.route-group-item').last().click();
+            await configureRuleNode(page, profile.key, 'rd', '固定值', { value: '65000:200' });
+            await selectNlri(page, profile.key);
             await field(page, profile.key, 'count').fill('1');
             await generate(page, profile.key);
             await expect.poll(() => payloads.length).toBe(2);
@@ -317,7 +357,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             expect(saved.routeWorkspace.profile).toBe(profile.key);
             await page.reload();
             await expect(generateButton(page, profile.key)).toBeEnabled();
-            await expectNlriNodeValues(page, profile.key, 'rd', '固定值', { value: '65000:200' });
+            await expectRuleNodeValues(page, profile.key, 'rd', '固定值', { value: '65000:200' });
             await page.locator('.route-group-item').last().click();
             await expect(page.getByTestId(`${prefix}-route-group-name`)).toHaveValue('路由组 2');
             await groupAction(page, profile.key, 'withdraw');
@@ -333,10 +373,11 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             const prefix = `bgp-${profile.key}`;
             await page.goto(`/#/bgp/route-${profile.key}`);
             await expect(generateButton(page, profile.key)).toBeEnabled();
+            await selectNlri(page, profile.key);
             await field(page, profile.key, 'prefix').fill(profile.prefix);
             await field(page, profile.key, 'mask').fill(profile.mask);
             await field(page, profile.key, 'count').fill('3');
-            await expectRequiredNlriNodes(page, profile.key);
+            await expectRequiredRuleNodes(page, profile.key);
             const modes = [
                 {
                     name: '固定值',
@@ -370,14 +411,14 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
                 }
             ];
             for (const [index, setting] of modes.entries()) {
-                await configureNlriNode(page, profile.key, 'rd', setting.name, setting.rd);
-                await configureNlriNode(page, profile.key, 'label', setting.name, setting.label);
+                await configureRuleNode(page, profile.key, 'rd', setting.name, setting.rd);
+                await configureRuleNode(page, profile.key, 'label', setting.name, setting.label);
                 await page.getByTestId(`${prefix}-save-workspace-button`).click();
                 await expect(page.locator('.workspace-save-state')).toContainText('已保存');
                 await page.reload();
                 await expect(generateButton(page, profile.key)).toBeEnabled();
-                await expectNlriNodeValues(page, profile.key, 'rd', setting.name, setting.rd);
-                await expectNlriNodeValues(page, profile.key, 'label', setting.name, setting.label);
+                await expectRuleNodeValues(page, profile.key, 'rd', setting.name, setting.rd);
+                await expectRuleNodeValues(page, profile.key, 'label', setting.name, setting.label);
                 await generate(page, profile.key);
                 await expect.poll(() => payloads.length).toBe(index + 1);
                 const payload = payloads[index];
@@ -413,7 +454,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
                     expect(rows.map(row => row.label)).toEqual(setting.labels);
                 }
             }
-            await expectRequiredNlriNodes(page, profile.key);
+            await expectRequiredRuleNodes(page, profile.key);
         });
     }
 
@@ -422,25 +463,52 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await page.goto('/#/bgp/route-evpn');
         await expect(generateButton(page, 'evpn')).toBeEnabled();
         await expect(field(page, 'evpn', 'rd')).toHaveCount(0);
-        await configureNlriNode(page, 'evpn', 'rd', '固定值', { value: '65000:100' });
-        await selectEvpnRoot(page);
+        await configureRuleNode(page, 'evpn', 'rd', '固定值', { value: '65000:100' });
+        await selectNlri(page, 'evpn');
         await field(page, 'evpn', 'count').fill('2');
-        await selectOption(page, 'bgp-evpn-route-encapsulationType-select', 'VXLAN');
-        await configureNlriNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
+        await selectEvpnEncapsulation(page, 'VXLAN');
+        await configureRuleNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
         for (let type = 1; type <= 5; type++) {
             await selectEvpnType(page, type);
+            await expect(field(page, 'evpn', 'rd')).toHaveCount(0);
+            await expect(field(page, 'evpn', 'count')).toHaveValue('2');
+            const steppedField =
+                type === 1
+                    ? 'ethernetTagId'
+                    : type === 2
+                      ? 'macAddress'
+                      : type === 5
+                        ? 'prefix'
+                        : 'originatingRouterIp';
+            await expect(page.getByTestId(`bgp-evpn-route-${steppedField}-step`)).toBeVisible();
+            await expect(page.getByTestId('bgp-evpn-route-macAddress-step')).toHaveCount(type === 2 ? 1 : 0);
+            await expect(field(page, 'evpn', 'esi')).toHaveCount(type === 3 ? 0 : 1);
+            await expect(page.getByTestId('bgp-evpn-tree-field-esi')).toHaveCount(0);
             if (type === 2) await field(page, 'evpn', 'ipAddress').fill('');
             if (type === 5) {
                 await field(page, 'evpn', 'prefix').fill('2001:db8:200::');
                 await field(page, 'evpn', 'mask').fill('64');
+                await expect(field(page, 'evpn', 'gatewayIp')).toBeVisible();
+                await expect(page.getByTestId('bgp-evpn-tree-field-gatewayIp')).toHaveCount(0);
                 await field(page, 'evpn', 'gatewayIp').fill('::');
             }
             await expect(field(page, 'evpn', 'label')).toHaveCount(0);
             await expect(field(page, 'evpn', 'vni')).toHaveCount(0);
-            await configureNlriNode(page, 'evpn', 'rd', '固定值', {
+            await configureRuleNode(page, 'evpn', 'rd', '固定值', {
                 value: type === 4 ? '192.0.2.1:100' : '65000:100'
             });
-            if (type !== 4) await configureNlriNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
+            if (type !== 4) {
+                if (type === 3) {
+                    await expect(page.getByTestId('bgp-evpn-tree-attribute-vni')).toHaveAttribute(
+                        'data-rule-section',
+                        'attributes'
+                    );
+                } else {
+                    await expect(page.getByTestId('bgp-evpn-route-vni-mode')).toBeVisible();
+                    await expect(page.getByTestId('bgp-evpn-tree-attribute-vni')).toHaveCount(0);
+                }
+                await configureRuleNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
+            }
             await generate(page, 'evpn');
             await expect.poll(() => payloads.length).toBe(type);
             expect(payloads[type - 1]).toMatchObject({
@@ -458,6 +526,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             if (type !== 5) expect(payloads[type - 1]).not.toHaveProperty('prefix');
         }
         await page.getByTestId('bgp-evpn-add-group-button').click();
+        await selectNlri(page, 'evpn');
         await field(page, 'evpn', 'count').fill('2');
         await generate(page, 'evpn');
         await expect.poll(() => payloads.length).toBe(6);
@@ -474,8 +543,9 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
     test('EVPN keeps RD mandatory and restores all four RD generation modes', async ({ page }) => {
         await page.goto('/#/bgp/route-evpn');
         await expect(generateButton(page, 'evpn')).toBeEnabled();
+        await selectNlri(page, 'evpn');
         await field(page, 'evpn', 'count').fill('3');
-        await expectRequiredNlriNodes(page, 'evpn', ['rd', 'label']);
+        await expectRequiredRuleNodes(page, 'evpn', ['rd', 'label']);
         const cases = [
             {
                 name: '固定值',
@@ -498,9 +568,9 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             }
         ];
         for (const [index, setting] of cases.entries()) {
-            await configureNlriNode(page, 'evpn', 'rd', setting.name, setting.values);
+            await configureRuleNode(page, 'evpn', 'rd', setting.name, setting.values);
             await saveAndReloadEvpn(page);
-            await expectNlriNodeValues(page, 'evpn', 'rd', setting.name, setting.values);
+            await expectRuleNodeValues(page, 'evpn', 'rd', setting.name, setting.values);
             await generate(page, 'evpn');
             await expect.poll(() => payloads.length).toBe(index + 1);
             expect(payloads[index].nlriRules.find(rule => rule.type === 'rd').mode).toBe(setting.mode);
@@ -515,7 +585,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
                     expect(Number(row.rd.split(':')[1])).toBeLessThanOrEqual(102);
                 }
         }
-        await expectRequiredNlriNodes(page, 'evpn', ['rd', 'label']);
+        await expectRequiredRuleNodes(page, 'evpn', ['rd', 'label']);
     });
 
     test('EVPN switches forwarding nodes between MPLS, VXLAN and SRv6 without carrying inactive values', async ({
@@ -525,36 +595,36 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await page.goto('/#/bgp/route-evpn');
         await expect(generateButton(page, 'evpn')).toBeEnabled();
         await expectEvpnForwardingNodes(page, ['label']);
-        await configureNlriNode(page, 'evpn', 'label', '固定值', { value: '100' });
-        await addNlriNode(page, 'evpn', 'label2');
-        await configureNlriNode(page, 'evpn', 'label2', '固定值', { value: '200' });
+        await configureRuleNode(page, 'evpn', 'label', '固定值', { value: '100' });
+        await addRuleNode(page, 'evpn', 'label2');
+        await configureRuleNode(page, 'evpn', 'label2', '固定值', { value: '200' });
         await generate(page, 'evpn');
         expectOnlyEvpnRules(payloads.at(-1), ['label', 'label2']);
         expect(harness.controller.state.bgp.routes.get(3)[0]).toMatchObject({ label: 100, label2: 200 });
-        await removeNlriNode(page, 'evpn', 'label2');
+        await removeRuleNode(page, 'evpn', 'label2');
         await generate(page, 'evpn');
         expect(harness.controller.state.bgp.routes.get(3)[0]).not.toHaveProperty('label2');
 
         await selectEvpnEncapsulation(page, 'VXLAN');
         await expectEvpnForwardingNodes(page, ['vni']);
-        await expectRequiredNlriNodes(page, 'evpn', ['rd', 'vni']);
-        await configureNlriNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
-        await addNlriNode(page, 'evpn', 'vni2');
-        await configureNlriNode(page, 'evpn', 'vni2', '固定值', { value: '20000' });
+        await expectRequiredRuleNodes(page, 'evpn', ['rd', 'vni']);
+        await configureRuleNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
+        await addRuleNode(page, 'evpn', 'vni2');
+        await configureRuleNode(page, 'evpn', 'vni2', '固定值', { value: '20000' });
         await generate(page, 'evpn');
         expectOnlyEvpnRules(payloads.at(-1), ['vni', 'vni2']);
         expect(harness.controller.state.bgp.routes.get(3)[0]).toMatchObject({ vni: 10000, vni2: 20000 });
         expect(harness.controller.state.bgp.routes.get(3)[0]).not.toHaveProperty('label');
-        await removeNlriNode(page, 'evpn', 'vni2');
+        await removeRuleNode(page, 'evpn', 'vni2');
         await generate(page, 'evpn');
         expect(harness.controller.state.bgp.routes.get(3)[0]).not.toHaveProperty('vni2');
 
         await selectEvpnEncapsulation(page, 'SRv6');
         await expectEvpnForwardingNodes(page, ['srv6L2']);
-        await expectRequiredNlriNodes(page, 'evpn', ['rd', 'srv6L2']);
-        await configureNlriNode(page, 'evpn', 'srv6L2', '固定值', { value: '2001:db8:10::100' });
-        await addNlriNode(page, 'evpn', 'srv6L3');
-        await configureNlriNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
+        await expectRequiredRuleNodes(page, 'evpn', ['rd', 'srv6L2']);
+        await configureRuleNode(page, 'evpn', 'srv6L2', '固定值', { value: '2001:db8:10::100' });
+        await addRuleNode(page, 'evpn', 'srv6L3');
+        await configureRuleNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
         await generate(page, 'evpn');
         expectOnlyEvpnRules(payloads.at(-1), ['srv6L2', 'srv6L3']);
         let route = harness.controller.state.bgp.routes.get(3)[0];
@@ -567,23 +637,23 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
             ]
         });
         expect(route).not.toHaveProperty('vni');
-        await removeNlriNode(page, 'evpn', 'srv6L3');
+        await removeRuleNode(page, 'evpn', 'srv6L3');
         await generate(page, 'evpn');
         route = harness.controller.state.bgp.routes.get(3)[0];
         expect(route.srv6Services.map(service => service.serviceType)).toEqual(['l2']);
         expect(route).not.toHaveProperty('label2');
-        await addNlriNode(page, 'evpn', 'srv6L3');
+        await addRuleNode(page, 'evpn', 'srv6L3');
         await selectEvpnRoot(page);
         await field(page, 'evpn', 'ipAddress').fill('');
         await expectEvpnForwardingNodes(page, ['srv6L2']);
         await field(page, 'evpn', 'ipAddress').fill('192.0.2.1');
         await expectEvpnForwardingNodes(page, ['srv6L2']);
-        await addNlriNode(page, 'evpn', 'srv6L3');
-        await configureNlriNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
+        await addRuleNode(page, 'evpn', 'srv6L3');
+        await configureRuleNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
         await saveAndReloadEvpn(page);
         await expectEvpnForwardingNodes(page, ['srv6L2', 'srv6L3']);
-        await expectNlriNodeValues(page, 'evpn', 'srv6L2', '固定值', { value: '2001:db8:10::100' });
-        await expectNlriNodeValues(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
+        await expectRuleNodeValues(page, 'evpn', 'srv6L2', '固定值', { value: '2001:db8:10::100' });
+        await expectRuleNodeValues(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
         await generate(page, 'evpn');
         expectOnlyEvpnRules(payloads.at(-1), ['srv6L2', 'srv6L3']);
         await expect(page.getByTestId('bgp-evpn-route-table')).toContainText('2001:db8:10::100');
@@ -602,10 +672,39 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         ]);
     });
 
+    test('EVPN Type 2 uses the IP list for preview and L3 Service SID eligibility after clearing its fixed IP', async ({
+        page
+    }) => {
+        await page.goto('/#/bgp/route-evpn');
+        await expect(generateButton(page, 'evpn')).toBeEnabled();
+        await selectEvpnEncapsulation(page, 'SRv6');
+        await selectNlri(page, 'evpn');
+        await field(page, 'evpn', 'count').fill('2');
+        await field(page, 'evpn', 'ipAddress').fill('');
+        await selectOption(page, 'bgp-evpn-route-ipAddress-mode', '值列表');
+        await page.getByTestId('bgp-evpn-route-ipAddress-values').fill('192.0.2.5\n2001:db8::2');
+        const preview = page.getByTestId('bgp-evpn-nlri-preview');
+        await expect(preview.locator('tbody tr').nth(0)).toContainText('192.0.2.5');
+        await expect(preview.locator('tbody tr').nth(1)).toContainText('2001:db8::2');
+        await addRuleNode(page, 'evpn', 'srv6L3');
+        await configureRuleNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8::100' });
+        await generate(page, 'evpn');
+        const rows = harness.controller.state.bgp.routes.get(3);
+        expect(rows.map(row => row.ipAddress)).toEqual(['192.0.2.5', '2001:db8::2']);
+        expect(
+            rows.every(row =>
+                row.srv6Services.some(service => service.serviceType === 'l3' && service.sid === '2001:db8::100')
+            )
+        ).toBe(true);
+        await saveAndReloadEvpn(page);
+        await expectEvpnForwardingNodes(page, ['srv6L2', 'srv6L3']);
+    });
+
     test('EVPN restores fixed, increment and list modes for complete L2 and L3 Service SIDs', async ({ page }) => {
         test.setTimeout(60000);
         await page.goto('/#/bgp/route-evpn');
         await expect(generateButton(page, 'evpn')).toBeEnabled();
+        await selectNlri(page, 'evpn');
         await field(page, 'evpn', 'count').fill('3');
         await selectEvpnEncapsulation(page, 'SRv6');
         const modes = [
@@ -634,11 +733,11 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         ]) {
             await selectEvpnType(page, type);
             await expectEvpnForwardingNodes(page, [node]);
-            await expectRequiredNlriNodes(page, 'evpn', ['rd', node]);
+            await expectRequiredRuleNodes(page, 'evpn', ['rd', node]);
             for (const setting of modes) {
-                await configureNlriNode(page, 'evpn', node, setting.name, setting.values);
+                await configureRuleNode(page, 'evpn', node, setting.name, setting.values);
                 await saveAndReloadEvpn(page);
-                await expectNlriNodeValues(page, 'evpn', node, setting.name, setting.values);
+                await expectRuleNodeValues(page, 'evpn', node, setting.name, setting.values);
                 for (const key of ['argumentLength', 'transpositionLength', 'transpositionOffset'])
                     await expect(page.getByTestId(`bgp-evpn-attribute-${key}-input`)).toHaveValue('0');
                 await generate(page, 'evpn');
@@ -676,7 +775,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await selectEvpnEncapsulation(page, 'SRv6');
         await selectEvpnType(page, 3);
         await expectEvpnForwardingNodes(page, ['srv6L2']);
-        await expectRequiredNlriNodes(page, 'evpn', ['rd', 'srv6L2']);
+        await expectRequiredRuleNodes(page, 'evpn', ['rd', 'srv6L2']);
         await page.getByTestId('bgp-evpn-tree-attribute-srv6L2').click();
         await expect(page.getByTestId('bgp-evpn-attribute-endpointBehavior-select')).toContainText('End.DT2M');
         await generate(page, 'evpn');
@@ -687,8 +786,8 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
 
         await selectEvpnType(page, 4);
         await expectEvpnForwardingNodes(page, []);
-        await expectRequiredNlriNodes(page, 'evpn', ['rd']);
-        await configureNlriNode(page, 'evpn', 'rd', '固定值', { value: '192.0.2.1:100' });
+        await expectRequiredRuleNodes(page, 'evpn', ['rd']);
+        await configureRuleNode(page, 'evpn', 'rd', '固定值', { value: '192.0.2.1:100' });
         await generate(page, 'evpn');
         expectOnlyEvpnRules(payloads.at(-1), []);
         expect(harness.controller.state.bgp.routes.get(3)[0]).not.toHaveProperty('srv6Services');
@@ -742,7 +841,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await page.getByTestId('bgp-evpn-attribute-transpositionOffset-input').fill('0');
         await page.getByTestId('bgp-evpn-attribute-functionLength-input').fill('64');
         await saveAndReloadEvpn(page);
-        await expectNlriNodeValues(page, 'evpn', 'srv6L2', '固定值', { value: '::' });
+        await expectRuleNodeValues(page, 'evpn', 'srv6L2', '固定值', { value: '::' });
         await generate(page, 'evpn');
         expect(harness.controller.state.bgp.routes.get(3)[0].srv6Services[0].sid).toBe('::');
     });

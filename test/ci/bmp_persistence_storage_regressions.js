@@ -578,8 +578,7 @@ if (process.argv[2] === '--crash-writer') {
         assert.equal(paths.queryRoutes({ scopeId: two.scope.id }).total, 1);
         assert.equal(paths.queryRoutes({ scopeId: stage.scope.id }).total, 1);
 
-        // RT5 gateway changes preserve business identity, but its display prefix
-        // is current path data and must never come from the first-seen identity.
+        // The RT5 prefix is shared across observations. Each path retains its latest gateway.
         const gatewayRoute = (
             owner,
             gateway,
@@ -613,7 +612,7 @@ if (process.argv[2] === '--crash-writer') {
             item.pathId = pathId;
             item.nlriDetail.pathId = pathId;
             if (displayOverride) {
-                item.nlriDetail.displayPrefix = `${item.nlriDetail.prefix}:current-display`;
+                item.nlriDetail.displayPrefix = `${item.nlriDetail.prefix}:gw=${gateway}`;
                 item.ip = item.nlriDetail.displayPrefix;
             }
             item.ribType = ribType;
@@ -631,11 +630,14 @@ if (process.argv[2] === '--crash-writer') {
         assert.equal(currentGateway.route.legacyRouteKey, oldGateway.route.legacyRouteKey);
         assert.ok(!currentGateway.route.legacyRouteKey.includes('192.0.2.91'));
         assert.equal(count(gateways, 'bmp_route_identities'), 1);
-        assert.ok(gateways.db.prepare('SELECT prefix FROM bmp_route_identities').get().prefix.includes('192.0.2.91'));
+        const prefix = 'evpn:ip-prefix:tag=100:198.51.100.0/24';
+        assert.equal(
+            gateways.db.prepare('SELECT prefix FROM bmp_route_identities').get().prefix,
+            oldGateway.route.prefix
+        );
         const gatewayMutations = [currentGateway, peerGateway, stageGateway];
         for (const mutation of gatewayMutations) {
             const detail = JSON.parse(mutation.route.routeJson).nlriDetail;
-            const prefix = detail.displayPrefix || detail.prefix;
             const query = { afi: 25, safi: 70, scopeId: mutation.scope.id };
             const row = gateways.queryRoutes(query).list[0];
             assert.equal(row.ip, prefix);
@@ -646,52 +648,35 @@ if (process.argv[2] === '--crash-writer') {
             assert.equal(gateways.queryRoutes({ ...query, routeIdentityText: mutation.route.legacyRouteKey }).total, 1);
             for (const filter of [
                 { prefixExact: prefix, prefixLength: detail.length },
-                { prefix: prefix },
-                { prefixFilter: `gw=${detail.gatewayIp}` },
-                { searchText: detail.gatewayIp },
-                { routeIdentityText: detail.gatewayIp },
+                { prefix },
                 { prefixFilter: '198.51.100.0/24' }
             ]) {
                 assert.equal(gateways.queryRoutes({ ...query, ...filter }).total, 1);
-                assert.equal(
-                    gateways.queryRoutes({ ...filter }).total,
-                    filter.prefixFilter === '198.51.100.0/24' ? 3 : 1
-                );
+                assert.equal(gateways.queryRoutes(filter).total, 3);
             }
-            for (const lean of [true, false]) {
-                const rows = [];
-                gateways.streamRouteAssuranceRows(
-                    { afi: 25, safi: 70, prefixExact: prefix, prefixLength: detail.length, lean },
-                    chunk => rows.push(...chunk)
-                );
-                assert.equal(rows.length, 1);
-                assert.equal(rows[0].ip, prefix);
-                assert.equal(rows[0].mask, detail.length);
-                assert.equal(rows[0].nlriDetail.gatewayIp, detail.gatewayIp);
-            }
+            assert.equal(gateways.queryRoutes({ ...query, prefixFilter: `gw=${detail.gatewayIp}` }).total, 0);
+            assert.equal(gateways.queryRoutes({ ...query, searchText: detail.gatewayIp }).total, 1);
+        }
+        for (const lean of [true, false]) {
+            const rows = [];
+            gateways.streamRouteAssuranceRows({ afi: 25, safi: 70, prefixExact: prefix, lean }, chunk =>
+                rows.push(...chunk)
+            );
+            assert.equal(rows.length, 3);
+            assert.ok(rows.every(row => row.ip === prefix && row.mask === 24));
+            assert.deepEqual(rows.map(row => row.nlriDetail.gatewayIp).sort(), [
+                '192.0.2.92',
+                '192.0.2.93',
+                '192.0.2.94'
+            ]);
         }
         for (const filter of [
-            { prefixExact: oldGateway.route.prefix },
-            { prefix: oldGateway.route.prefix },
-            { prefixFilter: '192.0.2.91' },
+            { prefixExact: `${prefix}:gw=192.0.2.91` },
             { prefixFilter: 'gw=192.0.2.91' },
             { searchText: '192.0.2.91' },
             { routeIdentityText: '192.0.2.91' }
         ]) {
-            assert.equal(
-                gateways.queryRoutes({ afi: 25, safi: 70, ...filter }).total,
-                0,
-                'obsolete identity gateway is not searchable'
-            );
             assert.equal(gateways.queryRoutes(filter).total, 0);
-        }
-        for (const lean of [true, false]) {
-            const rows = [];
-            gateways.streamRouteAssuranceRows(
-                { afi: 25, safi: 70, prefixExact: oldGateway.route.prefix, lean },
-                chunk => rows.push(...chunk)
-            );
-            assert.equal(rows.length, 0);
         }
 
         // Two binary RD encodings have the same display text. Gateway order

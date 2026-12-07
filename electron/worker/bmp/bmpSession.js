@@ -82,6 +82,26 @@ function appendFrameBytes(state, data, start, count, limit) {
         start += copied;
     }
 }
+// RFC 9069 section 5.2: the fabricated OPEN describes the Loc-RIB wire encoding.
+// An ADD-PATH tuple identifies its family even without a separate MP capability.
+function locRibOpenCapabilities(open) {
+    const families = new Map();
+    const addPaths = new Map();
+    for (const capability of open.capabilities || []) {
+        if (capability.code === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
+            const { afi, safi } = capability;
+            families.set(`${afi}|${safi}`, { afi, safi });
+        } else if (capability.code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
+            for (const { afi, safi, sendReceive } of capability.addPaths) {
+                const key = `${afi}|${safi}`;
+                families.set(key, { afi, safi });
+                addPaths.set(key, sendReceive);
+            }
+        }
+    }
+    return { addressFamilies: [...families.values()], addPaths };
+}
+
 const LOC_RIB_DEFAULT_RD_ADD_PATH_INFERRED_WARNING =
     'Loc-RIB ADD-PATH is inferred from RD 0:0 for the same AFI/SAFI; Peer Up did not advertise ADD-PATH for this RD';
 
@@ -1084,7 +1104,7 @@ class BmpSession {
             }
         }
 
-        if (instanceInfoChanged) {
+        if (instanceInfoChanged && !options.deferUpdateEvent) {
             this.sendInstanceUpdateEvent(bgpInstance);
         }
 
@@ -1938,7 +1958,8 @@ class BmpSession {
                 const eorInstances = new Set();
                 eorAddressFamilies.forEach(family => {
                     const bgpInstance = this.getOrCreateLocRibInstance(locRibPeer, family.afi, family.safi, {
-                        routeTlvs: routePayload.routeTlvs
+                        routeTlvs: routePayload.routeTlvs,
+                        deferUpdateEvent: true
                     });
                     this.persistScopeState(
                         bgpInstance,
@@ -2491,6 +2512,7 @@ class BmpSession {
         );
         const sourceId = this.getPersistentSourceId();
         const routeSummary = bgpInstance.getRouteSummary();
+        const instanceInfo = bgpInstance.getInstanceInfo();
         const routeScope = {
             persistentScopeId,
             scopeId: persistentScopeId,
@@ -2499,6 +2521,7 @@ class BmpSession {
             afi: Number(bgpInstance.afi),
             safi: Number(bgpInstance.safi),
             addrFamilyType: getAddrFamilyType(Number(bgpInstance.afi), Number(bgpInstance.safi)),
+            addrFamilyName: instanceInfo.addrFamilyName,
             ribType: 'loc-rib',
             scopeState: this.getPersistenceScopeState(
                 bgpInstance,
@@ -2509,7 +2532,7 @@ class BmpSession {
             routeSummary
         };
         return {
-            ...bgpInstance.getInstanceInfo(),
+            ...instanceInfo,
             persistentSourceId: sourceId,
             sourceId,
             persistentOwnerKey: ownerKey,
@@ -3249,59 +3272,11 @@ class BmpSession {
                     ? getEffectivePeerFlags(instanceFlags, peerUpTlvs)
                     : instanceFlags;
 
-            // 识别是否需要ADD-PATH
-            const recvAddPaths = new Map(); // afi|safi -> code
-            if (parsedRecvBgpOpen && parsedRecvBgpOpen.capabilities) {
-                parsedRecvBgpOpen.capabilities.forEach(cap => {
-                    if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
-                        cap.addPaths.forEach(ap => {
-                            const key = `${ap.afi}|${ap.safi}`;
-                            recvAddPaths.set(key, ap.sendReceive);
-                        });
-                    }
-                });
-            }
-
-            const sendAddPaths = new Map();
-            if (parsedSendBgpOpen && parsedSendBgpOpen.capabilities) {
-                parsedSendBgpOpen.capabilities.forEach(cap => {
-                    if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
-                        cap.addPaths.forEach(ap => {
-                            const key = `${ap.afi}|${ap.safi}`;
-                            sendAddPaths.set(key, ap.sendReceive);
-                        });
-                    }
-                });
-            }
-
-            // Extract enabled address families from capabilities
+            const { addressFamilies: recvAddressFamilies, addPaths: recvAddPaths } =
+                locRibOpenCapabilities(parsedRecvBgpOpen);
+            const { addressFamilies: sentAddressFamilies, addPaths: sendAddPaths } =
+                locRibOpenCapabilities(parsedSendBgpOpen);
             const enabledAddressFamilies = [];
-            const recvAddressFamilies = [];
-            const sentAddressFamilies = [];
-
-            // Process received BGP OPEN message capabilities
-            if (parsedRecvBgpOpen && parsedRecvBgpOpen.capabilities) {
-                parsedRecvBgpOpen.capabilities.forEach(capability => {
-                    if (capability.code === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
-                        recvAddressFamilies.push({
-                            afi: capability.afi,
-                            safi: capability.safi
-                        });
-                    }
-                });
-            }
-
-            // Process sent BGP OPEN message capabilities
-            if (parsedSendBgpOpen && parsedSendBgpOpen.capabilities) {
-                parsedSendBgpOpen.capabilities.forEach(capability => {
-                    if (capability.code === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
-                        sentAddressFamilies.push({
-                            afi: capability.afi,
-                            safi: capability.safi
-                        });
-                    }
-                });
-            }
 
             this.addImplicitBaseIpv4UnicastAddressFamily(
                 parsedRecvBgpOpen,
@@ -3409,8 +3384,12 @@ class BmpSession {
             allKeys.forEach(key => {
                 const recvMode = recvAddPaths.get(key); // Remote Peer's mode
                 const sendMode = sendAddPaths.get(key); // Monitored Router's mode
-                const receive = this.canRouterReceiveAddPath(recvMode, sendMode);
-                const send = this.canRouterSendAddPath(recvMode, sendMode);
+                // For identical fabricated OPENs the tuple itself signals the path ID,
+                // even if the reported mode is send-only or receive-only (RFC 9069).
+                const repeatedMode =
+                    recvMode === sendMode && (this.canReceiveAddPath(sendMode) || this.canSendAddPath(sendMode));
+                const receive = repeatedMode || this.canRouterReceiveAddPath(recvMode, sendMode);
+                const send = repeatedMode || this.canRouterSendAddPath(recvMode, sendMode);
 
                 const [afi, safi] = key.split('|');
                 const instanceKey = BmpBgpInstance.makeKey(instanceType, instanceRd, afi, safi, instanceRdRaw);

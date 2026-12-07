@@ -151,6 +151,8 @@ async function verifyQp(kind) {
         else await worker.getBgpInstanceRouteDetail(`qp-${kind}`, data);
         assert.equal(worker.response.result.persistentRouteId, mutation.route.id);
         const expected = JSON.parse(mutation.route.routeJson).nlriDetail;
+        const suffix = expected.dqpn == null ? '' : ` · DQPN ${expected.dqpn}/${expected.dqpnBits}`;
+        assert.equal(listRow.displayPrefix, `203.0.113.0/24${suffix}`);
         const routeInfo = {
             afi: 1,
             safi: 241,

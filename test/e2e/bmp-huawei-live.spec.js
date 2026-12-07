@@ -38,7 +38,7 @@ function sessionTabLabel(session) {
 
 function locRibTabLabel(instance) {
     const vrf = instance.vrfTableNames?.filter(Boolean).join(', ') || 'global';
-    return `${vrf} | ${ADDRESS_FAMILY_LABEL[instance.af] || instance.af}`;
+    return `${vrf} | ${instance.addrFamilyName}`;
 }
 
 function clientLabel(client) {

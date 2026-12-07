@@ -1,4 +1,45 @@
 const { BGP_AS_PATH_TYPE: TYPE } = require('../../const/bgpConst');
+const { getBgpAsPathTypeName } = require('./bgpUtils');
+
+function parseAsPathSegments(buffer, asnSize) {
+    const segments = [];
+    const errors = [];
+    let position = 0;
+    while (position < buffer.length) {
+        if (position + 2 > buffer.length) {
+            errors.push('AS_PATH segment header is truncated');
+            break;
+        }
+        const type = buffer[position];
+        const count = buffer[position + 1];
+        position += 2;
+        if (type < 1 || type > 4 || count === 0) {
+            errors.push('AS_PATH segment type or count is invalid');
+            break;
+        }
+        if (position + count * asnSize > buffer.length) {
+            errors.push('AS_PATH segment value is truncated');
+            break;
+        }
+        const asNumbers = [];
+        for (let i = 0; i < count; i++) {
+            asNumbers.push(buffer.readUIntBE(position, asnSize));
+            position += asnSize;
+        }
+        segments.push({ type, typeName: getBgpAsPathTypeName(type), asNumbers });
+    }
+    return { segments, errors, asnSize };
+}
+
+function parseAsPath(buffer, asnSize) {
+    const parsed = parseAsPathSegments(buffer, asnSize || 4);
+    if (asnSize || !parsed.errors.length) return parsed;
+
+    // A capture may lack the negotiated ASN width. Accept a legacy path only
+    // when every segment fits the two-octet encoding.
+    const legacy = parseAsPathSegments(buffer, 2);
+    return legacy.errors.length ? parsed : legacy;
+}
 
 function formatAsPath(segments) {
     return segments
@@ -51,4 +92,4 @@ function reconstructLegacyAsPath(asPath, rawAs4Path) {
     return prefix.concat(as4Path);
 }
 
-module.exports = { formatAsPath, reconstructLegacyAsPath };
+module.exports = { parseAsPath, formatAsPath, reconstructLegacyAsPath };

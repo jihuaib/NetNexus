@@ -410,14 +410,19 @@ test('Route Lens opens the shared modal and preserves route plus client/session 
     await expectParsedOnly(modal);
     await expectOriginalJson(modal, lensRecord);
     await modal.getByRole('tab', { name: 'BGP 属性', exact: true }).click();
-    await expectDetailTables(modal.getByTestId('bmp-route-detail-attributes'));
+    const attributes = modal.getByTestId('bmp-route-detail-attributes');
+    await expectDetailTables(attributes);
+    for (const value of ['VNI 10000', 'VXLAN', '00:01:02:03:04:05:06:07:08:09', '65000:1'])
+        await expect(attributes).toContainText(value);
     await expectParsedOnly(modal);
     await modal.getByRole('tab', { name: 'NLRI / TLV', exact: true }).click();
     const nlri = modal.getByTestId('bmp-route-detail-nlri');
     await expectDetailTables(nlri);
-    for (const value of ['MAC/IP Advertisement', 'aa:bb:cc:dd:ee:01', '192.0.2.11', 'VNI 10000', 'VXLAN']) {
+    for (const value of ['MAC/IP Advertisement', 'aa:bb:cc:dd:ee:01', '192.0.2.11']) {
         await expect(nlri).toContainText(value);
     }
+    for (const value of ['VNI 10000', 'VXLAN', '00:01:02:03:04:05:06:07:08:09', '65000:1'])
+        await expect(nlri).not.toContainText(value);
     await expect(nlri).not.toContainText('raw:');
     await expectParsedOnly(modal);
     await nlri.evaluate(panel => {

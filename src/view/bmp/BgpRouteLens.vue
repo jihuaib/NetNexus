@@ -355,7 +355,7 @@
 </template>
 
 <script setup>
-    import ipaddr from 'ipaddr.js';
+    import { formatBgpRoutePrefix as formatPrefix } from '../../utils/bgp/routePrefix';
     import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
     import { useRoute } from 'vue-router';
     import { EyeOutlined, RouteOutlined, SearchOutlined } from 'netnexus-ui/icons';
@@ -721,86 +721,6 @@
             }
         }
         return String(value);
-    };
-
-    const formatRouteIdentityValue = value => {
-        if (value === null || value === undefined || value === '') return '';
-        if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
-        if (Array.isArray(value)) return value.map(formatRouteIdentityValue).filter(Boolean).join(' ');
-        if (typeof value === 'object') {
-            const preferredFields = ['displayPrefix', 'formatted', 'text', 'prefix', 'value', 'label', 'id'];
-            for (const field of preferredFields) {
-                const formatted = formatRouteIdentityValue(value[field]);
-                if (formatted) return formatted;
-            }
-            try {
-                return JSON.stringify(value);
-            } catch (_error) {
-                return '';
-            }
-        }
-        return String(value).trim();
-    };
-
-    const firstRouteIdentity = (...values) => {
-        for (const value of values) {
-            const formatted = formatRouteIdentityValue(value);
-            if (formatted) return formatted;
-        }
-        return '';
-    };
-
-    const nonIpSafis = new Set([5, 65, 70, 71, 72, 132, 133, 134]);
-    const hasNonIpNlriSemantics = entry => {
-        const route = getRoute(entry);
-        const nlriDetail = route.nlriDetail || {};
-        const afi = Number(entry?.afi ?? route.afi);
-        const safi = Number(entry?.safi ?? route.safi);
-        const routeType = firstRouteIdentity(route.routeType, nlriDetail.routeType, nlriDetail.type).toLowerCase();
-        return (
-            afi === 25 ||
-            afi === 16388 ||
-            nonIpSafis.has(safi) ||
-            /evpn|flow.?spec|bgp.?ls|link.?state|mvpn|vpls|route.?target/.test(routeType)
-        );
-    };
-
-    const appendPrefixLengthForIp = (entry, identity, ...prefixLengthCandidates) => {
-        if (!identity || identity.includes('/') || hasNonIpNlriSemantics(entry) || !ipaddr.isValid(identity)) {
-            return identity;
-        }
-        const address = ipaddr.parse(identity);
-        const maxPrefixLength = address.kind() === 'ipv4' ? 32 : 128;
-        const rawPrefixLength = prefixLengthCandidates.find(
-            value => value !== null && value !== undefined && value !== ''
-        );
-        const prefixLength = Number(rawPrefixLength);
-        if (!Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > maxPrefixLength) {
-            return identity;
-        }
-        return `${identity}/${prefixLength}`;
-    };
-
-    const formatPrefix = entry => {
-        const route = getRoute(entry);
-        const match = entry?.match || {};
-        const nlriDetail = route.nlriDetail || {};
-        const backendIdentity = firstRouteIdentity(
-            match.displayPrefix,
-            match.routeIdentity,
-            entry?.routeIdentity,
-            match.routePrefix
-        );
-        if (backendIdentity) return backendIdentity;
-
-        const nlriIdentity = firstRouteIdentity(nlriDetail.prefix);
-        if (nlriIdentity) {
-            return appendPrefixLengthForIp(entry, nlriIdentity, nlriDetail.prefixLength, nlriDetail.length, route.mask);
-        }
-
-        const routeIdentity = firstRouteIdentity(route.ip);
-        if (!routeIdentity) return '-';
-        return appendPrefixLengthForIp(entry, routeIdentity, route.mask, nlriDetail.prefixLength, nlriDetail.length);
     };
 
     const getEntryKey = (entry, stage) => {

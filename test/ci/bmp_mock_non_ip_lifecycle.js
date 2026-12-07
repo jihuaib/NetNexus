@@ -107,9 +107,9 @@ try {
             .prepare(
                 `SELECT route_pk, route_id, legacy_route_key, afi, safi, prefix, nlri_kind
                    FROM bmp_route_identities
-                  WHERE prefix = @prefix`
+                  WHERE afi = @afi AND safi = @safi`
             )
-            .all({ prefix: expected.identity });
+            .all({ afi: expected.afi, safi: expected.safi });
         assert.equal(identities.length, 1, `${expected.identity} announce/replace/withdraw must share one identity`);
         const [identity] = identities;
         assert.equal(identity.afi, expected.afi);

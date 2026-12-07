@@ -201,6 +201,7 @@
     import { formatBmpClientLabel } from '../../utils/bmp/bmpClientLabel';
     import { ProfileOutlined } from 'netnexus-ui/icons';
     import BmpSessionDetailModal from '../../components/BmpSessionDetailModal.vue';
+    import { formatBgpRoutePrefix } from '../../utils/bgp/routePrefix';
     import BmpRouteDetailModal from '../../components/BmpRouteDetailModal.vue';
     import {
         BMP_SESSION_TYPE_NAME,
@@ -1396,8 +1397,14 @@
     });
 
     const bgpRouteColumns = [
-        { title: 'Prefix', dataIndex: 'ip', key: 'ip', ellipsis: true, width: 120 },
-        { title: 'Mask', dataIndex: 'mask', key: 'mask', ellipsis: true, width: 60 },
+        {
+            title: '前缀',
+            dataIndex: 'ip',
+            key: 'ip',
+            ellipsis: true,
+            width: 240,
+            customRender: ({ record }) => formatBgpRoutePrefix(record)
+        },
         { title: 'Next Hop', dataIndex: 'nextHop', key: 'nextHop', ellipsis: true, width: 120 },
         { title: 'AS Path', dataIndex: 'asPath', key: 'asPath', ellipsis: true, width: 180 },
         { title: 'RD', dataIndex: 'rd', key: 'rd', ellipsis: true, width: 100 },

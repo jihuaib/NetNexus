@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const ipaddr = require('ipaddr.js');
 const BmpConst = require('../../const/bmpConst');
 const BgpConst = require('../../const/bgpConst');
-const { getAddrFamilyType, getBgpAfiName, getBgpSafiName } = require('../bgp/bgpUtils');
+const { formatBgpRoutePrefix, getAddrFamilyType, getBgpAfiName, getBgpSafiName } = require('../bgp/bgpUtils');
 const { routeAttributesEqual } = require('./bmpRouteAttributeCompare');
 
 const DEFAULT_RESULT_LIMIT = 500;
@@ -189,6 +189,28 @@ function getQpRouteIdentity(route) {
     return `qp:${route?.afi ?? ''}:${prefix}/${length ?? 'unknown'};dqpn=${value}`;
 }
 
+// Historical capture keys retain the flags of EVPN multicast routes. Compare
+// their route-key fields across RIB stages while keeping the capture locators intact.
+function getEvpnAnalysisKey(key) {
+    const identity = key.slice(key.indexOf('|') + 1);
+    const marker = '|25:70:evpn:';
+    const start = identity.indexOf(marker);
+    if (start < 0 || !identity.includes('"flags":')) return identity;
+    const jsonStart = start + marker.length;
+    try {
+        const nlri = JSON.parse(identity.slice(jsonStart));
+        if (![6, 7, 8].includes(nlri.semantic?.routeType)) return identity;
+        delete nlri.semantic.flags;
+        if (nlri.semantic.routeType === 8) {
+            delete nlri.semantic.reserved;
+            delete nlri.semantic.maximumResponseTime;
+        }
+        return identity.slice(0, jsonStart) + JSON.stringify(nlri);
+    } catch (_error) {
+        return identity;
+    }
+}
+
 function getComplexRouteIdentity(route) {
     const afi = Number(route?.afi);
     const safi = Number(route?.safi);
@@ -205,6 +227,7 @@ function getComplexRouteIdentity(route) {
     const kindEnd = nlri.indexOf(':', header.length);
     const kind = nlri.slice(header.length, kindEnd);
     if (!['evpn', 'raw-nlri', 'structured-nlri'].includes(kind) || nlri[kindEnd + 1] !== '{') return null;
+    if (kind === 'evpn') return getEvpnAnalysisKey(key);
     // Remove ADD-PATH only. RD, AF and the complete stable NLRI are retained.
     return key.slice(pathEnd + 1);
 }
@@ -216,6 +239,7 @@ function getMvpnRouteTypeName(routeType) {
 }
 
 function getBaseRouteIdentity(route) {
+    if (Number(route?.afi) === 25 || Number(route?.afi) === 16388) return formatBgpRoutePrefix(route);
     const routeIp = route?.ip;
     if (routeIp !== null && routeIp !== undefined && String(routeIp).trim()) {
         return String(routeIp).trim();
@@ -256,32 +280,6 @@ function getRouteIdentity(route) {
     return identity;
 }
 
-function getRouteDisplayPrefix(route) {
-    const routeNetwork = getRouteNetwork(route);
-    const hasIpIdentity = route?.ip !== null && route?.ip !== undefined && ipaddr.isValid(String(route.ip));
-    const baseDisplay = routeNetwork && hasIpIdentity ? routeNetwork.displayPrefix : getBaseRouteIdentity(route) || '-';
-    const safi = Number(route?.safi);
-    const routeType = getRouteNlriValue(route, 'routeType');
-    let display = baseDisplay;
-    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN && routeType !== null && routeType !== undefined) {
-        const routeTypeName = getMvpnRouteTypeName(routeType);
-        display = `MVPN ${routeTypeName || `type=${routeType}`} · 0x${baseDisplay}`;
-    }
-
-    const rd = getRouteNlriValue(route, 'rd');
-    if (rd && rd !== '0:0' && !normalizeText(baseDisplay).includes(normalizeText(rd))) {
-        display = `${display} · RD ${rd}`;
-    }
-
-    const dqpn = getRouteNlriValue(route, 'dqpn');
-    if (dqpn !== null && dqpn !== undefined && dqpn !== '') {
-        const dqpnBits = getRouteNlriValue(route, 'dqpnBits');
-        display = `${display} · DQPN ${dqpn}${dqpnBits !== null && dqpnBits !== undefined ? `/${dqpnBits}` : ''}`;
-    }
-
-    return display;
-}
-
 function getRouteTextIdentities(route) {
     const identities = [];
     const seen = new Set();
@@ -298,8 +296,13 @@ function getRouteTextIdentities(route) {
         identities.push({ field, value: text, normalized });
     };
 
-    addIdentity('ip', route?.ip);
-    addIdentity('nlriDetail.prefix', route?.nlriDetail?.prefix);
+    if (Number(route?.afi) === 25 || Number(route?.afi) === 16388) {
+        addIdentity('nlriDetail.prefix', formatBgpRoutePrefix(route));
+    } else {
+        addIdentity('ip', route?.ip);
+        addIdentity('nlriDetail.prefix', route?.nlriDetail?.prefix);
+    }
+    addIdentity('displayPrefix', formatBgpRoutePrefix(route));
     addIdentity('routeIdentity', getRouteIdentity(route));
     addIdentity('routeKey', route?.routeKey || route?.getRouteKey?.());
     addIdentity('routeType', route?.routeType);
@@ -375,7 +378,7 @@ function matchTextRoute(route, query) {
         query: query.input,
         normalized: query.normalized,
         routeIdentity,
-        displayPrefix: getRouteDisplayPrefix(route),
+        displayPrefix: formatBgpRoutePrefix(route),
         matchedField: matchedIdentity.field,
         matchedValue: matchedIdentity.value,
         normalizedRouteIdentity: normalizeText(routeIdentity)
@@ -402,7 +405,7 @@ function matchRoute(route, query) {
             covering: false,
             query: query.normalized,
             routeIdentity: getRouteIdentity(route),
-            displayPrefix: getRouteDisplayPrefix(route),
+            displayPrefix: formatBgpRoutePrefix(route),
             routePrefix: routeNetwork.displayPrefix,
             normalizedRoutePrefix: `${routeNetwork.network}/${routeNetwork.prefixLength}`,
             prefixLength: routeNetwork.prefixLength
@@ -421,7 +424,7 @@ function matchRoute(route, query) {
         covering: true,
         query: query.normalized,
         routeIdentity: getRouteIdentity(route),
-        displayPrefix: getRouteDisplayPrefix(route),
+        displayPrefix: formatBgpRoutePrefix(route),
         routePrefix: routeNetwork.displayPrefix,
         normalizedRoutePrefix: `${routeNetwork.network}/${routeNetwork.prefixLength}`,
         prefixLength: routeNetwork.prefixLength
@@ -522,7 +525,7 @@ function makeDiffContext(entry) {
     }
 
     const route = entry.route || {};
-    const prefix = getRouteDisplayPrefix(route);
+    const prefix = formatBgpRoutePrefix(route);
     const session = entry.session || {};
     const client = entry.client || {};
     return {
@@ -1149,6 +1152,7 @@ module.exports = {
     buildBmpRouteLensFromPersistedRoutes,
     createEmptyRouteLensResult,
     getComplexRouteIdentity,
+    getEvpnAnalysisKey,
     getQpRouteIdentity,
     parseRouteLensQuery
 };

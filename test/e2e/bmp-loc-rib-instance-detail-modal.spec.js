@@ -48,6 +48,7 @@ const ROUTE_SCOPE = {
     afi: 1,
     safi: 1,
     addrFamilyType: 1,
+    addrFamilyName: 'IPv4 Unicast',
     ribType: 'loc-rib',
     currentEpoch: 7,
     eorEpoch: 7,
@@ -90,18 +91,19 @@ const INSTANCE = {
     afi: 1,
     safi: 1,
     addrFamilyType: 1,
+    addrFamilyName: 'IPv4 Unicast',
     vrfTableNames: ['blue'],
     recvAddressFamilies: [
-        { afi: 1, safi: 1 },
-        { afi: 1, safi: 128 }
+        { afi: 1, safi: 1, addrFamilyName: 'IPv4 Unicast' },
+        { afi: 1, safi: 128, addrFamilyName: 'VPNV4' }
     ],
     sendAddressFamilies: [
-        { afi: 1, safi: 1 },
-        { afi: 1, safi: 128 }
+        { afi: 1, safi: 1, addrFamilyName: 'IPv4 Unicast' },
+        { afi: 1, safi: 128, addrFamilyName: 'VPNV4' }
     ],
     enabledAddressFamilies: [
-        { afi: 1, safi: 1 },
-        { afi: 1, safi: 128 }
+        { afi: 1, safi: 1, addrFamilyName: 'IPv4 Unicast' },
+        { afi: 1, safi: 128, addrFamilyName: 'VPNV4' }
     ],
     enabledAddrFamilyTypes: [1, 4],
     ribTypes: [1],
@@ -212,7 +214,7 @@ function success(data) {
     return { status: 'success', data };
 }
 
-async function installBmpMock(page, calls, { instanceResponses = [INSTANCE], routeTotal = 1 } = {}) {
+async function installBmpMock(page, calls, { instanceResponses = [[INSTANCE]], routeTotal = 1 } = {}) {
     let instanceResponseIndex = 0;
     await page.exposeFunction('__bmpE2eCall', async (method, ...args) => {
         calls.push({ method, args });
@@ -222,9 +224,11 @@ async function installBmpMock(page, calls, { instanceResponses = [INSTANCE], rou
             case 'getBgpInstances': {
                 const response = instanceResponses[Math.min(instanceResponseIndex, instanceResponses.length - 1)];
                 instanceResponseIndex += 1;
-                return success([clone(response)]);
+                return success(clone(response));
             }
             case 'getBgpInstanceRoutes': {
+                if (routeTotal === 0)
+                    return success({ list: [], total: 0, summary: { active: 0, stale: 0, total: 0 } });
                 const pageNumber = Number(args[0]?.page) || 1;
                 const route =
                     routeTotal > 1
@@ -249,6 +253,52 @@ async function installBmpMock(page, calls, { instanceResponses = [INSTANCE], rou
     });
     await page.addInitScript({ content: getBrowserMockScript('bmp') });
 }
+
+test('lists and queries empty Loc-RIB tabs by AFI/SAFI even without an internal family type', async ({ page }) => {
+    const base = {
+        instanceType: 3,
+        instanceRd: '0:0',
+        instanceState: 0,
+        vrfTableNames: ['global'],
+        routeSummary: { active: 0, stale: 0, total: 0 }
+    };
+    const instances = [
+        { ...base, addrFamilyType: 1, afi: 1, safi: 1, addrFamilyName: 'IPv4 Unicast', isAddPath: false },
+        { ...base, routeScopes: [{ afi: 1, safi: 7, addrFamilyName: 'IPv4 Encap' }] },
+        { ...base, afi: 1, safi: 132, addrFamilyName: 'IPv4 Route Target Constraints (RTC)', isAddPath: true },
+        { ...base, afi: 65001, safi: 200 },
+        { ...base, routeScopes: [{ scopeId: 'legacy-scope', scopeKind: 'loc-rib', afi: 65001, safi: 201 }] }
+    ];
+    const calls = [];
+    await installBmpMock(page, calls, { instanceResponses: [instances], routeTotal: 0 });
+    await page.goto(LOC_RIB_MONITOR_ROUTE);
+
+    const locRib = page.getByTestId('bmp-loc-rib-page');
+    await expect(locRib.getByRole('tab')).toHaveCount(5);
+    await expect(locRib.getByTestId('bmp-loc-rib-instance-table').getByText('No', { exact: true })).toBeVisible();
+    for (const [name, afi, safi] of [
+        ['IPv4 Unicast', 1, 1],
+        ['IPv4 Encap', 1, 7],
+        ['IPv4 Route Target Constraints (RTC)', 1, 132],
+        ['AFI 65001 / SAFI 200', 65001, 200],
+        ['AFI 65001 / SAFI 201', 65001, 201]
+    ]) {
+        const tab = locRib.getByRole('tab', { name: `global | ${name}`, exact: true });
+        await tab.click();
+        await expect(tab).toHaveAttribute('aria-selected', 'true');
+        if (safi === 132) {
+            await expect(
+                locRib.getByTestId('bmp-loc-rib-instance-table').getByText('Yes', { exact: true })
+            ).toBeVisible();
+        }
+        await expect
+            .poll(() => calls.filter(call => call.method === 'getBgpInstanceRoutes').at(-1)?.args[0].instance)
+            .toMatchObject({ afi, safi });
+        await expect(locRib.getByTestId('bmp-loc-rib-route-detail')).toHaveCount(0);
+    }
+    await locRib.getByTestId('bmp-loc-rib-instance-detail-button').click();
+    await expect(page.getByRole('dialog', { name: 'Loc-RIB 详情 · global · AFI 65001 / SAFI 201' })).toBeVisible();
+});
 
 test('shows categorized Loc-RIB Instance details in a fixed-height modal and opens separate route details', async ({
     page
@@ -389,7 +439,7 @@ test('reloads the latest Loc-RIB topology every time details are opened without 
 }) => {
     const calls = [];
     await installBmpMock(page, calls, {
-        instanceResponses: [STALE_INSTANCE, STALE_INSTANCE, REFRESHED_INSTANCE],
+        instanceResponses: [[STALE_INSTANCE], [STALE_INSTANCE], [REFRESHED_INSTANCE]],
         routeTotal: 60
     });
     await page.goto(LOC_RIB_MONITOR_ROUTE);
@@ -434,7 +484,7 @@ test('reloads the latest Loc-RIB topology every time details are opened without 
 test('debounces matching Instance and projection reset events into topology refreshes', async ({ page }) => {
     const calls = [];
     await installBmpMock(page, calls, {
-        instanceResponses: [STALE_INSTANCE, STALE_INSTANCE, STALE_INSTANCE, REFRESHED_INSTANCE],
+        instanceResponses: [[STALE_INSTANCE], [STALE_INSTANCE], [STALE_INSTANCE], [REFRESHED_INSTANCE]],
         routeTotal: 60
     });
     await page.goto(LOC_RIB_MONITOR_ROUTE);

@@ -79,9 +79,10 @@ const screenshots = [
         prepare: 'open-text-detail-0',
         cleanup: 'close-overlay'
     },
-    ['/bgp/route-mvpn', 'docs/images/bgp/bgp-route-mvpn.png'],
+    ['/bgp/route-ipv4-mvpn', 'docs/images/bgp/bgp-route-mvpn.png'],
+    ['/bgp/route-ipv6-mvpn', 'docs/images/bgp/bgp-route-ipv6-mvpn.png'],
     {
-        route: '/bgp/route-mvpn',
+        route: '/bgp/route-ipv4-mvpn',
         outputPath: 'docs/images/bgp/bgp-route-mvpn-detail.png',
         prepare: 'open-text-detail-0',
         cleanup: 'close-overlay'
@@ -2413,6 +2414,7 @@ async function setupBgpDemo(win, longRunningProcesses) {
         family.IPV4_LABEL_UNICAST,
         family.IPV6_UNC,
         family.IPV4_MVPN,
+        family.IPV6_MVPN,
         family.IPV4_QP,
         family.IPV6_QP
     ];
@@ -2421,6 +2423,7 @@ async function setupBgpDemo(win, longRunningProcesses) {
         [family.IPV6_UNC]: { sendAddPath: true, sendSrv6PrefixSid: true },
         [family.IPV4_LABEL_UNICAST]: { sendAddPath: false, sendSrv6PrefixSid: false },
         [family.IPV4_MVPN]: { sendAddPath: false, sendSrv6PrefixSid: false },
+        [family.IPV6_MVPN]: { sendAddPath: false, sendSrv6PrefixSid: false },
         [family.IPV4_QP]: { sendAddPath: false, sendSrv6PrefixSid: false },
         [family.IPV6_QP]: { sendAddPath: false, sendSrv6PrefixSid: false }
     };
@@ -2565,6 +2568,19 @@ async function setupBgpDemo(win, longRunningProcesses) {
                 originatingRouterIp: '192.168.56.1',
                 sourceAs: '65535',
                 count: '8'
+            }
+        },
+        {
+            api: 'generateIpv6MvpnRoutes',
+            config: {
+                addressFamily: family.IPV6_MVPN,
+                routeType: BgpConst.BGP_MVPN_ROUTE_TYPE.S_PMSI_AD,
+                rd: '65000:60',
+                rt: '65000:60',
+                sourceIp: '2001:db8:60::1',
+                groupIp: 'ff3e::100',
+                originatingRouterIp: '2001:db8::1',
+                count: '4'
             }
         },
         {
@@ -3570,7 +3586,8 @@ async function setupYangDemo(win, systemApp) {
 
 async function setupDocsDemoData(win, runtimeDir, longRunningProcesses, systemApp) {
     pagePreparers.set('/bgp/bgp-config', prepareBgpConfigPage);
-    pagePreparers.set('/bgp/route-mvpn', prepareBgpMvpnPage);
+    pagePreparers.set('/bgp/route-ipv4-mvpn', prepareBgpMvpnPage);
+    pagePreparers.set('/bgp/route-ipv6-mvpn', prepareBgpMvpnPage);
     pagePreparers.set('/yang/yang-connection', prepareYangConnectionPage);
     pagePreparers.set('/yang/yang-modules', prepareYangModulesPage);
     pagePreparers.set('/yang/yang-workspace', prepareYangWorkspacePage);

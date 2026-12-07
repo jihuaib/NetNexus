@@ -3,7 +3,7 @@ const logger = require('../../log/logger');
 const WorkerMessageHandler = require('../core/workerMessageHandler');
 const TcpAuthForwardingServer = require('../core/tcpAuthForwardingServer');
 const BmpSession = require('./bmpSession');
-const { getAfiAndSafi, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { formatBgpRoutePrefix, getAfiAndSafi, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { canonicalizeRouteIdentity, formatRouteLookupKey } = require('../../utils/bmp/bmpPersistentRouteKey');
 const BmpBgpSession = require('./bmpBgpSession');
 const BmpBgpInstance = require('./bmpBgpInstance');
@@ -2554,7 +2554,10 @@ class BmpWorker {
     }
 
     getBgpInstanceRouteScope(client, instance) {
-        const { afi, safi } = getAfiAndSafi(instance.addrFamilyType);
+        const { afi, safi } =
+            instance.afi !== undefined && instance.afi !== null && instance.safi !== undefined && instance.safi !== null
+                ? { afi: Number(instance.afi), safi: Number(instance.safi) }
+                : getAfiAndSafi(instance.addrFamilyType);
         const persistedScopeId = instance?.persistentScopeId || instance?.scopeId;
         const { bmpSessionKey, bmpSession } = this.getBmpSessionByClient(client);
         const sourceId = bmpSession?.getPersistentSourceId?.() || this.getPersistentSourceId(client);
@@ -2605,13 +2608,14 @@ class BmpWorker {
     toRouteListInfo(route = {}) {
         return {
             routeKey: route.routeKey,
+            displayPrefix: formatBgpRoutePrefix(route),
             addrFamilyType: route.addrFamilyType,
             afi: route.afi,
             safi: route.safi,
             ip: route.ip,
             mask: route.mask,
-            rd: route.rd,
-            rdRaw: route.rdRaw,
+            rd: route.nlriDetail?.mvpnKey?.rd ?? route.rd,
+            rdRaw: route.nlriDetail?.mvpnKey?.rdRaw ?? route.rdRaw,
             origin: route.origin,
             asPath: route.asPath,
             med: route.med,
@@ -2997,7 +3001,15 @@ class BmpWorker {
             ...instance,
             enabledAddressFamilies:
                 instance.enabledAddressFamilies ||
-                (instance.afi === undefined ? [] : [{ afi: Number(instance.afi), safi: Number(instance.safi) }]),
+                (instance.afi === undefined
+                    ? []
+                    : [
+                          {
+                              afi: Number(instance.afi),
+                              safi: Number(instance.safi),
+                              addrFamilyName: instance.addrFamilyName
+                          }
+                      ]),
             enabledAddrFamilyTypes:
                 instance.enabledAddrFamilyTypes ||
                 (instance.addrFamilyType === undefined || instance.addrFamilyType === null
@@ -3009,6 +3021,7 @@ class BmpWorker {
     }
 
     buildLiveInstanceTopology(bmpSession, bgpInstance, persisted = null) {
+        const instanceInfo = bgpInstance.getInstanceInfo();
         const ownerKey = BmpBgpInstance.makeKey(
             bgpInstance.instanceType,
             bgpInstance.instanceRd,
@@ -3026,7 +3039,7 @@ class BmpWorker {
         const sourceId = bmpSession.getPersistentSourceId?.() || this.getPersistentSourceId(persisted || {});
         return this.normalizePersistedInstance({
             ...(persisted || {}),
-            ...bgpInstance.getInstanceInfo(),
+            ...instanceInfo,
             persistentSourceId: sourceId,
             sourceId,
             persistentOwnerKey: ownerKey,
@@ -3047,6 +3060,7 @@ class BmpWorker {
                     afi: Number(bgpInstance.afi),
                     safi: Number(bgpInstance.safi),
                     addrFamilyType: getAddrFamilyType(Number(bgpInstance.afi), Number(bgpInstance.safi)),
+                    addrFamilyName: instanceInfo.addrFamilyName,
                     ribType: 'loc-rib',
                     scopeState: bmpSession.getPersistenceScopeState(
                         bgpInstance,

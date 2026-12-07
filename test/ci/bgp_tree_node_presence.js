@@ -112,7 +112,11 @@ async function main() {
             nlriRules: [{ type: 'addPath', count: 2, enabled: false }]
         });
         assert.equal(context.enabled, true, 'context enabled remains the tree/legacy mode discriminator');
-        assert.equal(context.pathCount, 2, 'ADD-PATH node presence controls path count despite an old flag');
+        assert.equal(
+            getGeneratedAttributeValues(context, 1).pathId,
+            1,
+            'the configured ADD-PATH rule supplies Path IDs'
+        );
         assert.ok(context.rules.every(rule => !Object.hasOwn(rule, 'enabled')));
         assert.deepEqual(getGeneratedAttributeValues(context, 1).attr.pathAttributes, [
             { type: 'med', value: 7 },

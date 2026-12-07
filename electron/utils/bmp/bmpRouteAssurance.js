@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const ipaddr = require('ipaddr.js');
 const BmpConst = require('../../const/bmpConst');
 const BgpConst = require('../../const/bgpConst');
-const { getAddrFamilyType, getBgpAfiName, getBgpSafiName } = require('../bgp/bgpUtils');
+const { formatBgpRoutePrefix, getAddrFamilyType, getBgpAfiName, getBgpSafiName } = require('../bgp/bgpUtils');
 const { parseRouteLensQuery, getQpRouteIdentity, getComplexRouteIdentity } = require('./bmpRouteLens');
 const { routeAttributeComparisonKey } = require('./bmpRouteAttributeCompare');
 
@@ -132,6 +132,7 @@ function getRouteNetwork(route) {
 }
 
 function getRouteBaseIdentity(route) {
+    if (Number(route?.afi) === 25 && Number(route?.safi) === 70) return formatBgpRoutePrefix(route);
     const network = getRouteNetwork(route);
     if (network) {
         return network.displayPrefix;
@@ -163,21 +164,6 @@ function getRouteIdentity(route) {
         return `${network ? network.address.toString() : baseIdentity}|dqpn=${dqpn}`;
     }
     return baseIdentity;
-}
-
-function getRouteDisplayPrefix(route) {
-    const baseDisplay = getRouteBaseIdentity(route) || '-';
-    const routeType = route?.nlriDetail?.routeType ?? route?.routeType;
-    if (Number(route?.safi) === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN && routeType !== null && routeType !== undefined) {
-        const routeTypeName = getMvpnRouteTypeName(routeType);
-        return `MVPN ${routeTypeName || `type=${routeType}`} · 0x${baseDisplay}`;
-    }
-    const dqpn = route?.nlriDetail?.dqpn ?? route?.dqpn;
-    if (dqpn !== null && dqpn !== undefined && dqpn !== '') {
-        const dqpnBits = route?.nlriDetail?.dqpnBits ?? route?.dqpnBits;
-        return `${baseDisplay} · DQPN ${dqpn}${dqpnBits !== null && dqpnBits !== undefined ? `/${dqpnBits}` : ''}`;
-    }
-    return baseDisplay;
 }
 
 function getRouteLensQuery(route) {
@@ -275,7 +261,7 @@ function makeEntry({ client, ownerKey, owner, peer, stage, ribType, route, sourc
         af,
         afLabel,
         nlriKey,
-        displayPrefix: getRouteDisplayPrefix(routeInfo),
+        displayPrefix: formatBgpRoutePrefix(routeInfo),
         routeLensQuery: getRouteLensQuery(routeInfo),
         vrfTableNames,
         route: retainFullRoute ? route : makeRetainedRoute(routeInfo),

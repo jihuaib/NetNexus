@@ -161,7 +161,7 @@ for (const rule of [
 ])
     assert.deepStrictEqual(generated([{ type: 'communities', ...rule }]).attr.communities, ['65000:1', '65000:1']);
 const addPathCommunities = buildAttributeRuleContext({
-    count: 2,
+    count: 6,
     nlriRules: [{ type: 'addPath', count: 3 }],
     attributeRules: [{ type: 'communities', mode: 'increment', start: 65524, step: 1, valueCount: 2 }]
 });
@@ -172,7 +172,7 @@ assert.deepStrictEqual(getGeneratedAttributeValues(addPathCommunities, 5).attr.c
 assert.throws(
     () =>
         buildAttributeRuleContext({
-            count: 2,
+            count: 6,
             nlriRules: [{ type: 'addPath', count: 3 }],
             attributeRules: [{ type: 'communities', mode: 'increment', start: 65525, step: 1, valueCount: 2 }]
         }),
@@ -551,7 +551,7 @@ const srv6Options = {
         addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
         prefix: '10.6.0.1',
         mask: 32,
-        count: 2,
+        count: 4,
         addPathEnabled: false,
         addPathCount: 'invalid',
         srv6Enabled: false,
@@ -690,7 +690,7 @@ const srv6Options = {
     );
     assert.throws(
         () => buildAttributeRuleContext({ nlriRules: [{ type: 'addPath', count: 4294967297 }] }),
-        /ADD-PATH数量/
+        /ADD-PATH\s*数量/
     );
     assert.throws(() => generated([null]), /节点必须为对象/);
     instance.routeStore.close();

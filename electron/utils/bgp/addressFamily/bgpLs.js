@@ -1,3 +1,4 @@
+const { formatBgpLsPrefix, routeTypes: BGP_LS_NLRI_TYPE_NAMES } = require('../../../../shared/bgpLsPrefix');
 const BgpConst = require('../../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
 const { rdBufferToString } = require('../bgpEncoding');
@@ -6,13 +7,6 @@ const { formatIpAddressList } = require('./common');
 function parseBgpLsNextHop(buffer, position, nextHopLength) {
     return formatIpAddressList(buffer, position, nextHopLength);
 }
-
-const BGP_LS_NLRI_TYPE_NAMES = {
-    1: 'Node',
-    2: 'Link',
-    3: 'IPv4 Prefix',
-    4: 'IPv6 Prefix'
-};
 
 const BGP_LS_PROTOCOL_NAMES = {
     1: 'IS-IS L1',
@@ -234,28 +228,6 @@ function findBgpLsTlv(tlvs, type) {
     return null;
 }
 
-function buildBgpLsRoutePrefix(nlriType, protocolId, identifier, tlvs, isVpn = false) {
-    const namespace = isVpn ? 'bgp-ls-vpn' : 'bgp-ls';
-    const typeName = BGP_LS_NLRI_TYPE_NAMES[nlriType] || `Type ${nlriType}`;
-    const protocolName = BGP_LS_PROTOCOL_NAMES[protocolId] || `Protocol ${protocolId}`;
-    const reachability = findBgpLsTlv(tlvs, 265);
-    if (reachability) {
-        return `${namespace}:${typeName}:${reachability.value}`;
-    }
-
-    const localAddress = findBgpLsTlv(tlvs, 259) || findBgpLsTlv(tlvs, 261);
-    const remoteAddress = findBgpLsTlv(tlvs, 260) || findBgpLsTlv(tlvs, 262);
-    if (localAddress || remoteAddress) {
-        return `${namespace}:${typeName}:${localAddress ? localAddress.value : '?'}->${
-            remoteAddress ? remoteAddress.value : '?'
-        }`;
-    }
-
-    const localNode = findBgpLsTlv(tlvs, 256);
-    const nodeSummary = localNode && localNode.children ? localNode.children.map(child => child.value).join(',') : '';
-    return `${namespace}:${typeName}:${protocolName}:id=${identifier}${nodeSummary ? `:${nodeSummary}` : ''}`;
-}
-
 function parseBgpLsNlri(buffer, position, hasRd = false) {
     const errors = [];
     const warnings = [];
@@ -342,31 +314,27 @@ function parseBgpLsNlri(buffer, position, hasRd = false) {
     if ((nlriType === 3 || nlriType === 4) && !reachability) {
         warnings.push('BGP-LS Prefix NLRI is missing IP Reachability TLV');
     }
-    const routePrefix = buildBgpLsRoutePrefix(nlriType, protocolId, identifier, tlvs, hasRd);
     const routeLength = reachability
         ? parseInt(reachability.value.split('/').pop(), 10)
         : Math.max(nlriLength - (hasRd ? BgpConst.BGP_RD_LEN : 0), 0) * 8;
 
-    return {
-        position: nlriEnd,
-        route: {
-            prefix: routePrefix,
-            rd,
-            rdRaw,
-            length: routeLength,
-            nlriLength,
-            routeType: nlriType,
-            protocolId,
-            protocol: BGP_LS_PROTOCOL_NAMES[protocolId] || protocolId,
-            identifier,
-            descriptors: tlvs,
-            rawNlri: rawNlri.toString('hex'),
-            vpn: hasRd,
-            valid: errors.length === 0,
-            errors,
-            warnings
-        }
+    const route = {
+        rd,
+        rdRaw,
+        length: routeLength,
+        nlriLength,
+        routeType: nlriType,
+        protocolId,
+        protocol: BGP_LS_PROTOCOL_NAMES[protocolId] || protocolId,
+        identifier,
+        descriptors: tlvs,
+        rawNlri: rawNlri.toString('hex'),
+        vpn: hasRd,
+        valid: errors.length === 0,
+        errors,
+        warnings
     };
+    return { position: nlriEnd, route: { ...route, prefix: formatBgpLsPrefix(route) } };
 }
 
 module.exports = {

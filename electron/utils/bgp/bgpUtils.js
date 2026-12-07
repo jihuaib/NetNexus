@@ -1,5 +1,16 @@
 const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../const/bgpConst');
+const { formatBgpLsPrefix } = require('../../../shared/bgpLsPrefix');
+const { decodeMvpnKey } = require('../../../shared/bgpMvpnKey');
+const { createRoutePrefixFormatter } = require('../../../shared/bgpNlriPrefix');
+const FIXED_ATTRIBUTE_LENGTHS = { 1: [1], 3: [4], 4: [4], 5: [4], 6: [0], 7: [6, 8], 9: [4], 18: [8], 35: [4] };
+
+function isValidPathAttributeLength(typeCode, length) {
+    if (typeCode === BgpConst.BGP_PATH_ATTR.CLUSTER_LIST) return length > 0 && length % 4 === 0;
+    const allowed = FIXED_ATTRIBUTE_LENGTHS[typeCode];
+    return !allowed || allowed.includes(length);
+}
+
 /**
  * Get readable packet type name
  * @param {Number} type - BGP packet type number
@@ -51,7 +62,7 @@ function getBgpOpenCapabilityName(code) {
  * @param {Number} afi - Address Family Identifier
  * @returns {String} AFI name
  */
-function getBgpAfiName(afi) {
+function getBgpAfiName(afi, fallback = `Unknown (${afi})`) {
     switch (afi) {
         case BgpConst.BGP_AFI_TYPE.AFI_IPV4:
             return 'IPv4';
@@ -61,8 +72,10 @@ function getBgpAfiName(afi) {
             return 'L2VPN';
         case BgpConst.BGP_AFI_TYPE.AFI_BGP_LS:
             return 'BGP-LS';
+        case BgpConst.BGP_AFI_TYPE.AFI_OPAQUE:
+            return 'Opaque';
         default:
-            return `Unknown (${afi})`;
+            return fallback;
     }
 }
 
@@ -71,7 +84,7 @@ function getBgpAfiName(afi) {
  * @param {Number} safi - Subsequent Address Family Identifier
  * @returns {String} SAFI name
  */
-function getBgpSafiName(safi) {
+function getBgpSafiName(safi, fallback = `Unknown (${safi})`) {
     switch (safi) {
         case BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST:
             return 'Unicast';
@@ -81,21 +94,52 @@ function getBgpSafiName(safi) {
             return 'Labeled Unicast';
         case BgpConst.BGP_SAFI_TYPE.SAFI_MVPN:
             return 'MVPN';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_ENCAP:
+            return 'Encap';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_VPLS:
+            return 'VPLS';
         case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS:
             return 'BGP-LS';
         case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN:
             return 'BGP-LS-VPN';
         case BgpConst.BGP_SAFI_TYPE.SAFI_EVPN:
             return 'EVPN';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_MUP:
+            return 'MUP';
         case BgpConst.BGP_SAFI_TYPE.SAFI_VPN:
             return 'VPN';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_VPN_MULTICAST:
+            return 'VPN Multicast';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_RTC:
+            return 'Route Target Constraints (RTC)';
         case BgpConst.BGP_SAFI_TYPE.SAFI_FLOW_SPEC:
             return 'FlowSpec';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_VPN_FLOW_SPEC:
+            return 'VPN FlowSpec';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY:
+            return 'SR Policy';
         case BgpConst.BGP_SAFI_TYPE.SAFI_QP:
             return 'QP';
         default:
-            return `Unknown (${safi})`;
+            return fallback;
     }
+}
+
+function getBgpAddressFamilyDisplayName(afi, safi) {
+    if (afi === undefined || afi === null || safi === undefined || safi === null) return '未知地址族';
+    if (Number(safi) === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
+        if (Number(afi) === BgpConst.BGP_AFI_TYPE.AFI_IPV4) return 'VPNV4';
+        if (Number(afi) === BgpConst.BGP_AFI_TYPE.AFI_IPV6) return 'VPNV6';
+    }
+    const afiName = getBgpAfiName(Number(afi), null);
+    // Private-use SAFI 241 means Key-Value under Opaque and QP under IPv4/IPv6.
+    const safiName =
+        Number(afi) === BgpConst.BGP_AFI_TYPE.AFI_OPAQUE && Number(safi) === BgpConst.BGP_SAFI_TYPE.SAFI_QP
+            ? 'Key-Value'
+            : getBgpSafiName(Number(safi), null);
+    if (!afiName || !safiName) return `AFI ${afi} / SAFI ${safi}`;
+    if (safiName === afiName || safiName.startsWith(`${afiName}-`)) return safiName;
+    return `${afiName} ${safiName}`;
 }
 
 /**
@@ -345,6 +389,9 @@ function getAddrFamilyType(afi, safi) {
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_FLOW_SPEC) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_FLOWSPEC;
             }
+            if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+                addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY;
+            }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_QP;
             }
@@ -367,6 +414,9 @@ function getAddrFamilyType(afi, safi) {
             }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_FLOW_SPEC) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV6_FLOWSPEC;
+            }
+            if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+                addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY;
             }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV6_QP;
@@ -451,6 +501,14 @@ function getAfiAndSafi(addrFamily) {
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
             safi = BgpConst.BGP_SAFI_TYPE.SAFI_QP;
             break;
+        case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
+            afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
+            safi = BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY;
+            break;
+        case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
+            afi = BgpConst.BGP_AFI_TYPE.AFI_IPV6;
+            safi = BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY;
+            break;
         case BgpConst.BGP_ADDR_FAMILY.IPV6_QP:
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV6;
             safi = BgpConst.BGP_SAFI_TYPE.SAFI_QP;
@@ -488,15 +546,47 @@ function getIpTypeName(ipType) {
     return ipType === BgpConst.IP_TYPE.IPV4 ? 'IPv4' : 'IPv6';
 }
 
+// Per-route forwarding information carried alongside a prefix on the wire.
+function getNlriRouteAttributes(route, safi) {
+    const attributes = [];
+    const rd = route.mvpnKey?.rd || route.rd;
+    if (rd) attributes.push(['RD', rd]);
+    if (Array.isArray(route.labels) && route.labels.length) {
+        attributes.push([
+            'Labels',
+            route.labels.map(label => label.display || `${label.label}${label.bottom ? '(BOS)' : ''}`).join(', ')
+        ]);
+    }
+    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) {
+        if ([2, 5].includes(route.routeType)) attributes.push(['ESI', route.esi]);
+        if (route.routeType === 5) attributes.push(['Gateway IP', route.gatewayIp]);
+        if ([6, 7, 8].includes(route.routeType)) attributes.push(['Flags', route.flags]);
+        if (route.routeType === 8)
+            attributes.push(['Maximum Response Time', route.maximumResponseTime], ['Reserved', route.reserved]);
+    }
+    return attributes.filter(([, value]) => value !== undefined && value !== null);
+}
+
 module.exports = {
+    getNlriRouteAttributes,
+    formatBgpRoutePrefix: createRoutePrefixFormatter(
+        ipaddr,
+        BgpConst.BGP_ADDR_FAMILY,
+        BgpConst.BGP_MVPN_ROUTE_TYPE,
+        getAddrFamilyType,
+        formatBgpLsPrefix,
+        decodeMvpnKey
+    ),
     getIpType,
     getIpTypeName,
     getBgpPacketTypeName,
     getBgpOpenCapabilityName,
     getBgpAfiName,
     getBgpSafiName,
+    getBgpAddressFamilyDisplayName,
     getBgpOpenRoleName,
     getBgpPathAttrTypeName,
+    isValidPathAttributeLength,
     getBgpOriginType,
     getBgpAsPathTypeName,
     getBgpNotificationErrorName,

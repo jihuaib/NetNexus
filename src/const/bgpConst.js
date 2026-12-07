@@ -39,7 +39,9 @@ export const BGP_ADDR_FAMILY = {
     LINK_STATE: 14,
     LINK_STATE_VPN: 15,
     IPV4_MULTICAST: 16,
-    IPV6_MULTICAST: 17
+    IPV6_MULTICAST: 17,
+    IPV6_SR_POLICY: 18,
+    IPV4_SR_POLICY: 19
 };
 
 export const BGP_QP_ROUTE_GROWTH_MODE = {
@@ -105,8 +107,13 @@ export const ADDRESS_FAMILY_NAME = {
     [BGP_ADDR_FAMILY.LINK_STATE]: 'Link-State',
     [BGP_ADDR_FAMILY.LINK_STATE_VPN]: 'Link-State VPN',
     [BGP_ADDR_FAMILY.IPV4_MULTICAST]: 'IPv4 Multicast',
-    [BGP_ADDR_FAMILY.IPV6_MULTICAST]: 'IPv6 Multicast'
+    [BGP_ADDR_FAMILY.IPV6_MULTICAST]: 'IPv6 Multicast',
+    [BGP_ADDR_FAMILY.IPV4_SR_POLICY]: 'IPv4 SR Policy',
+    [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: 'IPv6 SR Policy'
 };
+
+export const isSrPolicyFamily = addressFamily =>
+    [BGP_ADDR_FAMILY.IPV4_SR_POLICY, BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(Number(addressFamily));
 
 export const getAddrFamilyType = (afi, safi) => {
     if (afi === 1 && safi === 1) return BGP_ADDR_FAMILY.IPV4_UNC;
@@ -122,11 +129,21 @@ export const getAddrFamilyType = (afi, safi) => {
     if (afi === 2 && safi === 4) return BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST;
     if (afi === 2 && safi === 5) return BGP_ADDR_FAMILY.IPV6_MVPN;
     if (afi === 2 && safi === 133) return BGP_ADDR_FAMILY.IPV6_FLOWSPEC;
+    if (afi === 1 && safi === 73) return BGP_ADDR_FAMILY.IPV4_SR_POLICY;
+    if (afi === 2 && safi === 73) return BGP_ADDR_FAMILY.IPV6_SR_POLICY;
     if (afi === 2 && safi === 241) return BGP_ADDR_FAMILY.IPV6_QP;
     if (afi === 25 && safi === 70) return BGP_ADDR_FAMILY.L2VPN_EVPN;
     if (afi === 16388 && safi === 71) return BGP_ADDR_FAMILY.LINK_STATE;
     if (afi === 16388 && safi === 72) return BGP_ADDR_FAMILY.LINK_STATE_VPN;
     return null;
+};
+
+export const formatAddressFamilyName = ({ addrFamilyName, addrFamilyType, afi, safi }) => {
+    if (addrFamilyName) return addrFamilyName;
+    if ([null, undefined, ''].includes(afi) || [null, undefined, ''].includes(safi)) {
+        return ADDRESS_FAMILY_NAME[addrFamilyType] || '未知地址族';
+    }
+    return ADDRESS_FAMILY_NAME[getAddrFamilyType(Number(afi), Number(safi))] || `AFI ${afi} / SAFI ${safi}`;
 };
 
 // Default Values
@@ -194,10 +211,13 @@ export const BGP_EVENT_PAGE_ID = {
     PAGE_ID_ROUTE_IPV4: 'bgp-route-ipv4-runtime',
     PAGE_ID_ROUTE_IPV4_LABEL: 'bgp-route-ipv4-label-runtime',
     PAGE_ID_ROUTE_IPV6: 'bgp-route-ipv6-runtime',
+    PAGE_ID_ROUTE_IPV4_SR_POLICY: 'bgp-route-ipv4-sr-policy-runtime',
+    PAGE_ID_ROUTE_IPV6_SR_POLICY: 'bgp-route-ipv6-sr-policy-runtime',
     PAGE_ID_ROUTE_VPNV4: 'bgp-route-vpnv4-runtime',
     PAGE_ID_ROUTE_VPNV6: 'bgp-route-vpnv6-runtime',
     PAGE_ID_ROUTE_EVPN: 'bgp-route-evpn-runtime',
-    PAGE_ID_ROUTE_MVPN: 'bgp-route-mvpn-runtime',
+    PAGE_ID_ROUTE_IPV4_MVPN: 'bgp-route-ipv4-mvpn-runtime',
+    PAGE_ID_ROUTE_IPV6_MVPN: 'bgp-route-ipv6-mvpn-runtime',
     PAGE_ID_ROUTE_IPV4_QP: 'bgp-route-ipv4-qp-runtime',
     PAGE_ID_ROUTE_IPV6_QP: 'bgp-route-ipv6-qp-runtime'
 };

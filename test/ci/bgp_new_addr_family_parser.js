@@ -364,7 +364,7 @@ const invalidLabeledUnicastSummary = getBgpPacketSummary(
         Buffer.concat([Buffer.from([48]), labelEntry(100, false), Buffer.from([192, 0, 2])])
     )
 );
-assert.ok(invalidLabeledUnicastSummary.includes('Labels 100'));
+assert.ok(invalidLabeledUnicastSummary.includes('Labels: 100'));
 assert.ok(invalidLabeledUnicastSummary.includes('bottom-of-stack'));
 assert.ok(invalidLabeledUnicastSummary.includes('Raw'));
 
@@ -641,9 +641,11 @@ assert.equal(evpnIpPrefix.nlriLength, 34);
 assert.equal(evpnIpPrefix.gatewayIp, '192.0.2.1');
 assert.equal(evpnIpPrefix.labels[0].label, 300);
 assert.ok(evpnIpPrefix.prefix.includes('evpn:ip-prefix:65000:1:tag=100:203.0.113.0/24'));
-assert.ok(
-    getBgpPacketSummary(evpnIpPrefixPacket).includes('evpn:ip-prefix:65000:1:tag=100:203.0.113.0/24:gw=192.0.2.1/34')
-);
+const evpnPrefixSummary = getBgpPacketSummary(evpnIpPrefixPacket);
+assert.equal(evpnIpPrefix.prefix, 'evpn:ip-prefix:65000:1:tag=100:203.0.113.0/24');
+assert.ok(evpnPrefixSummary.includes('- evpn:ip-prefix:tag=100:203.0.113.0/24\n'));
+assert.ok(evpnPrefixSummary.includes('RD: 65000:1'));
+assert.ok(evpnPrefixSummary.includes('Gateway IP: 192.0.2.1'));
 
 const evpnSelectiveMulticast = firstReachRoute(
     parseUpdateWithMpReach(
@@ -787,7 +789,10 @@ const bgpLsPrefix = firstReachRoute(
     )
 );
 assert.equal(bgpLsPrefix.valid, true);
-assert.equal(bgpLsPrefix.prefix, 'bgp-ls:IPv4 Prefix:203.0.113.0/24');
+assert.equal(
+    bgpLsPrefix.prefix,
+    'bgp-ls:IPv4 Prefix · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · IP Reachability=203.0.113.0/24'
+);
 assert.equal(bgpLsPrefix.length, 24);
 
 const bgpLsVpnPrefix = firstReachRoute(
@@ -799,7 +804,10 @@ const bgpLsVpnPrefix = firstReachRoute(
     )
 );
 assert.equal(bgpLsVpnPrefix.valid, true);
-assert.equal(bgpLsVpnPrefix.prefix, 'bgp-ls-vpn:IPv4 Prefix:203.0.113.0/24');
+assert.equal(
+    bgpLsVpnPrefix.prefix,
+    'bgp-ls-vpn:IPv4 Prefix · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · IP Reachability=203.0.113.0/24'
+);
 assert.equal(bgpLsVpnPrefix.rd, '65000:1');
 assert.equal(bgpLsVpnPrefix.vpn, true);
 assert.equal(bgpLsVpnPrefix.length, 24);
@@ -810,7 +818,10 @@ new BmpSession({ sendEvent() {} }, {}).setRouteNlri(
     BgpConst.BGP_AFI_TYPE.AFI_BGP_LS,
     BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN
 );
-assert.equal(bgpLsVpnBmpRoute.ip, 'bgp-ls-vpn:IPv4 Prefix:203.0.113.0/24');
+assert.equal(
+    bgpLsVpnBmpRoute.ip,
+    'bgp-ls-vpn:IPv4 Prefix · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · IP Reachability=203.0.113.0/24'
+);
 assert.equal(bgpLsVpnBmpRoute.rd, '65000:1');
 assert.equal(bgpLsVpnBmpRoute.safi, BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN);
 
@@ -830,7 +841,10 @@ const bgpLsLink = firstReachRoute(
     )
 );
 assert.equal(bgpLsLink.valid, true);
-assert.equal(bgpLsLink.prefix, 'bgp-ls:Link:10.0.0.1->10.0.0.2');
+assert.equal(
+    bgpLsLink.prefix,
+    'bgp-ls:Link · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · Remote Node Descriptors=Autonomous System=65000 · IPv4 Interface Address=10.0.0.1 · IPv4 Neighbor Address=10.0.0.2'
+);
 
 const bgpLsVpnLink = firstReachRoute(
     parseUpdateWithMpReach(
@@ -841,7 +855,10 @@ const bgpLsVpnLink = firstReachRoute(
     )
 );
 assert.equal(bgpLsVpnLink.valid, true);
-assert.equal(bgpLsVpnLink.prefix, 'bgp-ls-vpn:Link:10.0.0.1->10.0.0.2');
+assert.equal(
+    bgpLsVpnLink.prefix,
+    'bgp-ls-vpn:Link · OSPFv2 id=0x0000000000000001 · Local Node Descriptors=Autonomous System=65000 · Remote Node Descriptors=Autonomous System=65000 · IPv4 Interface Address=10.0.0.1 · IPv4 Neighbor Address=10.0.0.2'
+);
 assert.equal(bgpLsVpnLink.rd, '65000:1');
 
 const unknownBgpLsType = firstReachRoute(
@@ -854,6 +871,16 @@ const unknownBgpLsType = firstReachRoute(
 );
 assert.equal(unknownBgpLsType.valid, true);
 assert.equal(unknownBgpLsType.prefix, 'bgp-ls:type-999:0xaabb');
+
+const unknownLsVpnPacket = parseUpdateWithMpReach(
+    BgpConst.BGP_AFI_TYPE.AFI_BGP_LS,
+    BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN,
+    Buffer.alloc(0),
+    bgpLsNlri(999, Buffer.concat([rd65000, Buffer.from([0xaa, 0xbb])]))
+);
+const unknownLsVpnSummary = getBgpPacketSummary(unknownLsVpnPacket);
+assert.ok(unknownLsVpnSummary.includes('- bgp-ls-vpn:type-999:0xaabb\n'));
+assert.ok(unknownLsVpnSummary.includes('RD: 65000:1'));
 
 const unorderedBgpLs = firstReachRoute(
     parseUpdateWithMpReach(

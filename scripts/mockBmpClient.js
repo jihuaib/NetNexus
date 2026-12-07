@@ -23,10 +23,11 @@ const ROUTE_HISTORY_SCENARIO = Object.freeze({
     prefixLength: 24,
     evpnVni: 10410,
     evpnSequence: 41,
-    evpnIdentity: 'evpn:mac-ip:65000:41:tag=141:mac=aa:bb:cc:dd:ee:29:ip=192.0.2.51',
+    evpnIdentity: 'evpn:mac-ip:tag=141:mac=aa:bb:cc:dd:ee:29:ip=192.0.2.51',
     bgpLsLocalAddress: '10.250.0.1',
     bgpLsRemoteAddress: '10.250.0.2',
-    bgpLsIdentity: 'bgp-ls:Link:10.250.0.1->10.250.0.2',
+    bgpLsIdentity:
+        'bgp-ls:Link · OSPFv2 id=0x00000000000061a9 · Local Node Descriptors=Autonomous System=65009, IGP Router ID=10.100.0.1 · Remote Node Descriptors=Autonomous System=65109, IGP Router ID=10.200.0.1 · IPv4 Interface Address=10.250.0.1 · IPv4 Neighbor Address=10.250.0.2',
     flowSpecPrefix: '198.18.253.0',
     flowSpecPrefixLength: 24,
     flowSpecIdentity: 'dst=198.18.253.0/24; proto = 6; dst-port = 443'

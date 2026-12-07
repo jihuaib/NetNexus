@@ -113,6 +113,7 @@ function wirePeer(afi = 1, safi = 1) {
             peerIp: '::',
             peerType: BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP,
             localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS,
+            peerCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS,
             processCustomPkt: value => Buffer.from(value, 'hex')
         },
         instance,
@@ -335,9 +336,39 @@ async function main() {
             ['40020a01020000fde80000fde9', '60020603010000fdea']
         );
         const aggregate = (await parse(tableDump(1, attribute(7, 0xc0, 'fde8c000020a'))))[0];
-        assert.equal(aggregate.pathAttributes[0].value, 'c007080000fde8c000020a');
+        assert.deepEqual(aggregate.pathAttributes, [{ type: 'aggregator', value: { as: 65000, ip: '192.0.2.10' } }]);
+        const peer = wirePeer();
+        const send = route => Buffer.from(peer.buildRoutePathAttributes({ routeAttr: canonicalizeAttr(route) }));
+        assert.deepEqual(send(aggregate), attribute(7, 0xc0, '0000fde8c000020a'));
+        peer.session.peerCapFlags = 0;
+        assert.deepEqual(send(aggregate), attribute(7, 0xc0, 'fde8c000020a'));
+
         const aggregate4 = attribute(18, 0xc0, '00011170c000020a');
         assert.equal((await parse(tableDump(1, aggregate4)))[0].pathAttributes[0].value, aggregate4.toString('hex'));
+        const clusters = attribute(10, 0x80, 'c0000201c0000202'.repeat(32));
+        const reflection = Buffer.concat([
+            attribute(6, 0x40, ''),
+            attribute(9, 0x80, 'c0000205'),
+            clusters,
+            attribute(10, 0x90, 'c000020a'),
+            attribute(9, 0x80, '0102')
+        ]);
+        const regular = attribute(7, 0xc0, '00011170c000020a');
+        const aggregateRoute = (await parse(rib({ entries: [{ attrs: Buffer.concat([regular, reflection]) }] })))[0];
+        assert.deepEqual(aggregateRoute.pathAttributes, [
+            { type: 'aggregator', value: { as: 70000, ip: '192.0.2.10' } },
+            { type: 'atomicAggregate', value: true },
+            { type: 'originatorId', value: '192.0.2.5' },
+            { type: 'clusterList', value: Array.from({ length: 32 }, () => ['192.0.2.1', '192.0.2.2']).flat() },
+            { type: 'custom', value: '900a0004c000020a' },
+            { type: 'custom', value: '8009020102' }
+        ]);
+        const legacyBytes = Buffer.concat([attribute(7, 0xc0, '5ba0c000020a'), aggregate4, reflection]);
+        assert.deepEqual(send(aggregateRoute), legacyBytes);
+        peer.session.peerCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
+        assert.deepEqual(send(aggregateRoute), Buffer.concat([regular, reflection]));
+        peer.session.localCapFlags = 0;
+        assert.deepEqual(send(aggregateRoute), legacyBytes);
         const nonstandardV6NextHop = attribute(3, 0x40, '20010db8000000000000000000000001');
         const old6 = (await parse(tableDump(2, nonstandardV6NextHop), 2))[0];
         assert.equal(old6.ip, '2001:db8::');

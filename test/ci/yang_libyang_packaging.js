@@ -1555,11 +1555,11 @@ function testCiRuntimeInstallOrdering() {
     assertRuntimeEnsuredBeforeTests('.github/workflows/release.yml', 'build-windows', 'build-linux');
     assertRuntimeEnsuredBeforeTests('.github/workflows/release.yml', 'build-linux', 'publish');
 
-    const frrJobSource = getWorkflowJobSource('.github/workflows/test.yml', 'frr-bmp-e2e', 'e2e-macos');
+    const interopJobSource = getWorkflowJobSource('.github/workflows/bgp-interop.yml', 'bgp-interop', null);
     assert.match(
-        frrJobSource,
+        interopJobSource,
         /NETNEXUS_SKIP_LIBYANG_BUILD:\s*['"]1['"]/,
-        'the FRR-only job must explicitly skip the unrelated libyang postinstall build'
+        'the BGP interoperability job must explicitly skip the unrelated libyang postinstall build'
     );
 
     const macTestJobSource = getWorkflowJobSource('.github/workflows/test.yml', 'e2e-macos', 'e2e-windows');

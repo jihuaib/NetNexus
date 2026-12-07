@@ -104,7 +104,7 @@ assert.strictEqual(
     'one BMP Termination message must emit exactly one termination event'
 );
 
-const sharedSourceId = 'shared-live-source';
+const sharedSourceId = 'ab'.repeat(32);
 const oldSourceSession = worker.createBmpSession(makeSocket('127.0.0.1', 1790), '10.0.0.4', 50004);
 oldSourceSession.persistenceSourceKey = { keyHex: sharedSourceId };
 oldSourceSession.persistenceConnectionId = 'old-connection';
@@ -248,4 +248,70 @@ assert.equal(
     'the selected Loc-RIB detail DTO must retain the current ADD-PATH disabled state'
 );
 
-console.log('BMP session lifecycle tests passed');
+// Two Loc-RIB families without an internal enum must still select different
+// instances when a live notification arrives before the persisted scope ID.
+const rawScopes = new Set();
+for (const safi of [200, 201]) {
+    const instance = new BmpBgpInstance(selectedCurrentSession);
+    Object.assign(instance, { instanceType: BmpConst.BMP_PEER_TYPE.LOCAL_RIB, instanceRd: '0:0', afi: 1, safi });
+    selectedCurrentSession.bgpInstanceMap.set(
+        BmpBgpInstance.makeKey(instance.instanceType, instance.instanceRd, instance.afi, safi),
+        instance
+    );
+    const info = instance.getInstanceInfo();
+    assert.deepEqual([info.afi, info.safi], [1, safi]);
+    const lookup = worker.getBgpInstanceRouteScope({ persistentSourceId: sharedSourceId }, info);
+    assert.strictEqual(lookup.bgpInstance, instance);
+    rawScopes.add(lookup.scopeId);
+}
+assert.equal(rawScopes.size, 2);
+
+async function testOnlineAndOfflineInstanceLists() {
+    const { worker } = makeWorker();
+    const live = worker.createBmpSession(makeSocket('127.0.0.1', 1790), '10.0.0.5', 50006);
+    const persisted = [
+        [1, 1],
+        [1, 2],
+        [25, 70]
+    ].map(([afi, safi]) => {
+        const ownerKey = BmpBgpInstance.makeKey(BmpConst.BMP_PEER_TYPE.LOCAL_RIB, '0:0', afi, safi);
+        const instance = new BmpBgpInstance(live);
+        Object.assign(instance, {
+            instanceType: BmpConst.BMP_PEER_TYPE.LOCAL_RIB,
+            instanceRd: '0:0',
+            afi,
+            safi
+        });
+        live.bgpInstanceMap.set(ownerKey, instance);
+        return {
+            ownerKey,
+            afi,
+            safi,
+            routeSummary: { active: 0, stale: safi === 2 ? 1 : 0, total: safi === 2 ? 1 : 0 },
+            routeScopes: [{ eorEpoch: safi === 70 ? 0 : null }]
+        };
+    });
+    worker.queryClientTopology = async () => ({ client: { instances: persisted } });
+    worker.findLiveBmpSession = () => live;
+    let families;
+    worker.messageHandler.sendSuccessResponse = (_id, rows) => {
+        families = rows.map(row => [row.afi, row.safi, row.routeSummary.total]).sort();
+    };
+    const expected = [
+        [1, 1, 0],
+        [1, 2, 1],
+        [25, 70, 0]
+    ];
+    await worker.getBgpInstances('online', {});
+    assert.deepEqual(families, expected, 'online topology includes all declared tables, including empty scopes');
+    worker.findLiveBmpSession = () => null;
+    await worker.getBgpInstances('offline', {});
+    assert.deepEqual(families, expected, 'offline history retains the same tables and counts');
+}
+
+testOnlineAndOfflineInstanceLists()
+    .then(() => console.log('BMP session lifecycle tests passed'))
+    .catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });

@@ -123,9 +123,9 @@ function fixture(dbPath) {
 
 function testNlriRules() {
     const base = config(2, { encapsulationType: 'mpls' });
-    const values = (rd, label, random = () => 0.5) => {
+    const values = (rd, label) => {
         const rules = [rd, label, { type: 'mpNextHop', mode: 'auto' }];
-        const context = buildAttributeRuleContext({ ...base, nlriRules: rules }, random);
+        const context = buildAttributeRuleContext({ ...base, nlriRules: rules });
         return [0, 1, 2].map(index => getGeneratedAttributeValues(context, index));
     };
     const list = values(
@@ -152,15 +152,13 @@ function testNlriRules() {
         inc.map(value => value.label),
         [16000, 16002, 16004]
     );
-    for (const random of [() => 0, () => 1]) {
-        const generated = values(
-            { type: 'rd', mode: 'random', base: '65536', min: 1, max: 2 },
-            { type: 'label', mode: 'random', min: 0, max: 0xfffff },
-            random
-        );
-        assert.ok(generated.every(value => value.rd === (random() ? '65536:2' : '65536:1')));
-        assert.ok(generated.every(value => value.label === (random() ? 0xfffff : 0)));
-    }
+    const rd = { type: 'rd', mode: 'random', base: '65536', min: 1, max: 2 };
+    const label = { type: 'label', mode: 'random', min: 0, max: 0xfffff };
+    const randomRows = values(rd, label);
+    assert.deepEqual(values(rd, label), randomRows);
+    assert.ok(
+        randomRows.every(row => ['65536:1', '65536:2'].includes(row.rd) && row.label >= 0 && row.label <= 0xfffff)
+    );
     const vxlan = {
         ...base,
         encapsulationType: 'vxlan',
@@ -208,7 +206,7 @@ function testNlriRules() {
         { type: 'rd', mode: 'increment', base: '65000', start: 1, step: 1 },
         { type: 'rd', mode: 'random', base: '65536', min: 1, max: 3 }
     ])
-        assert.throws(() => buildAttributeRuleContext({ ...es, nlriRules: [rule, es.nlriRules[1]] }), /RD必须为IPv4/);
+        assert.throws(() => buildAttributeRuleContext({ ...es, nlriRules: [rule, es.nlriRules[1]] }), /RD.*IPv4/);
 }
 
 function testSidValidation() {
@@ -277,7 +275,7 @@ function testSidValidation() {
                     ...perEsConfig,
                     nlriRules: [{ type: 'rd', value: '192.0.2.1:0' }, ...perEsConfig.nlriRules.slice(1)]
                 }),
-            /RD数值不能为0/
+            /RD.*(?:非零|不能为0)/
         );
     }
 }

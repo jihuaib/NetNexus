@@ -59,7 +59,7 @@ async function verifyModeInLocRibPage(page, live, mode, controller) {
         const ipv4Instance = device.locRib.find(instance => instance.af === 1 && instance.total > 0);
         expect(ipv4Instance, `${device.remoteIp} IPv4 Loc-RIB instance`).toBeTruthy();
 
-        await root.locator('.bmp-inner-tabs [role="tab"]').filter({ hasText: 'global | IPv4 UNC' }).first().click();
+        await root.getByRole('tab', { name: 'global | IPv4 Unicast', exact: true }).click();
         const instanceTable = root.locator('[data-testid="bmp-loc-rib-instance-table"]:visible').first();
         const routeTable = root.locator('[data-testid="bmp-loc-rib-route-table"]:visible').first();
         await expect(instanceTable).toContainText(ipv4Instance.isAddPath ? 'Yes' : 'No', { timeout: 20000 });

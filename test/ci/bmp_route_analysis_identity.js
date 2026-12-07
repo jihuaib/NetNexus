@@ -135,6 +135,47 @@ async function main() {
     assert.equal(evpnLens.policyDiffs.inbound.find(diff => diff.before && diff.after).status, 'modified');
     assert.equal(evpnLens.policyDiffs.inbound.filter(diff => diff.status === 'post-only').length, 1);
 
+    for (const type of [6, 7, 8]) {
+        const sample = {
+            afi: 25,
+            safi: 70,
+            pathId: 0,
+            rd: '65000:1',
+            nlriDetail: {
+                routeType: type,
+                rd: '65000:1',
+                ethernetTagId: 10,
+                sourceAddress: '192.0.2.1',
+                groupAddress: '239.1.1.1',
+                originatorRouterIp: '192.0.2.2',
+                flags: 1,
+                ...(type === 8 ? { reserved: 0, maximumResponseTime: 10 } : {})
+            }
+        };
+        const changed = {
+            ...sample,
+            nlriDetail: {
+                ...sample.nlriDetail,
+                flags: 2,
+                ...(type === 8 ? { reserved: 25, maximumResponseTime: 50 } : {})
+            }
+        };
+        const baseline = getComplexRouteIdentity(persisted(sample));
+        assert.equal(getComplexRouteIdentity(persisted(changed)), baseline);
+        assert.notEqual(
+            getComplexRouteIdentity(
+                persisted({
+                    ...sample,
+                    nlriDetail: {
+                        ...sample.nlriDetail,
+                        groupAddress: '239.1.1.2'
+                    }
+                })
+            ),
+            baseline
+        );
+    }
+
     const lookup = getComplexRouteIdentity(before);
     const locator = { sourceId: before.persistentSourceId, afi: 25, safi: 70, routeLookupIdentity: lookup };
     assert.equal(makeStreamRunKey(locator), makeStreamRunKey(before));

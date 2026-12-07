@@ -6,7 +6,7 @@ import {
     getDefaultAttributeRules,
     getDefaultNlriRules,
     normalizeRouteRuleSections,
-    getGeneratedPrefixCount
+    getGeneratedRouteCount
 } from './bgpAttributeRules';
 
 let groupSequence = 0;
@@ -97,7 +97,7 @@ function ipv4RouteRange(config) {
     const subnet = 1n << BigInt(32 - mask);
     const start = (BigInt(address) / subnet) * subnet;
     const step = subnet * BigInt(ipStep);
-    const prefixCount = getGeneratedPrefixCount(config);
+    const prefixCount = getGeneratedRouteCount(config);
     if (prefixCount < 1) return null;
     const countBigInt = BigInt(prefixCount);
     const last = start + (countBigInt - 1n) * step;

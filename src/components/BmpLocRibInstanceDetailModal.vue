@@ -131,7 +131,7 @@
                         <template #bodyCell="{ column, record }">
                             <template v-if="column.key === 'addressFamily'">
                                 <div class="family-cell">
-                                    <strong>{{ record.addressFamilyName }}</strong>
+                                    <strong>{{ record.addrFamilyName }}</strong>
                                     <span>AFI {{ formatValue(record.afi) }} / SAFI {{ formatValue(record.safi) }}</span>
                                 </div>
                             </template>
@@ -302,7 +302,7 @@
 
 <script setup>
     import { computed, ref, watch } from 'vue';
-    import { ADDRESS_FAMILY_NAME, getAddrFamilyType } from '../const/bgpConst';
+    import { formatAddressFamilyName, getAddrFamilyType } from '../const/bgpConst';
     import {
         BMP_SESSION_STATE,
         BMP_SESSION_STATE_NAME,
@@ -379,10 +379,8 @@
     const hasAddressFamily = (families, afi, safi) =>
         Array.isArray(families) &&
         families.some(item => Number(item?.afi) === Number(afi) && Number(item?.safi) === Number(safi));
-    const addressFamilyName = (addrFamilyType, afi, safi) => {
-        const name = ADDRESS_FAMILY_NAME[addrFamilyType];
-        return name ? name.replace('UNC', 'Unicast') : `AFI ${formatValue(afi)} / SAFI ${formatValue(safi)}`;
-    };
+    const familyNumber = value =>
+        [null, undefined, ''].includes(value) || !Number.isInteger(Number(value)) ? null : Number(value);
     const hasOwn = (value, key) => value && Object.prototype.hasOwnProperty.call(value, key);
     const readBooleanCapability = (map, rawKey, familyKey) => {
         if (hasOwn(map, rawKey)) return map[rawKey] === true;
@@ -449,6 +447,7 @@
                 afi: props.instance.afi,
                 safi: props.instance.safi,
                 addrFamilyType: props.instance.addrFamilyType,
+                addrFamilyName: props.instance.addrFamilyName,
                 ribType: 'loc-rib',
                 currentEpoch: props.instance.ribEpoch,
                 eorEpoch: null,
@@ -463,10 +462,8 @@
     });
     const routeScopes = computed(() =>
         rawRouteScopes.value.map((scope, index) => {
-            const afi = Number(scope?.afi);
-            const safi = Number(scope?.safi);
-            const normalizedAfi = Number.isFinite(afi) ? afi : null;
-            const normalizedSafi = Number.isFinite(safi) ? safi : null;
+            const normalizedAfi = familyNumber(scope?.afi ?? props.instance?.afi);
+            const normalizedSafi = familyNumber(scope?.safi ?? props.instance?.safi);
             const addrFamilyType =
                 scope?.addrFamilyType ??
                 (normalizedAfi !== null && normalizedSafi !== null
@@ -478,17 +475,19 @@
                 afi: normalizedAfi,
                 safi: normalizedSafi,
                 addrFamilyType,
-                addressFamilyName: addressFamilyName(addrFamilyType, normalizedAfi, normalizedSafi),
+                addrFamilyName: formatAddressFamilyName({
+                    addrFamilyName: scope?.addrFamilyName || props.instance?.addrFamilyName,
+                    addrFamilyType,
+                    afi: normalizedAfi,
+                    safi: normalizedSafi
+                }),
                 summary: normalizeSummary(scope?.routeSummary || props.instance?.routeSummary)
             };
         })
     );
     const primaryScope = computed(() => routeScopes.value[0] || {});
-    const currentAddrFamilyType = computed(
-        () => primaryScope.value.addrFamilyType ?? props.instance?.addrFamilyType ?? null
-    );
-    const currentAddressFamilyName = computed(() =>
-        addressFamilyName(currentAddrFamilyType.value, primaryScope.value.afi, primaryScope.value.safi)
+    const currentAddressFamilyName = computed(
+        () => props.instance?.addrFamilyName || primaryScope.value.addrFamilyName || '未知地址族'
     );
     const displaySummary = computed(() =>
         normalizeSummary(props.routeSummary || props.instance?.routeSummary || primaryScope.value.routeSummary)
@@ -501,19 +500,18 @@
 
     const buildFamilyMap = () => {
         const families = new Map();
-        const ensureFamily = (afiValue, safiValue, addrFamilyType = null) => {
-            const afi = Number(afiValue);
-            const safi = Number(safiValue);
-            if (!Number.isFinite(afi) || !Number.isFinite(safi)) return;
+        const ensureFamily = family => {
+            const afi = familyNumber(family?.afi);
+            const safi = familyNumber(family?.safi);
+            if (afi === null || safi === null) return;
             const key = `${afi}|${safi}`;
-            if (families.has(key)) return;
-            const resolvedType = addrFamilyType ?? getAddrFamilyType(afi, safi);
+            const previous = families.get(key);
             families.set(key, {
                 key,
                 afi,
                 safi,
-                addrFamilyType: resolvedType,
-                name: addressFamilyName(resolvedType, afi, safi)
+                addrFamilyType: family.addrFamilyType ?? previous?.addrFamilyType ?? getAddrFamilyType(afi, safi),
+                addrFamilyName: previous?.addrFamilyName || family.addrFamilyName
             });
         };
 
@@ -521,8 +519,8 @@
             ...(props.instance?.recvAddressFamilies || []),
             ...(props.instance?.sendAddressFamilies || []),
             ...(props.instance?.enabledAddressFamilies || [])
-        ].forEach(item => ensureFamily(item?.afi, item?.safi));
-        routeScopes.value.forEach(scope => ensureFamily(scope.afi, scope.safi, scope.addrFamilyType));
+        ].forEach(ensureFamily);
+        routeScopes.value.forEach(ensureFamily);
         return families;
     };
     const capabilityRows = computed(() => {
@@ -534,6 +532,7 @@
             const familyKey = String(family.addrFamilyType);
             return {
                 ...family,
+                name: formatAddressFamilyName(family),
                 received: recvRecorded
                     ? hasAddressFamily(props.instance.recvAddressFamilies, family.afi, family.safi)
                     : null,

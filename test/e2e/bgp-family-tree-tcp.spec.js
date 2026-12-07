@@ -72,6 +72,11 @@ async function snapshot(controller, family, routeType) {
     expect(result.status, result.msg).toBe('success');
     return result.data;
 }
+async function closeToasts(page) {
+    const close = page.locator('.nn-toast:not(.nn-toast-leaving) .nn-toast-close');
+    while (await close.count()) await close.first().click();
+    await expect(page.locator('.nn-toast')).toHaveCount(0);
+}
 async function startPeer(page, controller, { family, clientFamily, addPath = false, srv6 = false }) {
     controller.setBgpPort(await BgpE2eController.getFreePort());
     const result = await page.evaluate(
@@ -146,6 +151,453 @@ test.describe('BGP family trees over actual TCP', () => {
         if (controller) await controller.cleanup();
     });
 
+    test('IPv4 SR Policy previews and advertises 96-bit endpoints, replaces MPLS with SRv6, then withdraws', async ({
+        page
+    }) => {
+        const family = AF.IPV4_SR_POLICY;
+        controller.setBgpPort(await BgpE2eController.getFreePort());
+        const selectFamily = async testId => {
+            await page.getByTestId(testId).click();
+            await page.getByRole('option', { name: 'IPv4 SR Policy', exact: true }).click();
+            await page.keyboard.press('Escape');
+        };
+        await page.getByTestId('bgp-local-as-input').fill('65000');
+        await selectFamily('bgp-address-family-select');
+        await page.getByTestId('bgp-start-button').click();
+        await expect(page.getByTestId('bgp-stop-button')).toBeEnabled();
+        await page.getByRole('tab', { name: '邻居配置', exact: true }).click();
+        await page.getByTestId('bgp-ipv4-peer-ip-input').fill('127.0.0.1');
+        await page.getByTestId('bgp-ipv4-peer-as-input').fill('65000');
+        await selectFamily('bgp-ipv4-peer-address-family-select');
+        await page.getByTestId('bgp-config-ipv4-peer-button').click();
+        await expect
+            .poll(async () => (await controller.invokeWorker('getPeerInfo', null)).data[family]?.length)
+            .toBe(1);
+        await controller.startMockClient({
+            localAs: 65000,
+            routerId: '192.0.2.20',
+            addressFamilies: ['ipv4-sr-policy']
+        });
+        const open = await controller.waitForClientEvent(
+            'received-packet',
+            packet => packet.type === BgpConst.BGP_PACKET_TYPE.OPEN
+        );
+        expect(open.capabilities).toContainEqual(expect.objectContaining({ code: 1, afi: 1, safi: 73 }));
+        await controller.waitForPeerState('127.0.0.1', 'Established', 10000, family);
+
+        await page.getByRole('tab', { name: 'IPv4 SR Policy', exact: true }).click();
+        const control = name => page.getByTestId(`bgp-ipv4-sr-policy-${name}`);
+        const field = (name, part = 'input') => control(`route-${name}-${part}`);
+        const generateRoutes = control('generate-routes-button');
+        await expect(generateRoutes).toBeEnabled();
+        const groupId = await control('route-workspace').getAttribute('data-active-group-id');
+        const nlri = control(`tree-nlri-${groupId}`);
+        await nlri.click();
+        await field('count').fill('2');
+        await field('distinguisher').fill('17');
+        await field('distinguisher', 'mode').click();
+        await page.getByRole('option', { name: '固定', exact: true }).click();
+        await field('color').fill('70');
+        await field('endpoint').fill('198.51.100.9');
+        await field('endpoint', 'mode').click();
+        await page.getByRole('option', { name: '递增', exact: true }).click();
+        const hosts = ['198.51.100.9', '198.51.100.10'];
+        const preview = control('nlri-preview').locator('tbody tr');
+        for (const [i, host] of hosts.entries())
+            await expect(preview.nth(i).locator('td')).toHaveText(['17', '70', host]);
+        await control('tree-attribute-mpNextHop').click();
+        await control('attribute-mode-select').click();
+        await page.getByRole('option', { name: '固定值', exact: true }).click();
+        await control('attribute-value-input').fill('192.0.2.200');
+        await control('tree-tunnel').click();
+        await field('preference').fill('200');
+        await field('weight').fill('9');
+        await field('bindingSid').fill('16000');
+        await field('sid-0').fill('1048575');
+        await control('add-sid').click();
+        await field('sid-1').fill('16001');
+        await control('save-workspace-button').click();
+        await expect(page.locator('.workspace-save-state')).toHaveText('已保存');
+        await page.reload();
+        await nlri.click();
+        await expect(field('endpoint')).toHaveValue(hosts[0]);
+        await control('tree-tunnel').click();
+        await expect(field('bindingSid')).toHaveValue('16000');
+        await expect(field('sid-0')).toHaveValue('1048575');
+        await expect(field('sid-1')).toHaveValue('16001');
+
+        const keys = hosts.map(host => `sr-policy:17:70:${host}`);
+        const table = control('route-table');
+        const verifyAnnouncement = async (mark, tunnelHex) => {
+            const packets = await announced(controller, mark, 1, 73, 2);
+            const received = packets.flatMap(packet => packet.mpReach.nlri);
+            expect(received.map(route => route.length)).toEqual([96, 96]);
+            expect(received.map(route => route.prefix).sort()).toEqual([...keys].sort());
+            for (const packet of packets) {
+                expect(packet.valid, packet.error).toBe(true);
+                expect(packet.mpReach).toMatchObject({ nextHopLength: 4, nextHop: '192.0.2.200' });
+                expect(packet.pathAttributes.find(attribute => attribute.typeCode === 23).valueHex).toBe(tunnelHex);
+            }
+            for (const key of keys) await expect(table.getByText(key, { exact: true })).toBeVisible();
+        };
+        let mark = controller.getClientUpdates().length;
+        await generateRoutes.click();
+        const preference = '0c060000000000c8';
+        const weight = '0906000000000009';
+        await verifyAnnouncement(
+            mark,
+            '000f002c' + preference + '0d06000003e80000' + '80001900' + weight + '01060000fffff0ff0106000003e810ff'
+        );
+        await closeToasts(page);
+        await page.setViewportSize({ width: 1536, height: 960 });
+        await page.screenshot({ path: test.info().outputPath('bgp-ipv4-sr-policy.png'), fullPage: true });
+
+        mark = controller.getClientUpdates().length;
+        await field('sid-0').fill('2001:db8:1::1');
+        await generateRoutes.click();
+        await expect(field('sid-0')).toHaveAttribute('aria-invalid', 'true');
+        expect(controller.getClientUpdates().slice(mark)).toEqual([]);
+        expect((await snapshot(controller, family)).total).toBe(2);
+        await closeToasts(page);
+        await field('segmentType', 'select').click();
+        await page.getByRole('option', { name: 'SRv6 SID（Type B）', exact: true }).click();
+        await expect(field('sid-0')).toHaveValue('2001:db8:1::1');
+        await control('add-sid').click();
+        await field('sid-1').fill('2001:db8:1::2');
+        await field('bindingSid').fill('2001:db8:99::1');
+        await generateRoutes.click();
+        const srBinding = '1412000020010db8009900000000000000000001';
+        const sid1 = '0d12000020010db8000100000000000000000001';
+        const sid2 = '0d12000020010db8000100000000000000000002';
+        await verifyAnnouncement(mark, '000f0050' + preference + srBinding + '80003100' + weight + sid1 + sid2);
+        expect(updates(controller, mark, 1, 73, true)).toHaveLength(0);
+
+        await closeToasts(page);
+        mark = controller.getClientUpdates().length;
+        await table.getByRole('row').filter({ hasText: keys[0] }).getByRole('button', { name: '删除' }).click();
+        const solo = await withdrawn(controller, mark, 1, 73, 1);
+        expect(solo[0].mpUnreach.withdrawnRoutes[0]).toMatchObject({ length: 96, prefix: keys[0] });
+        await expect(table.getByText(keys[0], { exact: true })).toHaveCount(0);
+        mark = controller.getClientUpdates().length;
+        await control(`tree-group-${groupId}`).click({ button: 'right' });
+        await control('withdraw-group-button').click();
+        const remainder = await withdrawn(controller, mark, 1, 73, 1);
+        expect(remainder[0].mpUnreach.withdrawnRoutes[0]).toMatchObject({ length: 96, prefix: keys[1] });
+        expect((await snapshot(controller, family)).total).toBe(0);
+    });
+
+    test('IPv6 SR Policy edits and withdraws candidate paths over the negotiated TCP session', async ({ page }) => {
+        const family = AF.IPV6_SR_POLICY;
+        await expect(page.getByTestId('bgp-config-page')).toBeVisible();
+        await startPeer(page, controller, { family, clientFamily: 'ipv6-sr-policy' });
+        await page.getByRole('tab', { name: 'IPv6 SR Policy', exact: true }).click();
+        const prefix = 'bgp-ipv6-sr-policy';
+        const field = name => page.getByTestId(`${prefix}-route-${name}-input`);
+        const table = page.getByTestId(`${prefix}-route-table`);
+        const generateRoutes = page.getByTestId(`${prefix}-generate-routes-button`);
+        await expect(generateRoutes).toBeEnabled();
+        const groupId = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
+        const node = key => page.getByTestId(`${prefix}-tree-${key}`);
+        const treeItem = key => page.getByRole('treeitem').filter({ has: node(key) });
+        const setExpanded = async (key, expanded) => {
+            const item = treeItem(key);
+            if ((await item.getAttribute('aria-expanded')) !== String(expanded)) {
+                await item.locator('button.nn-tree-switcher').click();
+            }
+            await expect(item).toHaveAttribute('aria-expanded', String(expanded));
+        };
+        const addSid = page.getByTestId(`${prefix}-add-sid`);
+        const removeFirstSid = page.getByTestId(`${prefix}-remove-sid-0`);
+        const nlri = `nlri-${groupId}`;
+        const attributes = `attributes-${groupId}`;
+        await node(nlri).click();
+        for (const key of ['distinguisher', 'color', 'endpoint']) {
+            await expect(node(`field-${key}`)).toHaveCount(0);
+            await expect(field(key)).toBeVisible();
+        }
+        await expect(field('count')).toBeVisible();
+        await setExpanded(attributes, false);
+        await expect(node('tunnel')).toHaveCount(0);
+        await expect(field('count')).toBeVisible();
+        await setExpanded(attributes, true);
+        for (const key of ['policy', 'preference', 'bindingSid', 'segmentList', 'weight', 'sid-0'])
+            await expect(node(key)).toHaveCount(0);
+        await field('count').fill('2');
+        await field('distinguisher').fill('11');
+        await field('color').fill('70');
+        await field('endpoint').fill('2001:db8:42::1');
+        await node('tunnel').click();
+        await field('preference').fill('200');
+        await field('bindingSid').fill('2001:db8:99::1');
+        await field('weight').fill('1');
+        await removeFirstSid.click();
+        await node(nlri).click();
+        await generateRoutes.click();
+        await expect(treeItem('tunnel')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.getByRole('alert').filter({ hasText: '请至少填写一个段' })).toBeVisible();
+        await expect(addSid).toBeFocused();
+        await closeToasts(page);
+        await addSid.click();
+        await field('sid-0').fill('2001:db8:b::2');
+        await addSid.click();
+        await field('sid-1').fill('2001:db8:a::1');
+        await page.getByTestId(`${prefix}-move-sid-up-1`).click();
+        await expect(field('sid-0')).toHaveValue('2001:db8:a::1');
+        await page.getByTestId(`${prefix}-save-workspace-button`).click();
+        await expect(page.locator('.workspace-save-state')).toContainText('已保存');
+        await page.reload();
+        await node(nlri).click();
+        await expect(field('count')).toHaveValue('2');
+        await setExpanded(attributes, true);
+        await node('tunnel').click();
+        await expect(field('preference')).toHaveValue('200');
+        await expect(field('bindingSid')).toHaveValue('2001:db8:99::1');
+        await expect(field('weight')).toHaveValue('1');
+        await expect(field('sid-0')).toHaveValue('2001:db8:a::1');
+        await expect(field('sid-1')).toHaveValue('2001:db8:b::2');
+
+        const mark = controller.getClientUpdates().length;
+        await field('sid-1').fill('192.0.2.1');
+        await node(nlri).click();
+        await setExpanded(attributes, false);
+        await generateRoutes.click();
+        await expect(treeItem('tunnel')).toHaveAttribute('aria-selected', 'true');
+        await expect(field('sid-1')).toHaveAttribute('aria-invalid', 'true');
+        await expect(field('sid-1')).toBeFocused();
+        expect(updates(controller, mark, 2, 73)).toHaveLength(0);
+        await field('sid-1').fill('2001:db8:b::2');
+        await closeToasts(page);
+        await generateRoutes.click();
+        const packets = await announced(controller, mark, 2, 73, 2);
+        const sidA = '0d12000020010db8000a00000000000000000001';
+        const sidB = '0d12000020010db8000b00000000000000000002';
+        const sidC = '0d12000020010db8000c00000000000000000003';
+        const tunnelValue = (preferenceHex, sid1, sid2) =>
+            '000f0050' +
+            '0c060000' +
+            preferenceHex +
+            '1412000020010db8009900000000000000000001' +
+            '80003100' +
+            '0906000000000001' +
+            sid1 +
+            sid2;
+        for (const packet of packets) {
+            expect(packet.valid, packet.error).toBe(true);
+            expect(packet.pathAttributes.find(attr => attr.typeCode === 8).valueHex).toBe('ffffff02');
+            expect(packet.pathAttributes.find(attr => attr.typeCode === 23).valueHex).toBe(
+                tunnelValue('000000c8', sidA, sidB)
+            );
+        }
+        const identities = packets.flatMap(packet => packet.mpReach.nlri.map(route => route.prefix)).sort();
+        expect(identities).toEqual(['sr-policy:11:70:2001:db8:42::1', 'sr-policy:12:70:2001:db8:42::1']);
+        await expect(table.getByText('2001:db8:a::1 → 2001:db8:b::2', { exact: true })).toHaveCount(2);
+        await closeToasts(page);
+        await page.setViewportSize({ width: 1536, height: 960 });
+        await page.screenshot({ path: test.info().outputPath('bgp-ipv6-sr-policy-tunnel.png'), fullPage: true });
+        await node(nlri).click();
+        await expect(field('color')).toHaveValue('70');
+        await expect(field('endpoint')).toHaveValue('2001:db8:42::1');
+
+        const replaceMark = controller.getClientUpdates().length;
+        await node('tunnel').click();
+        await field('preference').fill('250');
+        await removeFirstSid.click();
+        await addSid.click();
+        await field('sid-1').fill('2001:db8:c::3');
+        await generateRoutes.click();
+        const replacements = await announced(controller, replaceMark, 2, 73, 2);
+        for (const packet of replacements)
+            expect(packet.pathAttributes.find(attr => attr.typeCode === 23).valueHex).toBe(
+                tunnelValue('000000fa', sidB, sidC)
+            );
+        expect(updates(controller, replaceMark, 2, 73, true)).toHaveLength(0);
+        await expect(table.getByText('250', { exact: true })).toHaveCount(2);
+        const withdrawMark = controller.getClientUpdates().length;
+        const result = await page.evaluate(id => window.bgpApi.withdrawRouteGroup({ groupId: id }), groupId);
+        expect(result.data.deleted).toBe(2);
+        const withdrawals = await withdrawn(controller, withdrawMark, 2, 73, 2);
+        expect(
+            withdrawals.flatMap(packet => packet.mpUnreach.withdrawnRoutes.map(route => route.prefix)).sort()
+        ).toEqual(identities);
+        expect((await snapshot(controller, family)).total).toBe(0);
+    });
+
+    test('IPv6 SR Policy previews and advertises six combinations from independent NLRI field counters', async ({
+        page
+    }) => {
+        const family = AF.IPV6_SR_POLICY;
+        await expect(page.getByTestId('bgp-config-page')).toBeVisible();
+        await startPeer(page, controller, { family, clientFamily: 'ipv6-sr-policy' });
+        await page.getByRole('tab', { name: 'IPv6 SR Policy', exact: true }).click();
+        const control = name => page.getByTestId(`bgp-ipv6-sr-policy-${name}`);
+        const field = (name, part = 'input') => control(`route-${name}-${part}`);
+        const setMode = async (name, mode) => {
+            await field(name, 'mode').click();
+            await page.getByRole('option', { name: mode, exact: true }).click();
+        };
+        const generateRoutes = control('generate-routes-button');
+        await expect(generateRoutes).toBeEnabled();
+        const workspace = control('route-workspace');
+        const groupId = await workspace.getAttribute('data-active-group-id');
+        const nlri = control(`tree-nlri-${groupId}`);
+        await nlri.click();
+        await field('count').fill('6');
+        await field('distinguisher').fill('1');
+        await setMode('distinguisher', '固定');
+        await field('color').fill('100');
+        await setMode('color', '递增');
+        await field('color', 'step').fill('100');
+        await field('color', 'advanced').click();
+        await field('color', 'repeat').fill('3');
+        await field('color', 'cycle').fill('2');
+        await field('endpoint').fill('2001:db8::1');
+        await setMode('endpoint', '递增');
+        await field('endpoint', 'advanced').click();
+        await field('endpoint', 'cycle').fill('3');
+
+        const rows = [100, 200].flatMap(color => [1, 2, 3].map(last => ['1', String(color), `2001:db8::${last}`]));
+        const keys = rows.map(row => `sr-policy:${row.join(':')}`);
+        const preview = control('nlri-preview');
+        const togglePreview = control('toggle-nlri-preview');
+        const previewRows = preview.locator('tbody tr');
+        const checkPreview = async (expected = rows) => {
+            await expect(preview).toBeVisible();
+            await expect(togglePreview).toHaveAttribute('aria-expanded', 'true');
+            await expect(previewRows).toHaveCount(expected.length);
+            for (const [i, row] of expected.entries()) await expect(previewRows.nth(i).locator('td')).toHaveText(row);
+        };
+        await page.setViewportSize({ width: 1536, height: 960 });
+        const tree = workspace.getByRole('complementary', { name: '路由配置树' });
+        const treeWidth = (await tree.boundingBox()).width;
+        const checkLayout = async () => {
+            expect((await tree.boundingBox()).width).toBeCloseTo(treeWidth, 0);
+            const previewBox = await preview.boundingBox();
+            const workspaceBox = await workspace.boundingBox();
+            expect(Math.abs(previewBox.x + previewBox.width - workspaceBox.x - workspaceBox.width)).toBeLessThanOrEqual(
+                2
+            );
+        };
+        const editor = workspace.getByRole('region', { name: '选中节点配置' });
+        await checkPreview();
+        await control('save-workspace-button').click();
+        await expect(page.locator('.workspace-save-state')).toHaveText('已保存');
+        await page.reload();
+        await expect(generateRoutes).toBeEnabled();
+        await nlri.click();
+        await expect(field('count')).toHaveValue('6');
+        await checkPreview();
+        await control(`tree-group-${groupId}`).click();
+        await expect(control('route-group-name')).toBeVisible();
+        await expect(field('count')).toBeHidden();
+        await checkPreview();
+        await checkLayout();
+        await control(`tree-attributes-${groupId}`).click();
+        await expect(editor.locator('input, textarea, button')).toHaveCount(0);
+        await checkPreview();
+        await checkLayout();
+        await expect(control(`tree-mp-nlri-${groupId}`)).toHaveCount(0);
+        const mpNextHop = control('tree-attribute-mpNextHop');
+        await expect(mpNextHop).toHaveAttribute('data-rule-section', 'attributes');
+        await mpNextHop.click();
+        await expect(editor.locator('.node-editor-breadcrumb strong')).toHaveText('Path Attributes / MP Next Hop');
+        await control('attribute-mode-select').click();
+        await page.getByRole('option', { name: '固定值', exact: true }).click();
+        await control('attribute-value-input').fill('2001:db8::200');
+        await checkPreview();
+        await control('tree-tunnel').click();
+        await expect(field('preference')).toBeVisible();
+        await expect(field('bindingSid')).toBeVisible();
+        await expect(field('sid-0')).toBeVisible();
+        await checkPreview();
+        const expandedEditorWidth = (await editor.boundingBox()).width;
+        const expandedPreviewWidth = (await preview.boundingBox()).width;
+        await togglePreview.focus();
+        await togglePreview.press('Enter');
+        await expect(togglePreview).toHaveAttribute('aria-expanded', 'false');
+        await expect(preview.locator('table')).toBeHidden();
+        expect((await editor.boundingBox()).width).toBeGreaterThan(expandedEditorWidth);
+        expect((await preview.boundingBox()).width).toBeLessThan(expandedPreviewWidth);
+        await checkLayout();
+        await nlri.click();
+        await expect(togglePreview).toHaveAttribute('aria-expanded', 'false');
+        await checkLayout();
+        await togglePreview.click();
+        await checkPreview();
+        await page.setViewportSize({ width: 1440, height: 960 });
+        await checkLayout();
+        await page.setViewportSize({ width: 1536, height: 960 });
+
+        const mark = controller.getClientUpdates().length;
+        await generateRoutes.click();
+        const received = await announced(controller, mark, 2, 73, 6);
+        for (const update of received)
+            expect(update.mpReach).toMatchObject({ nextHopLength: 16, nextHop: '2001:db8::200' });
+        expect(received.flatMap(update => update.mpReach.nlri.map(route => route.prefix)).sort()).toEqual(keys);
+        const table = control('route-table');
+        for (const key of keys) await expect(table.getByText(key, { exact: true })).toBeVisible();
+        await closeToasts(page);
+        await nlri.click();
+        if ((await field('color', 'advanced').getAttribute('aria-expanded')) === 'false')
+            await field('color', 'advanced').click();
+        await expect(field('color', 'repeat')).toHaveValue('3');
+        await expect(field('color', 'cycle')).toHaveValue('2');
+        await checkPreview();
+        const previewBox = await control('nlri-preview').boundingBox();
+        const inputBox = await field('color').boundingBox();
+        expect(previewBox.x).toBeGreaterThanOrEqual(inputBox.x + inputBox.width);
+        await page.screenshot({ path: test.info().outputPath('bgp-route-ipv6-sr-policy.png'), fullPage: true });
+
+        const replaceMark = controller.getClientUpdates().length;
+        await nlri.click();
+        await field('count').fill('7');
+        await control('tree-tunnel').click();
+        await generateRoutes.click();
+        await expect(page.getByText('请检查路由配置信息是否正确', { exact: true })).toBeVisible();
+        await expect(field('count')).toHaveValue('7');
+        await expect(preview).toContainText('NLRI 重复');
+        expect(updates(controller, replaceMark, 2, 73)).toEqual([]);
+        expect(updates(controller, replaceMark, 2, 73, true)).toEqual([]);
+        expect((await snapshot(controller, family)).total).toBe(6);
+        await closeToasts(page);
+        await field('count').fill('6');
+        await field('color', 'step').fill('200');
+        await generateRoutes.click();
+        const replacements = await announced(controller, replaceMark, 2, 73, 6);
+        const changedKeys = keys.map(key => key.replace('sr-policy:1:200:', 'sr-policy:1:300:'));
+        expect(replacements.flatMap(update => update.mpReach.nlri.map(route => route.prefix)).sort()).toEqual(
+            changedKeys
+        );
+        const retired = await withdrawn(controller, replaceMark, 2, 73, 3);
+        expect(retired.flatMap(update => update.mpUnreach.withdrawnRoutes.map(route => route.prefix)).sort()).toEqual(
+            keys.slice(3)
+        );
+
+        const withdrawMark = controller.getClientUpdates().length;
+        await control(`tree-group-${groupId}`).click({ button: 'right' });
+        await control('withdraw-group-button').click();
+        const removed = await withdrawn(controller, withdrawMark, 2, 73, 6);
+        expect(removed.flatMap(update => update.mpUnreach.withdrawnRoutes.map(route => route.prefix)).sort()).toEqual(
+            changedKeys
+        );
+        expect((await snapshot(controller, family)).total).toBe(0);
+
+        await togglePreview.click();
+        await control('add-group-button').click();
+        await expect(workspace).not.toHaveAttribute('data-active-group-id', groupId);
+        const addedId = await workspace.getAttribute('data-active-group-id');
+        await expect(control('route-group-name')).toBeVisible();
+        await expect(togglePreview).toHaveAttribute('aria-expanded', 'false');
+        await checkLayout();
+        await togglePreview.click();
+        await checkPreview([rows[0]]);
+        await control(`tree-nlri-${addedId}`).click();
+        await checkPreview([rows[0]]);
+        await nlri.click();
+        await checkPreview(
+            rows.map(([distinguisher, color, endpoint]) => [distinguisher, color === '200' ? '300' : color, endpoint])
+        );
+    });
+
     test('IPv6 sends every ADD-PATH prefix with explicit MP next hop, SRv6 and independent repeated attributes', async ({
         page
     }) => {
@@ -153,9 +605,11 @@ test.describe('BGP family trees over actual TCP', () => {
         const config = groupConfig('ipv6-wire', AF.IPV6_UNC, {
             prefix: '2001:db8:600::1',
             mask: '128',
+            count: 6,
+            nlriPatterns: { prefix: { mode: 'increment', step: 1, repeat: 2 } },
             nlriRules: [
                 { type: 'mpNextHop', mode: 'fixed', value: '2001:db8::200' },
-                { type: 'addPath', count: 2 }
+                { type: 'addPath', mode: 'increment', start: 0, step: 1, cycle: 2 }
             ],
             attributeRules: [
                 ...attributes,
@@ -342,7 +796,56 @@ test.describe('BGP family trees over actual TCP', () => {
         expect((await snapshot(controller, AF.IPV6_QP)).total).toBe(0);
     });
 
-    test('MVPN preserves Leaf references and encodes distinct Type 6 source and group addresses', async ({ page }) => {
+    test('IPv6 MVPN advertises 128-bit source and group keys and withdraws the selected route', async ({ page }) => {
+        const family = AF.IPV6_MVPN;
+        await startPeer(page, controller, { family, clientFamily: 'ipv6-mvpn' });
+        const sourceIp = '2001:db8:1::10';
+        const groups = ['ff3e::ffff:ffff', 'ff3e::1:0:0'];
+        const nextHop = '2001:db8:1::1';
+        const config = groupConfig('ipv6-mvpn-wire', family, {
+            count: 2,
+            routeType: 5,
+            rd: '65000:100',
+            sourceIp,
+            groupIp: groups[0],
+            nlriRules: [{ type: 'mpNextHop', mode: 'fixed', value: nextHop }]
+        });
+        const addressHex = ip => Buffer.from(ipaddr.parse(ip).toByteArray()).toString('hex');
+        const expected = groups.map(group => `0000fde80000006480${addressHex(sourceIp)}80${addressHex(group)}`);
+        let mark = controller.getClientUpdates().length;
+        await generate(page, 'generateIpv6MvpnRoutes', config);
+        const packets = await announced(controller, mark, 2, 5, 2);
+        expect(packets.every(({ mpReach }) => mpReach.nextHopLength === 16 && mpReach.nextHop === nextHop)).toBe(true);
+        const routes = packets.flatMap(update => update.mpReach.nlri);
+        expect(routes.map(route => route.routeType)).toEqual([5, 5]);
+        expect(routes.map(route => route.rawNlri)).toEqual(expected);
+        const rows = (await snapshot(controller, family, 5)).list;
+        expect(rows.map(route => addressHex(route.groupIp)).sort()).toEqual(groups.map(addressHex).sort());
+        const selected = rows.find(route => addressHex(route.groupIp) === addressHex(groups[0]));
+        const detail = await page.evaluate(route => window.bgpApi.getRouteDetail(route.addressFamily, route), selected);
+        expect(detail.status, detail.msg).toBe('success');
+        expect(detail.data.rawNlri).toBe(expected[0]);
+
+        mark = controller.getClientUpdates().length;
+        const removed = await page.evaluate(
+            route => window.bgpApi.deleteIpv6MvpnRoutes({ ...route, count: 1 }),
+            selected
+        );
+        expect(removed.status, removed.msg).toBe('success');
+        const single = await withdrawn(controller, mark, 2, 5, 1);
+        expect(single[0].mpUnreach.withdrawnRoutes[0].rawNlri).toBe(expected[0]);
+        expect((await snapshot(controller, family, 5)).total).toBe(1);
+        mark = controller.getClientUpdates().length;
+        const remaining = await page.evaluate(groupId => window.bgpApi.withdrawRouteGroup({ groupId }), config.groupId);
+        expect(remaining.data.deleted).toBe(1);
+        const last = await withdrawn(controller, mark, 2, 5, 1);
+        expect(last[0].mpUnreach.withdrawnRoutes[0].rawNlri).toBe(expected[1]);
+        expect((await snapshot(controller, family)).total).toBe(0);
+    });
+
+    test('MVPN preserves Leaf references and replaces only the RD of Type 6 source and group routes', async ({
+        page
+    }) => {
         await startPeer(page, controller, { family: AF.IPV4_MVPN, clientFamily: 'ipv4-mvpn' });
         const leafHex = '020c0000fde8000000640000fde8';
         const leaf = groupConfig('mvpn-leaf-wire', AF.IPV4_MVPN, {
@@ -390,6 +893,28 @@ test.describe('BGP family trees over actual TCP', () => {
         expect(collision.status).toBe('error');
         expect(collision.msg).toContain('conflicts with route group');
         expect((await snapshot(controller, AF.IPV4_MVPN)).total).toBe(beforeCollision);
+        mark = controller.getClientUpdates().length;
+        await generate(page, 'generateIpv4MvpnRoutes', {
+            ...joined,
+            nlriPatterns: { rd: { mode: 'list', values: ['65000:101', '65000:102'] } }
+        });
+        const replaced = await announced(controller, mark, 1, 5, 2);
+        const removed = await withdrawn(controller, mark, 1, 5, 2);
+        const oldJoins = joinPackets.flatMap(update => update.mpReach.nlri).map(route => route.rawNlri);
+        const removedJoins = removed.flatMap(update => update.mpUnreach.withdrawnRoutes).map(route => route.rawNlri);
+        expect(removedJoins.sort()).toEqual([...oldJoins].sort());
+        const newJoins = replaced.flatMap(update => update.mpReach.nlri).map(route => route.rawNlri);
+        expect(newJoins).toEqual(
+            oldJoins.map((raw, index) => {
+                const nlri = Buffer.from(raw, 'hex');
+                nlri.writeUInt32BE(101 + index, 4);
+                return nlri.toString('hex');
+            })
+        );
+        expect((await snapshot(controller, AF.IPV4_MVPN, 6)).list.map(route => route.rd)).toEqual([
+            '65000:101',
+            '65000:102'
+        ]);
         mark = controller.getClientUpdates().length;
         const result = await page.evaluate(() => window.bgpApi.withdrawRouteGroup({ groupId: 'mvpn-leaf-wire' }));
         expect(result.data.deleted).toBe(2);

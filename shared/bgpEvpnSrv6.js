@@ -1,3 +1,5 @@
+const conditions = require('./bgpAttributeConditions.js');
+
 const STRUCTURE_FIELDS = [
     'locatorBlockLength',
     'locatorNodeLength',
@@ -19,7 +21,12 @@ function isEvpnPerEs(config) {
     return Number(config.routeType) === 1 && Number(config.ethernetTagId ?? config.ethernetTag) === 0xffffffff;
 }
 
+function isEvpnPerEsTemplate(config) {
+    return isEvpnPerEs(config.nlriPatterns ? conditions.conditionModel(config) : config);
+}
+
 function normalizeEvpnSrv6Parameters(rule, config) {
+    if (config.nlriPatterns) config = conditions.conditionModel(config);
     const routeType = Number(config.routeType);
     const serviceType = rule.type === 'srv6L2' ? 'l2' : rule.type === 'srv6L3' ? 'l3' : '';
     if (!serviceType || config.encapsulationType !== 'srv6') throw new Error('SRv6 Service SID仅适用于EVPN SRv6封装');
@@ -39,7 +46,7 @@ function normalizeEvpnSrv6Parameters(rule, config) {
         const payloadIp = String(
             routeType === 2
                 ? (config.ipAddress ?? config.ip ?? '')
-                : (config.ip ?? config.prefix ?? config.ipPrefix ?? '')
+                : (config.prefix ?? config.ip ?? config.ipPrefix ?? '')
         ).trim();
         allowed =
             [2, 5].includes(routeType) && payloadIp ? (payloadIp.includes(':') ? [16, 18, 20] : [17, 19, 20]) : [];
@@ -101,7 +108,7 @@ function ipv6Number(value) {
 
 function validateEvpnSrv6Sid(value, parameters, config) {
     const sid = ipv6Number(value);
-    if (isEvpnPerEs(config) && sid !== 0n) throw new Error('EVPN Type 1 per-ES Local Bias的SRv6 SID必须为::');
+    if (isEvpnPerEsTemplate(config) && sid !== 0n) throw new Error('EVPN Type 1 per-ES Local Bias的SRv6 SID必须为::');
     const structure = parameters.srv6SidStructure;
     const used = structure.locatorBlockLength + structure.locatorNodeLength + structure.functionLength;
     const tailMask = (1n << BigInt(128 - used)) - 1n;
@@ -109,4 +116,4 @@ function validateEvpnSrv6Sid(value, parameters, config) {
     return true;
 }
 
-module.exports = { isEvpnPerEs, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid };
+module.exports = { isEvpnPerEs, isEvpnPerEsTemplate, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid };

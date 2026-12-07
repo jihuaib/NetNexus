@@ -20,8 +20,11 @@ const RouteIpv6 = () => import('../view/bgp/RouteIpv6.vue');
 const RouteVpnv4 = () => import('../view/bgp/RouteVpnv4.vue');
 const RouteVpnv6 = () => import('../view/bgp/RouteVpnv6.vue');
 const RouteEvpn = () => import('../view/bgp/RouteEvpn.vue');
-const RouteMvpn = () => import('../view/bgp/RouteMvpn.vue');
+const RouteIpv4Mvpn = () => import('../view/bgp/RouteIpv4Mvpn.vue');
+const RouteIpv6Mvpn = () => import('../view/bgp/RouteIpv6Mvpn.vue');
 const RouteIpv4Qp = () => import('../view/bgp/RouteIpv4Qp.vue');
+const RouteIpv4SrPolicy = () => import('../view/bgp/RouteIpv4SrPolicy.vue');
+const RouteIpv6SrPolicy = () => import('../view/bgp/RouteIpv6SrPolicy.vue');
 const RouteIpv6Qp = () => import('../view/bgp/RouteIpv6Qp.vue');
 const BmpMain = () => import('../view/bmp/BmpMain.vue');
 const BmpConfig = () => import('../view/bmp/BmpConfig.vue');
@@ -270,10 +273,17 @@ const routes = [
                         component: RouteIpv6,
                         meta: { keepAlive: true }
                     },
+                    { path: 'route-mvpn', redirect: { name: 'RouteIpv4Mvpn' } },
                     {
-                        path: 'route-mvpn',
-                        name: 'RouteMvpn',
-                        component: RouteMvpn,
+                        path: 'route-ipv4-mvpn',
+                        name: 'RouteIpv4Mvpn',
+                        component: RouteIpv4Mvpn,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv6-mvpn',
+                        name: 'RouteIpv6Mvpn',
+                        component: RouteIpv6Mvpn,
                         meta: { keepAlive: true }
                     },
                     {
@@ -298,6 +308,18 @@ const routes = [
                         path: 'route-ipv4-qp',
                         name: 'RouteIpv4Qp',
                         component: RouteIpv4Qp,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv4-sr-policy',
+                        name: 'RouteIpv4SrPolicy',
+                        component: RouteIpv4SrPolicy,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv6-sr-policy',
+                        name: 'RouteIpv6SrPolicy',
+                        component: RouteIpv6SrPolicy,
                         meta: { keepAlive: true }
                     },
                     {

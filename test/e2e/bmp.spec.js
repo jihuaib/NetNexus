@@ -882,7 +882,7 @@ test.describe('BMP pages', () => {
             await expect(outboundDiff).toContainText('65000:120 65000:220');
             await expect(outboundDiff).toContainText('65000:220 65000:999');
 
-            const evpnIdentity = 'evpn:mac-ip:65000:1:tag=101:mac=aa:bb:cc:dd:ee:01:ip=192.0.2.11';
+            const evpnIdentity = 'evpn:mac-ip:tag=101:mac=aa:bb:cc:dd:ee:01:ip=192.0.2.11';
             await queryInput.fill(evpnIdentity);
             await searchButton.click();
             const evpnCard = preInStage.getByTestId('route-lens-route-card').filter({ hasText: evpnIdentity });
@@ -893,13 +893,21 @@ test.describe('BMP pages', () => {
             const evpnDrawer = page.getByTestId('bmp-route-detail-modal');
             await expect(evpnDrawer).toBeVisible();
             await expect(evpnDrawer.locator('.nn-modal-title')).toContainText('EVPN MAC/IP 路由');
+            await expect(evpnDrawer.getByTestId('bmp-route-detail-prefix')).toHaveText(evpnIdentity);
             await expect(evpnDrawer).toContainText('L2VPN EVPN');
-            await expectNlriDetailValues(evpnDrawer, ['MAC/IP Advertisement', 'VNI 10000']);
+            await expectNlriDetailValues(evpnDrawer, [evpnIdentity, 'MAC/IP Advertisement']);
+            const evpnNlri = evpnDrawer.getByTestId('bmp-route-detail-nlri');
+            await expect(evpnNlri).not.toContainText('VNI 10000');
+            await expect(evpnNlri).not.toContainText('65000:1');
+            await evpnDrawer.getByRole('tab', { name: 'BGP 属性', exact: true }).click();
+            const evpnAttributes = evpnDrawer.getByTestId('bmp-route-detail-attributes');
+            await expect(evpnAttributes).toContainText('VNI 10000');
+            await expect(evpnAttributes).toContainText('65000:1');
             await evpnDrawer.getByRole('tab', { name: '原始数据', exact: true }).click();
             await expect(evpnDrawer).toContainText('MAC/IP Advertisement');
             await expect(evpnDrawer).toContainText('VNI 10000');
             await expect(evpnDrawer).toContainText('"matchType": "text-exact"');
-            await expect(evpnDrawer).toContainText('"matchedField": "ip"');
+            await expect(evpnDrawer).toContainText('"matchedField": "nlriDetail.prefix"');
             await evpnDrawer.getByRole('button', { name: '关闭' }).click();
 
             await queryInput.fill('AA:BB:CC:DD:EE:01');
@@ -908,7 +916,8 @@ test.describe('BMP pages', () => {
             await expect(evpnContainsCard).toHaveCount(1);
             await expect(evpnContainsCard).toContainText('NLRI 文本包含');
 
-            const bgpLsIdentity = 'bgp-ls:Link:10.10.0.1->10.10.0.2';
+            const bgpLsIdentity =
+                'bgp-ls:Link · OSPFv2 id=0x0000000000004e21 · Local Node Descriptors=Autonomous System=65009, IGP Router ID=10.100.0.1 · Remote Node Descriptors=Autonomous System=65109, IGP Router ID=10.200.0.1 · IPv4 Interface Address=10.10.0.1 · IPv4 Neighbor Address=10.10.0.2';
             await queryInput.fill(bgpLsIdentity);
             await searchButton.click();
             const bgpLsCard = preInStage.getByTestId('route-lens-route-card').filter({ hasText: bgpLsIdentity });
@@ -1066,19 +1075,24 @@ test.describe('BMP pages', () => {
             );
 
             const lazyRoute = await controller.injectLazyLocRibLabelRoute();
-            const lazyTab = page.getByText(`${lazyRoute.vrfName} | IPv4 Label`).first();
-            await expect(lazyTab).toBeVisible({ timeout: 10000 });
-            await lazyTab.click();
+            const tabName = `${lazyRoute.vrfName} | IPv4 Labeled Unicast`;
+            const locRib = page.getByTestId('bmp-loc-rib-page');
+            const lazyTab = locRib.getByText(tabName, { exact: true });
+            await expect(lazyTab).toHaveCount(1);
+            if (await locRib.getByRole('tab', { name: tabName, exact: true }).isVisible()) {
+                await lazyTab.click();
+            } else {
+                await locRib.getByRole('button', { name: '选择右侧隐藏标签页' }).click();
+                await page.getByRole('menuitem', { name: tabName, exact: true }).click();
+            }
 
-            const locRibRouteTable = page
-                .getByLabel(`${lazyRoute.vrfName} | IPv4 Label`)
-                .getByTestId('bmp-loc-rib-route-table');
+            const locRibRouteTable = page.getByLabel(tabName).getByTestId('bmp-loc-rib-route-table');
             await expect(locRibRouteTable).toContainText(lazyRoute.prefix, { timeout: 10000 });
             await expect(locRibRouteTable).toContainText(`${lazyRoute.label}(BOS)`);
             await expect(locRibRouteTable).toContainText('0.0.0.0');
 
             await recordStep(
-                `Output: lazyInstanceTab="${lazyRoute.vrfName} | IPv4 Label", route=${lazyRoute.prefix}, label=${lazyRoute.label}(BOS)`
+                `Output: lazyInstanceTab="${tabName}", route=${lazyRoute.prefix}, label=${lazyRoute.label}(BOS)`
             );
         });
 

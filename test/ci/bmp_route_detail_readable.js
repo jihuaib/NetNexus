@@ -1,8 +1,7 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
-const { transformSync } = require('esbuild');
+const { buildSync } = require('esbuild');
 const BmpSession = require('../../electron/worker/bmp/bmpSession');
 const { parsePathAttributes } = require('../../electron/utils/bgp/bgpPacketParser');
 const { parseBgpLsNlri } = require('../../electron/utils/bgp/addressFamily/bgpLs');
@@ -15,11 +14,23 @@ const helper = new Module(filename, module);
 helper.filename = filename;
 helper.paths = Module._nodeModulePaths(path.dirname(filename));
 helper._compile(
-    transformSync(fs.readFileSync(filename, 'utf8'), { loader: 'js', format: 'cjs', target: 'node16' }).code,
+    buildSync({
+        entryPoints: [filename],
+        bundle: true,
+        write: false,
+        platform: 'node',
+        format: 'cjs',
+        target: 'node16'
+    }).outputFiles[0].text,
     filename
 );
-const { buildReadableRouteDetailModel, buildRouteDetailModel, formatReadableAsPath, formatReadableRouteIdentity } =
-    helper.exports;
+const {
+    buildReadableRouteDetailModel,
+    buildRouteDetailModel,
+    formatReadableAsPath,
+    formatReadableRouteIdentity,
+    getRoutePrefixFields
+} = helper.exports;
 const text = groups =>
     groups
         .map(group =>
@@ -234,7 +245,7 @@ for (const [typeCode, rawValueHex] of [
 }
 
 const nlriCases = [
-    [evpnRoute(), ['MAC/IP Advertisement', 'aa:bb:cc:dd:ee:01', '192.0.2.11', 'VNI 10000', 'VXLAN']],
+    [evpnRoute(), ['MAC/IP Advertisement', 'aa:bb:cc:dd:ee:01', '192.0.2.11']],
     [
         bgpLsRoute(),
         ['OSPFv2', '本地节点', '远端节点', '65009', '10.100.0.1', '65109', '10.200.0.1', '10.10.0.1', '10.10.0.2']
@@ -255,10 +266,135 @@ for (const [record, expected] of nlriCases) {
     for (const value of expected) assert.ok(nlri.includes(value), `missing readable NLRI ${value}`);
     assert.ok(!nlri.includes('[object Object]'));
     assert.ok(!nlri.includes('raw:'));
-    assert.ok(!nlri.includes('evpn:mac-ip:'));
-    assert.ok(!nlri.includes('bgp-ls:Link:'));
+    if (record.afi === 25) {
+        assert.ok(nlri.includes('evpn:mac-ip:tag=100:mac='));
+        assert.ok(!nlri.includes(record.rd));
+    }
+    if (record.afi === 16388) assert.ok(nlri.includes(record.ip));
     assert.equal(JSON.stringify(record), before);
 }
+
+// The same fields move between sections by route type. A zero-valued field is present.
+const esi = '00:01:02:03:04:05:06:07:08:09';
+const macModel = buildReadableRouteDetailModel(evpnRoute());
+const rawMac = buildRouteDetailModel(evpnRoute());
+for (const field of ['nlriDetail.rd', 'nlriDetail.esi', 'nlriDetail.labels[0].raw24']) {
+    assert.ok(rawMac.attributes.some(item => item.field === field));
+    assert.ok(!rawMac.nlri.some(item => item.field === field));
+}
+for (const property of [esi, 'VNI 10000', 'VXLAN']) {
+    assert.ok(text(macModel.attributes).includes(property));
+    assert.ok(!text(macModel.nlri).includes(property));
+}
+const evpn = { addressFamily: 3, rd: '65000:1', ethernetTagId: 0, esi, pathId: 0 };
+const prefixValues = route => getRoutePrefixFields(route).map(field => field.value);
+assert.ok(prefixValues({ ...evpn, routeType: 1 }).includes(esi));
+assert.ok(prefixValues({ ...evpn, routeType: 4 }).includes(esi));
+const type5 = { ...evpn, routeType: 5, gatewayIp: '192.0.2.91', ip: '10.0.0.0', mask: 24, label: 0 };
+assert.deepEqual(prefixValues(type5), ['Type 5', 0, '10.0.0.0/24']);
+const type5Model = buildReadableRouteDetailModel(type5);
+for (const property of [esi, type5.gatewayIp, 'MPLS Label', 'Path ID']) {
+    assert.ok(!text(type5Model.nlri).includes(property));
+    assert.ok(text(type5Model.attributes).includes(property));
+}
+const imet = buildReadableRouteDetailModel({
+    afi: 25,
+    safi: 70,
+    nlriDetail: {
+        routeType: 3,
+        ethernetTagId: 0,
+        originatingRouterIp: '192.0.2.1',
+        pmsiTunnel: { tunnelType: 6, tunnelTypeName: 'Ingress Replication', label: { label: 43 } },
+        srv6Services: [{ serviceType: 'l2', sidInfos: [{ sid: '2001:db8::43' }] }]
+    }
+});
+for (const property of ['Ingress Replication', 'MPLS 43', '2001:db8::43']) {
+    assert.ok(!text(imet.nlri).includes(property));
+    assert.ok(text(imet.attributes).includes(property));
+}
+const synch = buildReadableRouteDetailModel({
+    afi: 25,
+    safi: 70,
+    nlriDetail: { routeType: 8, esi, ethernetTagId: 0, flags: 0, maximumResponseTime: 42, reserved: 0 }
+});
+for (const property of ['Flags', '最大响应时间', '保留字段']) {
+    assert.ok(!text(synch.nlri).includes(property));
+    assert.ok(text(synch.attributes).includes(property));
+}
+const labelled = buildReadableRouteDetailModel({
+    afi: 2,
+    safi: 128,
+    ip: '2001:db8::',
+    mask: 48,
+    rd: '65000:5',
+    nlriDetail: { labels: [{ label: 0 }], pathId: 0 }
+});
+assert.ok(!text(labelled.nlri).includes('65000:5'));
+assert.ok(text(labelled.attributes).includes('65000:5'));
+assert.ok(!text(labelled.nlri).includes('MPLS 0'));
+assert.ok(!text(labelled.nlri).includes('Path ID'));
+assert.ok(text(labelled.attributes).includes('MPLS 0'));
+assert.ok(labelled.attributes.some(group => group.items.some(item => item.label === 'Path ID' && item.value === '0')));
+const policy = buildReadableRouteDetailModel({
+    afi: 2,
+    safi: 73,
+    nlriDetail: { distinguisher: 0, color: 4, endpoint: '2001:db8::1' },
+    pathAttributes: [
+        {
+            typeCode: 23,
+            tunnelEncapsulation: {
+                tlvs: [
+                    {
+                        tunnelType: 15,
+                        tunnelTypeName: 'SR Policy',
+                        subTlvs: [
+                            { name: 'Preference', value: 100 },
+                            {
+                                name: 'Segment List',
+                                subTlvs: [
+                                    { name: 'Weight', value: 0 },
+                                    { name: 'Segment Type B', value: '2001:db8::46' }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    ]
+});
+assert.ok(text(policy.nlri).includes('Distinguisher'));
+assert.ok(!text(policy.nlri).includes('2001:db8::46'));
+for (const property of ['Preference', 'Weight', 'Segment Type B', '2001:db8::46'])
+    assert.ok(text(policy.attributes).includes(property));
+const ipv4Policy = { afi: 1, safi: 73, nlriDetail: { distinguisher: 0, color: 4, endpoint: '192.0.2.1' } };
+assert.deepEqual(prefixValues(ipv4Policy), [0, 4, '192.0.2.1']);
+assert.ok(buildReadableRouteDetailModel(ipv4Policy).nlri.some(card => card.title === 'IPv4 SR Policy'));
+const mvpn = {
+    addressFamily: 6,
+    rd: '65000:33',
+    routeType: 2,
+    sourceAs: 65001,
+    groupIp: '239.1.1.1',
+    originatingRouterIp: '198.51.100.1'
+};
+assert.deepEqual(prefixValues(mvpn), ['Type 2', mvpn.sourceAs]);
+assert.deepEqual(prefixValues({ ...mvpn, routeType: 4, leafRouteKey: '0102' }), [
+    'Type 4',
+    '0102',
+    mvpn.originatingRouterIp
+]);
+
+const leaf = buildReadableRouteDetailModel({
+    afi: 1,
+    safi: 5,
+    rd: '0:0',
+    nlriDetail: { routeType: 4, rawNlri: '020c0000fde8000000210000fde9c6336401' }
+});
+for (const key of ['AS 65001', '198.51.100.1']) assert.ok(text(leaf.nlri).includes(key));
+assert.ok(!text(leaf.nlri).includes('65000:33'));
+assert.ok(!text(leaf.nlri).includes('0000fde8'));
+assert.ok(text(leaf.attributes).includes('65000:33'));
 
 // Parser fallback strings must not turn undecoded payloads into apparent semantic values.
 const flowNlri = parseFlowSpecNlri(Buffer.from('0563deadbeef', 'hex'), 0, 1).route;

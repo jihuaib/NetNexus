@@ -63,7 +63,22 @@ test.describe('BGP MRT import feedback', () => {
             }
             if (method === 'bgp.getRouteDetail') {
                 detailRequests.push(args);
-                return { status: 'success', data: { ...args[1], addressFamily: args[0] } };
+                const clusterList = ['192.0.2.20', '192.0.2.10'];
+                if (args[1].pathId === 7) {
+                    clusterList.push(...Array.from({ length: 48 }, (_, index) => `198.51.100.${index + 1}`));
+                }
+                return {
+                    status: 'success',
+                    data: {
+                        ...args[1],
+                        addressFamily: args[0],
+                        pathAttributes: [
+                            { type: 'med', value: 27 },
+                            { type: 'clusterList', value: clusterList },
+                            { type: 'med', value: 73 }
+                        ]
+                    }
+                };
             }
             return originalCall(method, ...args);
         };
@@ -87,14 +102,75 @@ test.describe('BGP MRT import feedback', () => {
         expect(routeReads).toBeGreaterThan(initialReads);
         await dismissToasts(page);
         for (const [index, pathId] of [0, 7].entries()) {
-            await page.getByRole('button', { name: '详情', exact: true }).nth(index).click();
+            const row = page.getByTestId('bgp-ipv4-route-table').locator('.nn-table-row').nth(index);
+            const prefix = await row.getByText('192.0.2.0/24', { exact: true }).innerText();
+            await row.getByRole('button', { name: '详情', exact: true }).click();
             await expect.poll(() => detailRequests.at(-1)?.[1]?.pathId).toBe(pathId);
-            const drawer = page.getByRole('dialog', { name: 'BGP路由详情' });
-            await expect(drawer).toBeVisible();
-            await drawer.getByRole('button', { name: '关闭', exact: true }).click();
-            await expect(drawer).toBeHidden();
+            const detail = page.getByRole('dialog', { name: 'BGP路由详情' });
+            await expect(detail.getByTestId('bgp-route-detail-prefix')).toHaveText(prefix);
+            const attributes = detail.getByTestId('bgp-route-detail-attributes');
+            await expect(attributes.getByText('Path ID', { exact: true }).locator('..').locator('dd')).toHaveText(
+                String(pathId)
+            );
+            await expect(detail.getByRole('region', { name: '前缀（NLRI）' })).not.toContainText('Path ID');
+            await expect(attributes.getByRole('heading', { level: 4 })).toHaveText([
+                'MED',
+                'Cluster List',
+                'MED',
+                '路径标识与编码'
+            ]);
+            await expect(attributes).toContainText('192.0.2.20');
+            await expect(attributes).toContainText('192.0.2.10');
+            await expect(attributes.getByText('27', { exact: true })).toBeVisible();
+            await expect(attributes.getByText('73', { exact: true })).toBeVisible();
+            await expect(detail.locator('.nn-json-viewer')).toHaveCount(0);
+            await detail.getByRole('button', { name: '关闭', exact: true }).click();
+            await expect(detail).toBeHidden();
         }
     });
+
+    for (const viewport of [
+        { width: 1280, height: 800 },
+        { width: 390, height: 680 }
+    ]) {
+        test(`keeps route details fixed while long attributes scroll at ${viewport.width} × ${viewport.height}`, async ({
+            page
+        }) => {
+            const importDialog = await openImport(page);
+            await importDialog.getByRole('button', { name: '开始导入', exact: true }).click();
+            await expect(importDialog).toBeHidden();
+            await dismissToasts(page);
+            await page.setViewportSize(viewport);
+
+            const rows = page.getByTestId('bgp-ipv4-route-table').getByRole('button', { name: '详情', exact: true });
+            const detail = page.getByRole('dialog', { name: 'BGP路由详情' });
+            const prefix = detail.getByTestId('bgp-route-detail-prefix');
+            const close = detail.getByRole('button', { name: '关闭' });
+            await rows.first().click();
+            await expect(prefix).toHaveText('192.0.2.0/24');
+            const shortHeight = (await detail.boundingBox()).height;
+            await close.click();
+            await expect(detail).toBeHidden();
+            await rows.nth(1).click();
+            const list = detail.locator('.attribute-list');
+            await expect(list).toContainText('198.51.100.48');
+            await expect(detail).toBeInViewport({ ratio: 1 });
+            expect((await detail.boundingBox()).height).toBe(shortHeight);
+
+            const lastValue = list.getByText('73', { exact: true });
+            await expect(lastValue).not.toBeInViewport();
+            const prefixBefore = await prefix.boundingBox();
+            const closeBefore = await close.boundingBox();
+            await list.hover();
+            await page.mouse.wheel(0, await list.evaluate(element => element.scrollHeight));
+            await expect(lastValue).toBeInViewport({ ratio: 1 });
+            expect(await list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+            expect(await prefix.boundingBox()).toEqual(prefixBefore);
+            expect(await close.boundingBox()).toEqual(closeBefore);
+            await close.click();
+            await expect(detail).toBeHidden();
+        });
+    }
 
     test('keeps the file and dialog open for backend errors and legacy success with zero imported routes', async ({
         page

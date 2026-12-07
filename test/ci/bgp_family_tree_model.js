@@ -23,7 +23,11 @@ const {
     findRouteGroupOverlap,
     describeRouteRange,
     getRouteResultColumns,
+    getGeneratedRouteColumns,
     getRouteSections,
+    getRouteEditorSections,
+    getSrPolicyTree,
+    getRouteNlriPreview,
     getRouteEditorConfig,
     normalizeQpRouteIpChange
 } = loaded.exports;
@@ -34,6 +38,80 @@ const {
 
 const ipv4Profile = getRouteProfile('ipv4');
 const labelProfile = getRouteProfile('ipv4-label');
+const storedColumns = getGeneratedRouteColumns(
+    { addressFamily: 1 },
+    [
+        { addressFamily: 1, routeCount: 25, resultColumns: { rules: ['addPath', 'med', 'origin', 'med'] } },
+        { addressFamily: 1, routeCount: 25, resultColumns: { rules: ['med', 'originatorId'] } },
+        { addressFamily: 2, routeCount: 1, resultColumns: { rules: ['localPref'] } }
+    ],
+    [],
+    50
+);
+assert.deepEqual(
+    storedColumns.map(column => column.key),
+    ['nlri', 'pathId', 'med:0', 'origin', 'med:1', 'originatorId']
+);
+const storedMeds = {
+    pathAttributes: [
+        { type: 'med', value: 0 },
+        { type: 'med', value: 41 }
+    ]
+};
+assert.deepEqual(
+    storedColumns
+        .filter(column => column.dataIndex === 'med')
+        .map(column => column.customRender({ record: storedMeds })),
+    [0, 41]
+);
+const legacyColumns = getGeneratedRouteColumns(
+    { addressFamily: 12 },
+    [],
+    [{ addressFamily: 12, label: 60, pathId: 5, ...storedMeds }],
+    1
+);
+assert.deepEqual(
+    legacyColumns.map(column => column.key),
+    ['nlri', 'pathId', 'label', 'med:0', 'med:1']
+);
+const mvpnColumns = getGeneratedRouteColumns(
+    { addressFamily: 6, routeType: 4 },
+    [
+        { addressFamily: 6, routeCount: 1, resultColumns: { routeType: 4, rules: ['origin'] } },
+        { addressFamily: 6, routeCount: 1, resultColumns: { routeType: 1, rules: ['med'] } }
+    ],
+    [],
+    1
+);
+assert.deepEqual(
+    mvpnColumns.map(column => column.key),
+    ['nlri', 'leafRouteKey', 'originatingRouterIp', 'origin']
+);
+for (const profile of ['ipv4', 'ipv4-label', 'ipv6', 'ipv4-qp', 'ipv6-qp', 'vpnv4', 'vpnv6']) {
+    const config = createRouteGroup(profile).config;
+    const sections = getRouteEditorSections(config);
+    const [nlri] = sections;
+    assert.deepEqual(
+        sections.map(section => section.id),
+        ['nlri', 'attributes']
+    );
+    assert.deepEqual(
+        nlri.fields.map(field => field.key),
+        [...(profile === 'ipv4' ? ['nlriEncoding'] : []), 'prefix', 'mask', 'count']
+    );
+}
+const rangeQpConfig = createRouteGroup('ipv6-qp', 'range', { ipGenerationMode: 'rangeIncrement' }).config;
+assert.ok(getRouteEditorSections(rangeQpConfig)[0].fields.some(field => field.key === 'ipRangeStartBit'));
+for (const routeType of [1, 2, 3, 4, 5, 6, 7]) {
+    const [nlri, , generation] = getRouteEditorSections(createRouteGroup('ipv4-mvpn', 'mvpn', { routeType }).config);
+    assert.ok(nlri.fields.some(field => field.key === 'count'));
+    assert.equal(generation, undefined);
+    assert.equal(
+        nlri.fields.some(field => field.key === 'rd'),
+        routeType !== 4
+    );
+    assert.deepEqual(nlri.childFields, []);
+}
 assert.deepEqual(ipv4Profile.addressFamilies, [1]);
 assert.deepEqual(labelProfile.addressFamilies, [12]);
 assert.equal(ipv4Profile.title, 'IPv4-UNC');
@@ -57,12 +135,19 @@ const classicPayload = compileRouteTreePayload(classic.config, classic);
 assert.equal(classicPayload.nlriEncoding, 'auto', 'classic NLRI must retain automatic encoding');
 assert.equal(classicPayload.rd, '65000:7', 'the shared page preserves the legacy RD payload');
 assert.equal(classicPayload.groupId, classic.id);
-assert.deepEqual(classicPayload.nlriRules, [{ id: 'paths', type: 'addPath', count: 2 }]);
-assert.equal(buildAttributeRuleContext(classicPayload).pathCount, 2);
+assert.deepEqual(
+    classicPayload.nlriRules.map(({ type, id, cycle }) => [type, id, cycle]),
+    [['addPath', 'paths', 2]]
+);
+assert.equal(classicPayload.nlriPatterns.prefix.repeat, 2);
+assert.deepEqual(
+    [0, 1].map(i => getGeneratedAttributeValues(buildAttributeRuleContext(classicPayload), i).pathId),
+    [0, 1]
+);
 const explicitMp = { ...classic.config, nlriEncoding: 'mpReach' };
 assert.ok(validateRouteConfig(explicitMp)['rule:hidden-mp']);
 assert.ok(compileRouteTreePayload(explicitMp).nlriRules.some(rule => rule.id === 'hidden-mp'));
-const label = createRouteGroup('ipv4-label', 'label', { ...classic.config, nlriRules: undefined });
+const label = createRouteGroup('ipv4-label', 'label', { ...classic.config, nlriPatterns: {}, nlriRules: undefined });
 assert.equal(label.config.addressFamily, 12);
 assert.deepEqual(validateRouteConfig(label.config), {});
 assert.deepEqual(
@@ -140,8 +225,8 @@ for (const profile of ['ipv4', 'ipv4-label']) {
     assert.equal(compileRouteTreePayload(group.config, group).rd, 'tenantA');
     assert.equal(serializeRouteWorkspace(profile, restored.groups, restored.activeGroupId).routeWorkspace.version, 6);
     assert.match(
-        validateRouteConfig({ ...group.config, prefix: '255.255.255.255', mask: 32, count: 2 }).count,
-        /IP 地址空间/,
+        validateRouteConfig({ ...group.config, prefix: '255.255.255.255', mask: 32, count: 3 }).count,
+        /超出/,
         'opaque RD must not bypass prefix-range overflow validation'
     );
 }
@@ -169,7 +254,7 @@ for (const profile of ['ipv4', 'ipv4-label']) {
     assert.deepEqual(validateRouteConfig({ ...config, prefix: '0.0.0.0', mask: 0, count: 1 }), {});
 }
 
-for (const name of ['ipv6', 'ipv4-qp', 'ipv6-qp', 'mvpn']) {
+for (const name of ['ipv6', 'ipv4-qp', 'ipv6-qp', 'ipv4-mvpn', 'ipv6-mvpn', 'ipv4-sr-policy', 'ipv6-sr-policy']) {
     const profile = getRouteProfile(name);
     const group = createRouteGroup(profile);
     assert.deepEqual(validateRouteConfig(group.config), {}, `${name} defaults must be generatable`);
@@ -196,6 +281,147 @@ for (const name of ['ipv6', 'ipv4-qp', 'ipv6-qp', 'mvpn']) {
         []
     );
 }
+const srPolicy = createRouteGroup('ipv6-sr-policy', 'candidate paths', {
+    endpoint: '2001:db8::0001',
+    segments: ['2001:db8:1::2', '2001:db8:1::1'],
+    count: '3'
+});
+const srPayload = compileRouteTreePayload(srPolicy.config, srPolicy);
+assert.equal(srPayload.addressFamily, 18);
+assert.equal(srPayload.endpoint, '2001:db8::1');
+assert.deepEqual(srPayload.segments, ['2001:db8:1::2', '2001:db8:1::1']);
+const srTree = getSrPolicyTree(srPolicy, 'bgp-ipv6-sr-policy');
+const [tunnel] = srTree.attributes;
+assert.equal(srTree.attributes.length, 1);
+assert.equal(tunnel.policyKey, 'tunnel');
+assert.equal(tunnel.editor, 'srPolicyTunnel');
+assert.ok(!tunnel.children?.length);
+const srNlriSection = getRouteEditorSections(srPolicy.config).find(section => section.id === 'nlri');
+assert.equal(srNlriSection.editor, 'srPolicyNlri');
+assert.deepEqual(
+    srNlriSection.fields.map(field => field.key),
+    ['count', 'distinguisher', 'color', 'endpoint']
+);
+assert.deepEqual(srNlriSection.childFields, []);
+assert.ok(!getRouteEditorSections(srPolicy.config).some(section => section.id === 'generation'));
+const ipv4Policy = createRouteGroup('ipv4-sr-policy', 'IPv4 endpoints', {
+    count: 3,
+    srPolicyPatterns: { distinguisher: { mode: 'fixed' }, endpoint: { mode: 'increment' } },
+    segments: ['16000', 0],
+    bindingSid: '2001:db8::a'
+});
+assert.deepEqual(validateRouteConfig(ipv4Policy.config), {});
+const ipv4Payload = compileRouteTreePayload(ipv4Policy.config, ipv4Policy);
+assert.equal(ipv4Payload.addressFamily, 19);
+assert.equal(ipv4Payload.segmentType, 'mpls');
+assert.deepEqual(ipv4Payload.segments, [16000, 0]);
+assert.equal(ipv4Payload.bindingSid, '2001:db8::a');
+assert.deepEqual(
+    getRouteNlriPreview(ipv4Policy.config).rows.map(row => row.endpoint),
+    ['192.0.2.1', '192.0.2.2', '192.0.2.3']
+);
+const ipv4Endpoint = getRouteEditorSections(ipv4Policy.config)[0].fields.find(field => field.key === 'endpoint');
+assert.match(ipv4Endpoint.help, /0\.0\.0\.0/);
+assert.equal(ipv4Endpoint.testId, 'bgp-ipv4-sr-policy-route-endpoint-input');
+const ipv4Tail = createRouteGroup('ipv4-sr-policy', 'overlapping endpoint', { endpoint: '192.0.2.3' });
+assert.match(findRouteGroupOverlap([ipv4Policy, ipv4Tail], ipv4Tail.id).nlri, /192\.0\.2\.3/);
+assert.equal(findRouteGroupOverlap([ipv4Policy, srPolicy], ipv4Policy.id), null);
+assert.ok(validateRouteConfig({ ...ipv4Policy.config, endpoint: '2001:db8::1' }).endpoint);
+assert.ok(validateRouteConfig({ ...ipv4Policy.config, segments: [16000, '2001:db8::1'] })['segments.1']);
+assert.ok(validateRouteConfig({ ...ipv4Policy.config, segments: ['2001:db8::1'] })['segments.0']);
+const ipv4Srv6 = createRouteGroup('ipv4-sr-policy', 'SRv6 path', { segments: ['2001:db8::1'], bindingSid: '16' });
+assert.equal(ipv4Srv6.config.segmentType, 'srv6');
+assert.equal(compileRouteTreePayload(ipv4Srv6.config).bindingSid, 16);
+const ipv4Saved = serializeRouteWorkspace('ipv4-sr-policy', [ipv4Policy, ipv4Srv6], ipv4Srv6.id);
+assert.deepEqual(
+    restoreRouteWorkspace('ipv4-sr-policy', ipv4Saved).groups.map(group => group.config),
+    [ipv4Policy.config, ipv4Srv6.config]
+);
+const segmentColumn = getRouteResultColumns(ipv4Policy.config).find(column => column.key === 'segments');
+assert.equal(segmentColumn.customRender({ record: ipv4Payload }), '16000 → 0');
+const savedSr = serializeRouteWorkspace('ipv6-sr-policy', [srPolicy], srPolicy.id);
+assert.deepEqual(restoreRouteWorkspace('ipv6-sr-policy', savedSr).groups[0].config, srPolicy.config);
+assert.ok(srPayload.nlriRules.some(rule => rule.type === 'mpNextHop' && rule.mode === 'auto'));
+for (const absent of ['bindingSid', 'weight', 'preference', 'prefix', 'mask']) assert.ok(!(absent in srPayload));
+assert.ok(validateRouteConfig({ ...srPolicy.config, segments: ['2001:db8::1', '192.0.2.1'] })['segments.1']);
+assert.ok(validateRouteConfig({ ...srPolicy.config, segments: [] }).segments);
+assert.ok(validateRouteConfig({ ...srPolicy.config, distinguisher: '4294967295' }).count);
+assert.ok(validateRouteConfig({ ...srPolicy.config, weight: '0' }).weight);
+const srTail = createRouteGroup('ipv6-sr-policy', 'same endpoint', { endpoint: '2001:db8::1', distinguisher: 3 });
+assert.ok(findRouteGroupOverlap([srPolicy, srTail], srTail.id));
+for (const patch of [{ color: 101 }, { endpoint: '::' }, { distinguisher: 4 }]) {
+    assert.equal(
+        findRouteGroupOverlap([srPolicy, { ...srTail, config: { ...srTail.config, ...patch } }], srTail.id),
+        null
+    );
+}
+assert.match(describeRouteRange(srPolicy.config), /Distinguisher 1.*Distinguisher 3/);
+const matrix = createRouteGroup('ipv6-sr-policy', 'two colors, three endpoints', {
+    count: 6,
+    srPolicyPatterns: {
+        distinguisher: { mode: 'fixed' },
+        color: { mode: 'increment', step: '100', repeat: 3 },
+        endpoint: { mode: 'increment', cycle: 3 }
+    }
+});
+assert.deepEqual(validateRouteConfig(matrix.config), {});
+const expected = [100, 200].flatMap(color =>
+    [1, 2, 3].map(i => ({ distinguisher: 1, color, endpoint: `2001:db8::${i}` }))
+);
+assert.deepEqual(getRouteNlriPreview(matrix.config).rows, expected);
+assert.equal(getRouteNlriPreview(matrix.config).count, 6);
+assert.deepEqual(getRouteNlriPreview({ ...matrix.config, count: 4 }).rows, expected.slice(0, 4));
+assert.deepEqual(getRouteNlriPreview({ ...matrix.config, count: 12 }).rows, expected);
+assert.deepEqual(compileRouteTreePayload(matrix.config, matrix).srPolicyPatterns, matrix.config.srPolicyPatterns);
+const restoredMatrix = restoreRouteWorkspace(
+    'ipv6-sr-policy',
+    serializeRouteWorkspace('ipv6-sr-policy', [matrix], matrix.id)
+);
+assert.deepEqual(restoredMatrix.groups[0].config, matrix.config);
+assert.match(describeRouteRange(matrix.config), /Color 100 · 2001:db8::1 → Distinguisher 1 · Color 200 · 2001:db8::3/);
+const matchSr = (config, other) =>
+    findRouteGroupOverlap(
+        [
+            { ...matrix, config },
+            { ...srTail, config: other }
+        ],
+        matrix.id
+    );
+assert.match(matchSr(matrix.config, { ...srTail.config, ...expected[5] }).nlri, /Color 200 · 2001:db8::3/);
+assert.equal(matchSr({ ...matrix.config, count: 4 }, { ...srTail.config, ...expected[5] }), null);
+const badPattern = { ...matrix.config, srPolicyPatterns: { color: { mode: 'increment', repeat: 0 } } };
+assert.ok(validateRouteConfig(badPattern)['srPolicyPatterns.color.repeat']);
+assert.equal(getRouteNlriPreview(badPattern).error.field, 'srPolicyPatterns.color.repeat');
+const repeated = {
+    ...matrix.config,
+    srPolicyPatterns: { ...matrix.config.srPolicyPatterns, color: { mode: 'fixed' } }
+};
+assert.ok(validateRouteConfig(repeated).count);
+assert.deepEqual(getRouteNlriPreview(repeated).rows, []);
+// A large matrix can share just its last NLRI, and odd and even endpoint ranges stay disjoint.
+const largeMatrix = {
+    ...matrix.config,
+    count: 30000000,
+    srPolicyPatterns: {
+        ...matrix.config.srPolicyPatterns,
+        color: { mode: 'increment', step: '1', repeat: 3 },
+        endpoint: { mode: 'increment', step: '2', cycle: 3 }
+    }
+};
+assert.ok(matchSr(largeMatrix, { ...srTail.config, distinguisher: 1, color: 10000099, endpoint: '2001:db8::5' }));
+assert.equal(matchSr(largeMatrix, { ...largeMatrix, endpoint: '2001:db8::2' }), null);
+const alternating = {
+    ...srPolicy.config,
+    count: 1000000000,
+    srPolicyPatterns: { color: { mode: 'increment', cycle: 2 } }
+};
+assert.equal(matchSr(alternating, { ...alternating, color: 99 }), null);
+assert.ok(matchSr(alternating, { ...alternating, distinguisher: 2, color: 101 }));
+const srColumns = getRouteResultColumns(srPolicy.config);
+assert.equal(
+    srColumns.find(column => column.key === 'segments').customRender({ record: srPayload }),
+    '2001:db8:1::2 → 2001:db8:1::1'
+);
 const ipv6 = createRouteGroup('ipv6', 'large', { prefix: '2001:db8::1', mask: 64, count: 100000000 });
 const v6tail = createRouteGroup('ipv6', 'tail', { prefix: '2001:db8:0:1::abcd', mask: 64, count: 1 });
 assert.ok(findRouteGroupOverlap([ipv6, v6tail], v6tail.id));
@@ -216,17 +442,16 @@ const sparseIpv6 = createRouteGroup('ipv6', '子网步长', {
     mask: 64,
     count: 3,
     ipStep: '2',
-    nlriRules: [{ id: 'paths', type: 'addPath', mode: 'fixed', count: 2 }]
+    nlriRules: [{ id: 'paths', type: 'addPath', mode: 'increment', start: 0, step: 1, cycle: 2 }]
 });
 assert.deepEqual(validateRouteConfig(sparseIpv6.config), {});
 const sparseIpv6Payload = compileRouteTreePayload(sparseIpv6.config, sparseIpv6);
 assert.equal(sparseIpv6Payload.ipStep, '2');
 const sparsePathContext = buildAttributeRuleContext(sparseIpv6Payload);
 assert.equal(sparseIpv6Payload.count, 3);
-assert.equal(sparsePathContext.pathCount, 2, 'IPv6 step preserves per-prefix path count');
 assert.deepEqual(
-    [0, 1, 2, 3, 4, 5].map(index => getGeneratedAttributeValues(sparsePathContext, index).pathId),
-    [0, 1, 0, 1, 0, 1]
+    [0, 1, 2].map(index => getGeneratedAttributeValues(sparsePathContext, index).pathId),
+    [0, 1, 0]
 );
 assert.match(describeRouteRange(sparseIpv6.config), /2001:db8::\/64 → 2001:db8:0:4::\/64/);
 const sparseIpv6Restored = restoreRouteWorkspace('ipv6', serializeRouteWorkspace('ipv6', [sparseIpv6], sparseIpv6.id));
@@ -643,40 +868,111 @@ for (let index = 0; index < 250; index++) {
     if (valid) assert.equal(Boolean(findRouteGroupOverlap(groups, groups[0].id)), expected, `QP intersection ${index}`);
 }
 
-for (let routeType = 1; routeType <= 7; routeType++) {
-    const first = createRouteGroup('mvpn', 'first', { routeType, count: 3 });
-    const second = createRouteGroup('mvpn', 'second', { ...first.config, count: 1 });
-    assert.deepEqual(validateRouteConfig(first.config), {});
-    const payload = compileRouteTreePayload(first.config, first);
-    assert.equal(Object.hasOwn(payload, 'prefix'), false);
-    assert.equal(Object.hasOwn(payload, 'mask'), false);
-    assert.ok(findRouteGroupOverlap([first, second], first.id), `MVPN Type ${routeType} shared key`);
-    if (routeType === 4) {
-        assert.equal(Object.hasOwn(payload, 'rd'), false);
-        second.config.rd = '200:7';
-        second.config.leafRouteKey = ` ${second.config.leafRouteKey.toUpperCase()} `;
-        assert.ok(
-            findRouteGroupOverlap([first, second], first.id),
-            'Leaf key uses raw referenced NLRI, not an unused RD'
-        );
-        second.config.leafRouteKey = '020c000000c8000000010000ffff';
-        assert.equal(findRouteGroupOverlap([first, second], first.id), null);
-    } else {
-        second.config.rd = '200:1';
-        assert.equal(findRouteGroupOverlap([first, second], first.id), null);
+for (const profile of ['ipv4-mvpn', 'ipv6-mvpn']) {
+    for (let routeType = 1; routeType <= 7; routeType++) {
+        const first = createRouteGroup(profile, 'first', { routeType, count: 3 });
+        const second = createRouteGroup(profile, 'second', { ...first.config, count: 1 });
+        assert.deepEqual(validateRouteConfig(first.config), {});
+        const payload = compileRouteTreePayload(first.config, first);
+        assert.equal(Object.hasOwn(payload, 'prefix'), false);
+        assert.equal(Object.hasOwn(payload, 'mask'), false);
+        assert.ok(findRouteGroupOverlap([first, second], first.id), `MVPN Type ${routeType} shared key`);
+        if (routeType === 4) {
+            assert.equal(Object.hasOwn(payload, 'rd'), false);
+            second.config.rd = '200:7';
+            second.config.leafRouteKey = ` ${second.config.leafRouteKey.toUpperCase()} `;
+            assert.ok(
+                findRouteGroupOverlap([first, second], first.id),
+                'Leaf key uses raw referenced NLRI, not an unused RD'
+            );
+            second.config.leafRouteKey = '020c000000c8000000010000ffff';
+            assert.equal(findRouteGroupOverlap([first, second], first.id), null);
+        } else {
+            second.config.rd = '200:1';
+            assert.equal(findRouteGroupOverlap([first, second], first.id), null);
+        }
     }
 }
-const mvpn5 = createRouteGroup('mvpn', 'five', { routeType: 5 });
-const mvpn5Unused = createRouteGroup('mvpn', 'unused', {
+
+const ipv6Mvpn = createRouteGroup('ipv6-mvpn', 'IPv6 multicast', {
+    routeType: 3,
+    originatingRouterIp: '192.0.2.1',
+    groupIp: 'ff3e::ffff:ffff',
+    count: 2
+});
+const ipv6MvpnPreview = getRouteNlriPreview(ipv6Mvpn.config);
+assert.deepEqual(
+    ipv6MvpnPreview.rows.map(row => row.groupIp),
+    ['ff3e::ffff:ffff', 'ff3e::1:0:0']
+);
+assert.ok(ipv6MvpnPreview.range.includes('ff3e::1:0:0'));
+assert.equal(ipv6MvpnPreview.rows[0].originatingRouterIp, '192.0.2.1');
+const savedIpv6Mvpn = serializeRouteWorkspace('ipv6-mvpn', [ipv6Mvpn], ipv6Mvpn.id);
+assert.deepEqual(restoreRouteWorkspace('ipv6-mvpn', savedIpv6Mvpn).groups, [ipv6Mvpn]);
+assert.notEqual(restoreRouteWorkspace('ipv4-mvpn', savedIpv6Mvpn).groups[0].id, ipv6Mvpn.id);
+assert.ok(validateRouteConfig({ ...ipv6Mvpn.config, groupIp: '239.1.1.1' }).groupIp);
+assert.ok(validateRouteConfig({ ...ipv6Mvpn.config, sourceIp: '192.0.2.3' }).sourceIp);
+assert.ok(validateRouteConfig({ ...ipv6Mvpn.config, groupIp: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' }).count);
+const explicitIpv6Hop = ipv6Mvpn.config.nlriRules.find(rule => rule.type === 'mpNextHop');
+assert.ok(explicitIpv6Hop.value.includes(':'));
+assert.deepEqual(validateRouteConfig({ ...ipv6Mvpn.config, nlriRules: [{ ...explicitIpv6Hop, mode: 'fixed' }] }), {});
+const mvpn5 = createRouteGroup('ipv4-mvpn', 'five', { routeType: 5 });
+const mvpn5Unused = createRouteGroup('ipv4-mvpn', 'unused', {
     ...mvpn5.config,
     originatingRouterIp: '192.0.2.99',
     sourceAs: '8'
 });
 assert.ok(findRouteGroupOverlap([mvpn5, mvpn5Unused], mvpn5.id), 'non-wire fields must not evade overlap');
-const mvpn6 = createRouteGroup('mvpn', 'six', { routeType: 6 });
-const mvpn6Other = createRouteGroup('mvpn', 'other-rp', { ...mvpn6.config, sourceIp: '192.0.2.1' });
+const mvpn6 = createRouteGroup('ipv4-mvpn', 'six', { routeType: 6 });
+const mvpn6Other = createRouteGroup('ipv4-mvpn', 'other-rp', { ...mvpn6.config, sourceIp: '192.0.2.1' });
 assert.equal(findRouteGroupOverlap([mvpn6, mvpn6Other], mvpn6.id), null);
 assert.ok(validateRouteConfig({ ...mvpn6.config, rd: '70000:70000' }).rd);
 assert.ok(validateRouteConfig({ ...mvpn6.config, groupIp: '255.255.255.255', count: 2 }).count);
 assert.ok(validateRouteConfig({ ...mvpn6.config, routeType: 2, sourceAs: 0xffffffff, count: 2 }).count);
+
+const legacyMvpnGroups = [
+    { ...mvpn5, id: 'mvpn-group-5' },
+    { ...mvpn6, id: 'mvpn-group-6' }
+];
+const activeMvpnGroupId = legacyMvpnGroups[1].id;
+const savedMvpn = serializeRouteWorkspace('ipv4-mvpn', legacyMvpnGroups, activeMvpnGroupId);
+assert.equal(savedMvpn.routeWorkspace.profile, 'ipv4-mvpn');
+savedMvpn.routeWorkspace.profile = 'mvpn';
+assert.deepEqual(restoreRouteWorkspace('ipv4-mvpn', savedMvpn), {
+    groups: legacyMvpnGroups,
+    activeGroupId: activeMvpnGroupId
+});
+
+// A held prefix can have several Path IDs, but a different group still owns the entire prefix.
+const heldPrefixes = createRouteGroup('ipv6', 'held prefixes', {
+    prefix: '2001:db8::',
+    mask: 128,
+    count: 6000000000,
+    nlriPatterns: { prefix: { mode: 'increment', repeat: 2, step: 2 } },
+    nlriRules: [{ type: 'addPath', mode: 'list', values: [10, 11] }]
+});
+const heldTail = createRouteGroup('ipv6', 'tail', {
+    prefix: ipv6String(ipv6Number('2001:db8::') + 5999999998n),
+    mask: 128,
+    count: 1,
+    nlriRules: []
+});
+assert.equal(findRouteGroupOverlap([heldPrefixes, heldTail], heldPrefixes.id).prefix, heldTail.config.prefix);
+heldTail.config.prefix = ipv6String(ipv6Number(heldTail.config.prefix) + 1n);
+assert.equal(findRouteGroupOverlap([heldPrefixes, heldTail], heldPrefixes.id), null);
+
+const listed = createRouteGroup('ipv4-qp', 'listed', {
+    prefix: '192.0.2.200',
+    mask: 32,
+    count: 2,
+    nlriPatterns: { prefix: { mode: 'list', values: ['192.0.2.1', '192.0.2.2'] } },
+    nlriRules: [{ type: 'dqpn', mode: 'fixed', value: 0 }]
+});
+const noQueue = createRouteGroup('ipv4-qp', 'no DQPN', { ...listed.config, nlriRules: [] });
+assert.equal(findRouteGroupOverlap([listed, noQueue], listed.id), null);
+assert.equal(findRouteGroupOverlap([listed, noQueue], noQueue.id), null);
+assert.deepEqual(
+    getRouteNlriPreview(listed.config).rows.map(row => row.ip),
+    ['192.0.2.1', '192.0.2.2']
+);
 console.log('Route-family tree defaults, presence, payloads, saved workspaces and exact NLRI overlap tests passed');

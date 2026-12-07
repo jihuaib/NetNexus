@@ -146,7 +146,7 @@ addSessionRoute(BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN, makeRoute(bgpSession, 
 addSessionRoute(BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN, makeRoute(bgpSession, '2001:db8::', 32, 4, {}, { afi: 2 }));
 addSessionRoute(BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN, makeRoute(bgpSession, '2001:db8:1::', 48, 5, {}, { afi: 2 }));
 
-const evpnIdentity = 'evpn:mac-ip:65000:1:tag=100:mac=aa:bb:cc:dd:ee:ff:ip=192.0.2.10';
+const evpnIdentity = 'evpn:mac-ip:tag=100:mac=aa:bb:cc:dd:ee:ff:ip=192.0.2.10';
 const evpnRoute = makeRoute(bgpSession, evpnIdentity, 216, 20, {}, { afi: 25, safi: 70, rd: '65000:1' });
 evpnRoute.routeType = 2;
 evpnRoute.nlriDetail = {
@@ -162,7 +162,7 @@ evpnRoute.nlriDetail = {
 };
 addSessionRoute(BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN, evpnRoute);
 
-const secondEvpnIdentity = 'evpn:mac-ip:65000:1:tag=101:mac=aa:bb:cc:dd:ee:01:ip=192.0.2.11';
+const secondEvpnIdentity = 'evpn:mac-ip:tag=101:mac=aa:bb:cc:dd:ee:01:ip=192.0.2.11';
 const secondEvpnRoute = makeRoute(bgpSession, secondEvpnIdentity, 216, 21, {}, { afi: 25, safi: 70, rd: '65000:1' });
 secondEvpnRoute.routeType = 2;
 secondEvpnRoute.nlriDetail = {
@@ -370,7 +370,7 @@ assert.equal(
     mvpnByType.stages.preIn[0].match.routeIdentity,
     mvpnRoute.getRouteKey().slice(mvpnRoute.getRouteKey().indexOf('|') + 1)
 );
-assert.equal(mvpnByType.stages.preIn[0].match.displayPrefix, `MVPN INTRA_AS_I_PMSI_AD · 0x${mvpnRawIdentity}`);
+assert.equal(mvpnByType.stages.preIn[0].match.displayPrefix, 'MVPN INTRA_AS_I_PMSI_AD · Origin 10.0.0.1');
 
 const mvpnByRawIdentity = buildBmpRouteLens(sessionMap, { query: mvpnRawIdentity.toUpperCase() });
 assert.equal(mvpnByRawIdentity.stages.preIn[0].match.matchType, 'text-exact');
@@ -381,7 +381,7 @@ assert.equal(vpnByRd.summary.total, 1);
 assert.equal(vpnByRd.stages.preIn[0].match.matchType, 'text-exact');
 assert.equal(vpnByRd.stages.preIn[0].match.matchedField, 'rdLabel');
 assert.equal(vpnByRd.stages.preIn[0].match.routeIdentity, '172.16.0.0|rd=65000:100');
-assert.equal(vpnByRd.stages.preIn[0].match.displayPrefix, '172.16.0.0/16 · RD 65000:100');
+assert.equal(vpnByRd.stages.preIn[0].match.displayPrefix, '172.16.0.0/16');
 
 const vpnByLabel = buildBmpRouteLens(sessionMap, { query: 'Labels=16000(BOS)' });
 assert.equal(vpnByLabel.summary.total, 1);

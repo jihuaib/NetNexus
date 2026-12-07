@@ -1,4 +1,4 @@
-const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { formatBgpRoutePrefix, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const BmpConst = require('../../const/bmpConst');
 const { DEFAULT_BMP_ROUTE_ATTR } = require('./bmpRouteAttrStore');
 const { cloneAttributeValue } = require('./bmpRoutePathAttributes');
@@ -477,15 +477,17 @@ class BmpBgpRoute {
         const routeAttr = this.getRouteAttr();
         const pathStatusInfo = this.getPathStatusInfo();
         const routeTlvInfo = this.getRouteTlvInfo();
+        const addrFamilyType = this.getAddrFamilyType();
         return {
             routeKey: this.getRouteKey(),
-            addrFamilyType: this.getAddrFamilyType(),
+            addrFamilyType,
+            displayPrefix: formatBgpRoutePrefix(this, addrFamilyType),
             afi: this.afi,
             safi: this.safi,
             ip: this.ip,
             mask: this.mask,
-            rd: BmpBgpRoute.normalizeRd(this.rd),
-            rdRaw: this.rdRaw,
+            rd: this.nlriDetail?.mvpnKey?.rd ?? BmpBgpRoute.normalizeRd(this.rd),
+            rdRaw: this.nlriDetail?.mvpnKey?.rdRaw ?? this.rdRaw,
             origin: routeAttr.origin,
             asPath: routeAttr.asPath,
             med: routeAttr.med,

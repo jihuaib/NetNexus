@@ -252,12 +252,12 @@ async function selectTabsItem(page, tabs, name) {
 }
 
 async function assertRendererPage(page, routes) {
-    await page.goto('/#/bgp/route-mvpn');
-    const routePage = page.getByTestId('bgp-route-mvpn-page');
+    await page.goto('/#/bgp/route-ipv4-mvpn');
+    const routePage = page.getByTestId('bgp-route-ipv4-mvpn-page');
     await expect(routePage).toBeVisible();
     await selectTabsItem(page, routePage.locator('.mvpn-route-tabs'), 'Source Active A-D (Type 5)');
 
-    const table = page.getByTestId(`bgp-mvpn-route-table-${MVPN_ROUTE_TYPE}`);
+    const table = page.getByTestId(`bgp-ipv4-mvpn-route-table-${MVPN_ROUTE_TYPE}`);
     await expect(table.getByText(`共 ${routes.length} 条，每页 ${PAGE_SIZE} 条`)).toBeVisible({ timeout: 30000 });
     const lastPage = Math.ceil(routes.length / PAGE_SIZE);
     const rows = table.locator('.nn-table-tbody > .nn-table-row');

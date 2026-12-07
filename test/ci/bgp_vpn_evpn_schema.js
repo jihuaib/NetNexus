@@ -50,6 +50,34 @@ const expectRuleError = (config, type, patch) => {
     assert.ok(workspace.validateRouteConfig(changed)[`rule:${ruleFor(config, type).id}`]);
 };
 
+for (const [routeType, keys, extraFields] of [
+    [1, ['routeType', 'esi', 'ethernetTagId'], []],
+    [2, ['routeType', 'ethernetTagId', 'macAddress', 'ipAddress'], ['esi']],
+    [3, ['routeType', 'ethernetTagId', 'originatingRouterIp'], []],
+    [4, ['routeType', 'esi', 'originatingRouterIp'], []],
+    [5, ['routeType', 'ethernetTagId', 'prefix', 'mask'], ['esi', 'gatewayIp']]
+]) {
+    const config = make('evpn', { routeType }).config;
+    const sections = workspace.getRouteEditorSections(config);
+    const [nlri, path] = sections;
+    assert.deepEqual(
+        sections.map(section => section.id),
+        ['nlri', 'attributes']
+    );
+    assert.deepEqual(nlri.fields.map(field => field.key).sort(), [...keys, 'count', ...extraFields].sort());
+    assert.deepEqual(nlri.childFields, []);
+    assert.deepEqual(
+        path.childFields.map(field => field.key),
+        routeType === 4 ? ['esImportRt', 'encapsulationType'] : ['encapsulationType']
+    );
+    assert.equal(attributes.getRuleEditorSection(ruleFor(config, 'rd'), config), 'nlri');
+    for (const type of ['label', 'vni'])
+        assert.equal(attributes.getRuleEditorSection({ type }, config), routeType === 3 ? 'attributes' : 'nlri');
+    for (const type of ['srv6L2', 'srv6L3', 'mpNextHop'])
+        assert.equal(attributes.getRuleEditorSection({ type }, config), 'attributes');
+    assert.equal(attributes.getRuleEditorSection({ type: 'addPath' }, config), 'nlri');
+}
+
 for (const [profile, addressFamily] of [
     ['vpnv4', 4],
     ['vpnv6', 5],
@@ -71,8 +99,8 @@ for (const [profile, addressFamily] of [
         [first, second],
         `${profile} must retain groups, active selection, and NLRI fields`
     );
-    assert.ok(workspace.describeRouteRange(first.config).includes('RD 65000:1'));
-    assert.ok(workspace.describeRouteNlri(first.config).includes('RD 65000:1'));
+    assert.ok(!workspace.describeRouteRange(first.config).includes('65000:1'));
+    assert.ok(!workspace.describeRouteNlri(first.config).includes('65000:1'));
     assert.ok(workspace.getRouteResultColumns(first.config).some(column => column.key === 'rd'));
 }
 
@@ -189,6 +217,7 @@ const listRd = make('vpnv4', {
     ...withRule(vpn.config, 'rd', { mode: 'list', values: ['65000:1', '192.0.2.1:2'] }),
     count: '6'
 });
+assert.equal(workspace.describeRouteRange(listRd.config), '10.2.0.0/24 → 10.2.10.0/24 · 步长 2');
 assert.ok(
     overlap(
         listRd,
@@ -202,10 +231,18 @@ assert.equal(
 );
 const randomRd = make('vpnv4', withRule(vpn.config, 'rd', { mode: 'random', base: '65000', min: '1', max: '2' }));
 expectValid(randomRd.config);
-assert.equal(overlap(randomRd, sharedPrefix), null, 'random RD collision checks are deferred to actual worker keys');
+const randomRows = workspace.getRouteNlriPreview(randomRd.config).rows;
+const otherRows = workspace.getRouteNlriPreview(sharedPrefix.config).rows;
+assert.equal(
+    Boolean(overlap(randomRd, sharedPrefix)),
+    randomRows.some(row =>
+        otherRows.some(other => row.rd === other.rd && row.ip === other.ip && row.mask === other.mask)
+    ),
+    'seeded random RD overlap must agree with the generated keys'
+);
 assert.match(workspace.describeRouteRange(randomRd.config), /RD 按随机规则生成/);
 assert.ok(!workspace.describeRouteRange(randomRd.config).includes('DQPN'));
-assert.match(workspace.describeRouteNlri(randomRd.config), /65000:1–2/);
+assert.equal(workspace.describeRouteNlri(randomRd.config), `${vpn.config.prefix}/${vpn.config.mask}`);
 
 for (const type of [1, 2, 3, 4, 5]) {
     const config = make('evpn', { routeType: type, count: '3' }).config;
@@ -318,9 +355,11 @@ assert.equal(
 assert.equal(
     evpnColumns
         .find(column => column.key === 'nlri')
-        .customRender({ record: { routeType: 5, ethernetTagId: 0, ip: '2001:db8::', mask: 64, gatewayIp: '::' } }),
-    'Tag 0 · 2001:db8::/64 · GW ::',
-    'the shared EVPN results table must show Type 5 fields even while a Type 2 group is selected'
+        .customRender({
+            record: { routeType: 5, rd: '65000:20', ethernetTagId: 0, ip: '2001:db8::', mask: 64, gatewayIp: '::' }
+        }),
+    'evpn:ip-prefix:tag=0:2001:db8::/64',
+    'the shared EVPN results table must show the Type 5 key even while a Type 2 group is selected'
 );
 
 // EVPN NLRI rules are authoritative; flat forwarding drafts are never migrated.
@@ -408,7 +447,7 @@ const rdListEvpn = make(
 assert.ok(overlap(rdListEvpn, make('evpn', withRule(evpnIndex1.config, 'rd', { value: '192.0.2.1:200' }))));
 assert.equal(overlap(rdListEvpn, make('evpn', withRule(evpnIndex1.config, 'rd', { value: '65000:100' }))), null);
 const evpnRandom = withRule(changingEvpn.config, 'rd', { mode: 'random', base: '65000', min: 1, max: 2 });
-assert.match(workspace.describeRouteRange(evpnRandom), /Type 2 · RD 按随机规则生成/);
+assert.match(workspace.describeRouteRange(evpnRandom), /^Type 2 .* → Type 2 .* · RD 按随机规则生成$/);
 assert.ok(!workspace.describeRouteNlri(evpnRandom).includes('undefined'));
 assert.ok(workspace.validateRouteConfig({ ...evpnRandom, ipAddress: '255.255.255.255' }).count);
 

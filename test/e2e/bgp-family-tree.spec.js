@@ -1,8 +1,7 @@
 const { test, expect } = require('../../scripts/e2e-support/electron-test');
 const { setupFeaturePagesE2e } = require('../../scripts/e2e-support');
 const registry = require('../../shared/bgpAttributes.json');
-const BgpConst = require('../../electron/const/bgpConst');
-const { iterateQpRouteIpInputs } = require('../../electron/utils/bgp/simulator/bgpRouteIpGenerator');
+const { collectBgpGeneratedRoutes } = require('../../electron/utils/bgp/simulator/bgpRouteGenerator');
 const {
     buildAttributeRuleContext,
     getGeneratedAttributeValues
@@ -12,7 +11,8 @@ const profiles = [
     { key: 'ipv6', family: 2, configKey: 'Ipv6UNCRouteConfig' },
     { key: 'ipv4-qp', family: 8, configKey: 'Ipv4QpRouteConfig' },
     { key: 'ipv6-qp', family: 9, configKey: 'Ipv6QpRouteConfig' },
-    { key: 'mvpn', family: 6, configKey: 'Ipv4MvpnRouteConfig' }
+    { key: 'ipv4-mvpn', family: 6, configKey: 'Ipv4MvpnRouteConfig' },
+    { key: 'ipv6-mvpn', family: 7, configKey: 'Ipv6MvpnRouteConfig' }
 ];
 const prefixFor = profile => `bgp-${profile.key}`;
 const generateButtonId = profile =>
@@ -41,6 +41,9 @@ async function groupId(page, profile) {
 async function selectRoot(page, profile) {
     await page.getByTestId(`${prefixFor(profile)}-tree-group-${await groupId(page, profile)}`).click();
 }
+async function selectNlri(page, profile) {
+    await page.getByTestId(`${prefixFor(profile)}-tree-nlri-${await groupId(page, profile)}`).click();
+}
 async function selectOption(page, testId, label) {
     await page.getByTestId(testId).click();
     await page.getByRole('option', { name: label, exact: true }).click();
@@ -50,7 +53,8 @@ async function mode(page, profile, label) {
 }
 async function addNode(page, profile, type) {
     const prefix = prefixFor(profile);
-    const section = registry.attributes.find(item => item.type === type).section || 'attributes';
+    const definition = registry.attributes.find(item => item.type === type);
+    const section = definition.editorSection || definition.section || 'attributes';
     await page.getByTestId(`${prefix}-tree-${section}-${await groupId(page, profile)}`).click({ button: 'right' });
     await expect(page.getByTestId(`${prefix}-${section === 'nlri' ? 'nlri' : 'attribute'}-context-menu`)).toBeVisible();
     await page.getByTestId(`${prefix}-add-attribute-button`).click();
@@ -60,6 +64,11 @@ async function addNode(page, profile, type) {
 }
 async function removeNode(page, profile, type) {
     const prefix = prefixFor(profile);
+    if (type === 'dqpn') {
+        await selectNlri(page, profile);
+        await page.getByTestId(`${prefix}-route-dqpn-remove`).click();
+        return;
+    }
     await page.getByTestId(`${prefix}-tree-attribute-${type}`).first().click({ button: 'right' });
     await page.getByTestId(`${prefix}-remove-attribute-button`).click();
 }
@@ -84,6 +93,7 @@ async function expectGeneratedCount(page, profile, count) {
         page.getByTestId(`${prefixFor(profile)}-group-context-menu`).locator('.nn-context-menu-meta')
     ).toHaveText(`已生成 ${count} 条`);
     await page.keyboard.press('Escape');
+    await selectNlri(page, profile);
 }
 async function groupAction(page, profile, action) {
     const prefix = prefixFor(profile);
@@ -117,8 +127,8 @@ test.describe('BGP family tree workspaces', () => {
             if (method === 'bgp.generateRoutes') {
                 const config = JSON.parse(JSON.stringify(args[0]));
                 payloads.push(config);
-                const paths = Number(config.nlriRules.find(rule => rule.type === 'addPath')?.count || 1);
-                const routeCount = Number(config.count) * paths;
+                const records = collectBgpGeneratedRoutes(config);
+                const routeCount = records.length;
                 generated.set(config.groupId, {
                     groupId: config.groupId,
                     groupName: config.groupName,
@@ -129,23 +139,10 @@ test.describe('BGP family tree workspaces', () => {
                 const rows = (controller.state.bgp.routes.get(config.addressFamily) || []).filter(
                     row => row.groupId !== config.groupId
                 );
-                const rangeInputs =
-                    config.ipGenerationMode === 'rangeIncrement'
-                        ? [...iterateQpRouteIpInputs(config, BgpConst.IP_TYPE.IPV6)]
-                        : null;
-                const rangeAttributes = rangeInputs ? buildAttributeRuleContext(config) : null;
                 rows.push(
-                    ...Array.from({ length: routeCount }, (_, index) => ({
-                        ...config,
-                        ip: config.prefix,
-                        mask: Number(config.mask),
-                        ...(rangeInputs
-                            ? {
-                                  ...rangeInputs[Math.floor(index / paths)],
-                                  ...getGeneratedAttributeValues(rangeAttributes, index)
-                              }
-                            : {}),
-                        pathId: index % paths,
+                    ...records.map((row, index) => ({
+                        ...row,
+                        groupId: config.groupId,
                         routeKey: `${config.groupId}:${index}`
                     }))
                 );
@@ -164,6 +161,29 @@ test.describe('BGP family tree workspaces', () => {
     });
     test.afterEach(async () => {
         if (harness) await harness.cleanup();
+    });
+
+    test('configures route reflection and aggregation attributes from the route tree', async ({ page }) => {
+        const profile = { key: 'ipv4', family: 1, configKey: 'Ipv4UNCRouteConfig' };
+        const field = key => page.getByTestId(`bgp-ipv4-attribute-${key}-input`);
+        await openPage(page, profile);
+        await addNode(page, profile, 'originatorId');
+        await field('value').fill('192.0.2.50');
+        await addNode(page, profile, 'clusterList');
+        await field('value').fill('192.0.2.20 192.0.2.10');
+        await addNode(page, profile, 'atomicAggregate');
+        await addNode(page, profile, 'aggregator');
+        await field('as').fill('4200000001');
+        await field('ip').fill('198.51.100.7');
+        await generate(page, profile);
+        await expect.poll(() => payloads.length).toBe(1);
+        const { attr } = getGeneratedAttributeValues(buildAttributeRuleContext(payloads[0]), 0);
+        expect(attr.pathAttributes.slice(-4)).toMatchObject([
+            { type: 'originatorId', value: '192.0.2.50' },
+            { type: 'clusterList', value: ['192.0.2.20', '192.0.2.10'] },
+            { type: 'atomicAggregate', value: true },
+            { type: 'aggregator', value: { as: 4200000001, ip: '198.51.100.7' } }
+        ]);
     });
 
     for (const definition of [
@@ -308,47 +328,52 @@ test.describe('BGP family tree workspaces', () => {
             last: '2001:db8:600:4::/64'
         }
     ]) {
-        test(`${profile.label} previews subnet ipStep and restores Count times ADD-PATH generation`, async ({
-            page
-        }) => {
+        test(`${profile.label} previews subnet strides and restores independent Path ID rules`, async ({ page }) => {
             const prefix = prefixFor(profile);
             await openPage(page, profile);
+            await selectNlri(page, profile);
+            await expect(page.getByRole('treeitem', { name: '生成设置' })).toHaveCount(0);
             await page.getByTestId(basicFieldId(profile, 'prefix')).fill(profile.prefix);
             await page.getByTestId(basicFieldId(profile, 'mask')).fill(profile.mask);
             await page.getByTestId(basicFieldId(profile, 'count')).fill('3');
-            await expect(page.getByTestId(basicFieldId(profile, 'ipStep'))).toHaveValue('1');
-            await page.getByTestId(basicFieldId(profile, 'ipStep')).fill('2');
-            const preview = page.getByTestId(`${prefix}-route-range-preview`);
-            await expect(preview).toContainText(profile.first);
-            await expect(preview).toContainText(profile.last);
+            await expect(page.getByTestId(`${prefix}-route-prefix-step`)).toHaveValue('1');
+            await page.getByTestId(`${prefix}-route-prefix-step`).fill('2');
+            const preview = page.getByTestId(`${prefix}-nlri-preview`);
+            await expect(preview).toContainText(profile.first.split('/')[0]);
+            await expect(preview).toContainText(profile.last.split('/')[0]);
             await addNode(page, profile, 'addPath');
-            await page.getByTestId(`${prefix}-attribute-count-input`).fill('2');
-            await expect(preview).toContainText('3 个前缀 × 2 条路径 = 6 条路由');
+            await page.getByTestId(`${prefix}-route-pathId-advanced`).click();
+            await page.getByTestId(`${prefix}-route-pathId-cycle`).fill('2');
+            await expect(preview).toContainText('共 3 条');
             await page.getByTestId(`${prefix}-save-workspace-button`).click();
             await expect(page.locator('.workspace-save-state')).toContainText('已保存');
             const saved = harness.controller.state.bgp.configs.get(profile.configKey);
-            expect(saved.ipStep).toBe('2');
+            expect(saved.nlriPatterns.prefix.step).toBe('2');
             expect(saved.addressFamily).toBe(profile.family);
             await page.reload();
             await expect(page.getByTestId(generateButtonId(profile))).toBeEnabled();
-            await expect(page.getByTestId(basicFieldId(profile, 'ipStep'))).toHaveValue('2');
-            await expect(preview).toContainText(profile.first);
-            await expect(preview).toContainText(profile.last);
-            await expect(preview).toContainText('3 个前缀 × 2 条路径 = 6 条路由');
+            await expect(page.getByTestId(`${prefix}-route-prefix-step`)).toHaveValue('2');
+            await expect(preview).toContainText(profile.first.split('/')[0]);
+            await expect(preview).toContainText(profile.last.split('/')[0]);
+            await expect(preview).toContainText('共 3 条');
             await generate(page, profile);
-            await expectGeneratedCount(page, profile, 6);
-            expect(payloads.at(-1)).toMatchObject({ addressFamily: profile.family, ipStep: '2', count: '3' });
-            expect(payloads.at(-1).nlriRules.find(rule => rule.type === 'addPath').count).toBe('2');
+            await expectGeneratedCount(page, profile, 3);
+            expect(payloads.at(-1)).toMatchObject({
+                addressFamily: profile.family,
+                nlriPatterns: { prefix: { step: '2' } },
+                count: '3'
+            });
+            expect(payloads.at(-1).nlriRules.find(rule => rule.type === 'addPath').cycle).toBe('2');
 
             if (profile.family === 1) {
                 await groupAction(page, profile, 'copy');
-                await selectRoot(page, profile);
+                await selectNlri(page, profile);
                 await page.getByTestId(basicFieldId(profile, 'prefix')).fill('10.20.1.0');
                 await generate(page, profile);
-                await expectGeneratedCount(page, profile, 6);
+                await expectGeneratedCount(page, profile, 3);
                 expect(payloads).toHaveLength(2);
                 expect(generated.size).toBe(2);
-                await selectRoot(page, profile);
+                await selectNlri(page, profile);
                 await page.getByTestId(basicFieldId(profile, 'prefix')).fill('10.20.2.0');
                 await generate(page, profile);
                 await expect(page.locator('.nn-toast-error')).toContainText('重叠');
@@ -364,7 +389,9 @@ test.describe('BGP family tree workspaces', () => {
             const prefix = prefixFor(profile);
             await openPage(page, profile);
             await expect(page.locator('.advanced-config-button')).toHaveCount(0);
+            await selectRoot(page, profile);
             await page.getByTestId(`${prefix}-route-group-name`).fill(`Tree ${profile.key}`);
+            await selectNlri(page, profile);
             await page.getByTestId(`${prefix}-route-count-input`).fill('2');
             await page.getByTestId(`${prefix}-tree-attribute-med`).click();
             await mode(page, profile, '递增');
@@ -412,27 +439,36 @@ test.describe('BGP family tree workspaces', () => {
     }
 
     for (const profile of profiles.filter(item => item.key.includes('qp'))) {
-        test(`${profile.key} edits IP and DQPN growth independently and keeps BSID inside MP NLRI`, async ({
+        test(`${profile.key} edits IP and DQPN growth independently and edits the MP next hop BSID under Path Attributes`, async ({
             page
         }) => {
             const prefix = prefixFor(profile);
             await openPage(page, profile);
+            await selectNlri(page, profile);
             await expect(page.getByTestId(`${prefix}-route-routeGrowthMode-select`)).toHaveCount(0);
-            const ipMode = page.getByTestId(`${prefix}-route-ipGenerationMode-select`);
-            const ipStep = page.getByTestId(`${prefix}-route-ipStep-input`);
-            await expect(ipMode).toContainText('递增 IP');
+            const ipMode = page.getByTestId(`${prefix}-route-prefix-mode`);
+            const ipStep = page.getByTestId(`${prefix}-route-prefix-step`);
+            await expect(ipMode).toContainText('递增');
             await page.getByTestId(`${prefix}-route-count-input`).fill('3');
             await ipStep.fill('2');
-            await page.getByTestId(`${prefix}-tree-attribute-bsid`).click();
+            const bsid = page.getByTestId(`${prefix}-tree-attribute-bsid`);
+            await expect(bsid).toHaveAttribute('data-rule-section', 'attributes');
+            await removeNode(page, profile, 'bsid');
+            await addNode(page, profile, 'bsid');
+            await expect(bsid.locator('.tree-node-name')).toHaveText('MP Next Hop（BSID）');
+            await bsid.click();
             await mode(page, profile, '递增');
             await page.getByTestId(`${prefix}-attribute-start-input`).fill('2001:db8::a');
             await page.getByTestId(`${prefix}-attribute-step-input`).fill('1');
-            await expect(page.locator('.node-editor-breadcrumb')).toContainText('MP_REACH_NLRI');
+            await expect(page.locator('.node-editor-breadcrumb strong')).toHaveText(
+                'Path Attributes / MP Next Hop（BSID）'
+            );
 
-            await page.getByTestId(`${prefix}-tree-attribute-dqpn`).click();
-            await mode(page, profile, '固定值');
-            await page.getByTestId(`${prefix}-attribute-value-input`).fill('42');
-            await expect(page.getByTestId(`${prefix}-attribute-preview`).locator('code')).toHaveText([
+            await selectNlri(page, profile);
+            await expect(page.getByTestId(`${prefix}-tree-attribute-dqpn`)).toHaveCount(0);
+            await selectOption(page, `${prefix}-route-dqpn-mode`, '固定');
+            await page.getByTestId(`${prefix}-route-dqpn-value`).fill('42');
+            await expect(page.getByTestId(`${prefix}-nlri-preview`).locator('tbody tr td:last-child')).toHaveText([
                 '42',
                 '42',
                 '42'
@@ -443,15 +479,14 @@ test.describe('BGP family tree workspaces', () => {
             expect(Object.hasOwn(payloads.at(-1), 'routeGrowthMode')).toBe(false);
             expect(Object.hasOwn(payloads.at(-1), 'ipGenerationMode')).toBe(false);
 
-            await selectRoot(page, profile);
-            await selectOption(page, `${prefix}-route-ipGenerationMode-select`, '固定 IP');
-            await expect(ipStep).toHaveValue('0');
-            await expect(ipStep).toBeDisabled();
-            await page.getByTestId(`${prefix}-tree-attribute-dqpn`).click();
-            await mode(page, profile, '递增');
-            await page.getByTestId(`${prefix}-attribute-start-input`).fill('100');
-            await page.getByTestId(`${prefix}-attribute-step-input`).fill('3');
-            await expect(page.getByTestId(`${prefix}-attribute-preview`).locator('code')).toHaveText([
+            await selectNlri(page, profile);
+            await selectOption(page, `${prefix}-route-prefix-mode`, '固定');
+            await expect(ipStep).toHaveCount(0);
+            await selectNlri(page, profile);
+            await selectOption(page, `${prefix}-route-dqpn-mode`, '递增');
+            await page.getByTestId(`${prefix}-route-dqpn-start`).fill('100');
+            await page.getByTestId(`${prefix}-route-dqpn-step`).fill('3');
+            await expect(page.getByTestId(`${prefix}-nlri-preview`).locator('tbody tr td:last-child')).toHaveText([
                 '100',
                 '103',
                 '106'
@@ -464,15 +499,14 @@ test.describe('BGP family tree workspaces', () => {
             expect(Object.hasOwn(saved, 'ipGenerationMode')).toBe(false);
             await page.reload();
             await expect(page.getByTestId(`${prefix}-generate-routes-button`)).toBeEnabled();
-            await expect(ipMode).toContainText('固定 IP');
-            await expect(ipStep).toHaveValue('0');
-            await expect(ipStep).toBeDisabled();
+            await expect(ipMode).toContainText('固定');
+            await expect(ipStep).toHaveCount(0);
             await expect(page.getByTestId(`${prefix}-route-routeGrowthMode-select`)).toHaveCount(0);
             await page.screenshot({ path: test.info().outputPath('qp-fixed-ip.png'), fullPage: true });
-            await page.getByTestId(`${prefix}-tree-attribute-dqpn`).click();
-            await expect(page.getByTestId(`${prefix}-attribute-start-input`)).toHaveValue('100');
-            await expect(page.getByTestId(`${prefix}-attribute-step-input`)).toHaveValue('3');
-            await expect(page.getByTestId(`${prefix}-attribute-preview`).locator('code')).toHaveText([
+            await selectNlri(page, profile);
+            await expect(page.getByTestId(`${prefix}-route-dqpn-start`)).toHaveValue('100');
+            await expect(page.getByTestId(`${prefix}-route-dqpn-step`)).toHaveValue('3');
+            await expect(page.getByTestId(`${prefix}-nlri-preview`).locator('tbody tr td:last-child')).toHaveText([
                 '100',
                 '103',
                 '106'
@@ -486,9 +520,8 @@ test.describe('BGP family tree workspaces', () => {
                 step: '3'
             });
 
-            await selectRoot(page, profile);
-            await selectOption(page, `${prefix}-route-ipGenerationMode-select`, '递增 IP');
-            await expect(ipStep).toHaveValue('1');
+            await selectNlri(page, profile);
+            await selectOption(page, `${prefix}-route-prefix-mode`, '递增');
             await expect(ipStep).toBeEnabled();
             await ipStep.fill('2');
             await generate(page, profile);
@@ -516,17 +549,17 @@ test.describe('BGP family tree workspaces', () => {
         await page.getByTestId(`${prefix}-route-mask-input`).fill('64');
         const count = page.getByTestId(`${prefix}-route-count-input`);
         await count.fill('3');
-        await page.getByTestId(`${prefix}-tree-attribute-dqpn`).click();
-        await mode(page, profile, '固定值');
-        await page.getByTestId(`${prefix}-attribute-value-input`).fill('1');
-        await selectRoot(page, profile);
-        await page.getByTestId(`${prefix}-route-ipGenerationMode-select`).click();
+        await selectNlri(page, profile);
+        await selectOption(page, `${prefix}-route-dqpn-mode`, '固定');
+        await page.getByTestId(`${prefix}-route-dqpn-value`).fill('1');
+        await selectNlri(page, profile);
+        await page.getByTestId(`${prefix}-route-prefix-mode`).click();
         await expect(page.getByRole('option', { name: '随机 IP', exact: true })).toHaveCount(0);
         await page.getByRole('option', { name: '区间递增', exact: true }).click();
         const mask = page.getByTestId(`${prefix}-route-mask-input`);
         const rangeStart = page.getByTestId(`${prefix}-route-ipRangeStartBit-select`);
-        const ipStep = page.getByTestId(`${prefix}-route-ipStep-input`);
-        const preview = page.getByTestId(`${prefix}-route-range-preview`);
+        const ipStep = page.getByTestId(`${prefix}-route-prefix-step`);
+        const preview = page.getByTestId(`${prefix}-nlri-preview`);
         await expect(mask).toHaveValue('128');
         await expect(mask).toBeDisabled();
         await expect(rangeStart).toContainText('bit 112');
@@ -537,9 +570,9 @@ test.describe('BGP family tree workspaces', () => {
         for (const startBit of [64, 80, 92, 96, 112]) {
             await rangeStart.click();
             await page.getByRole('option', { name: new RegExp(`^bit ${startBit}[^0-9]`) }).click();
-            await expect(preview).toContainText(new RegExp(`bit ${startBit}.*127`));
-            await expect(preview).toContainText('2001:db8::1234:0/128');
-            await expect(preview).toContainText('2001:db8::1234:2/128');
+            await expect(rangeStart).toContainText(`bit ${startBit}`);
+            await expect(preview).toContainText('2001:db8::1234:0');
+            await expect(preview).toContainText('2001:db8::1234:2');
             await generate(page, profile);
             await expectGeneratedCount(page, profile, 3);
             expect(payloads.at(-1)).toMatchObject({
@@ -557,13 +590,14 @@ test.describe('BGP family tree workspaces', () => {
             });
         }
         await ipStep.fill('2');
-        await expect(preview).toContainText('2001:db8::1234:4/128');
+        await expect(preview).toContainText('2001:db8::1234:4');
         await generate(page, profile);
+        await expect.poll(() => payloads.at(-1)?.nlriPatterns?.prefix?.step).toBe('2');
         await expectGeneratedCount(page, profile, 3);
         const tableRows = page.getByTestId(`${prefix}-route-table`).locator('tbody tr');
         await expect(tableRows).toHaveCount(3);
         for (const [index, tail] of ['0', '2', '4'].entries()) {
-            await expect(tableRows.nth(index).locator('td').nth(0)).toHaveText(`2001:db8::1234:${tail}/128`);
+            await expect(tableRows.nth(index).locator('td').nth(0)).toHaveText(`2001:db8::1234:${tail}/128 · DQPN 1/8`);
             await expect(tableRows.nth(index).locator('td').nth(1)).toHaveText('1');
         }
         await page.getByTestId(`${prefix}-save-workspace-button`).click();
@@ -578,23 +612,23 @@ test.describe('BGP family tree workspaces', () => {
         expect(saved.nlriRules.find(rule => rule.type === 'dqpn')).toMatchObject({ mode: 'fixed', value: '1' });
         await page.reload();
         await expect(page.getByTestId(generateButtonId(profile))).toBeEnabled();
-        await expect(page.getByTestId(`${prefix}-route-ipGenerationMode-select`)).toContainText('区间递增');
+        await expect(page.getByTestId(`${prefix}-route-prefix-mode`)).toContainText('区间递增');
         await expect(rangeStart).toContainText('bit 112');
         await expect(mask).toHaveValue('128');
         await expect(mask).toBeDisabled();
         await expect(ipStep).toHaveValue('2');
         await expect(ipStep).toBeEnabled();
-        await expect(preview).toContainText(/bit 112.*127/);
-        await expect(preview).toContainText('2001:db8::1234:4/128');
+        await expect(rangeStart).toContainText('bit 112');
+        await expect(preview).toContainText('2001:db8::1234:4');
         await generate(page, profile);
         await expectGeneratedCount(page, profile, 3);
-        await expect(tableRows.nth(1).locator('td').nth(0)).toHaveText('2001:db8::1234:2/128');
+        await expect(tableRows.nth(1).locator('td').nth(0)).toHaveText('2001:db8::1234:2/128 · DQPN 1/8');
         await expect(tableRows.nth(1).locator('td').nth(1)).toHaveText('1');
         await page.screenshot({ path: test.info().outputPath('qp-ipv6-range-increment.png'), fullPage: true });
-        await page.getByTestId(`${prefix}-tree-attribute-dqpn`).click();
-        await expect(page.getByTestId(`${prefix}-attribute-mode-select`)).toContainText('固定值');
-        await expect(page.getByTestId(`${prefix}-attribute-value-input`)).toHaveValue('1');
-        await selectRoot(page, profile);
+        await selectNlri(page, profile);
+        await expect(page.getByTestId(`${prefix}-route-dqpn-mode`)).toContainText('固定');
+        await expect(page.getByTestId(`${prefix}-route-dqpn-value`)).toHaveValue('1');
+        await selectNlri(page, profile);
 
         const generatedPayloadCount = payloads.length;
         await ipStep.fill('1');
@@ -612,15 +646,16 @@ test.describe('BGP family tree workspaces', () => {
         await count.fill('2');
         await generate(page, profile);
         await expectGeneratedCount(page, profile, 2);
-        await expect(preview).toContainText('2001:db8::1234:fffe/128');
-        await expect(preview).toContainText('2001:db8::1234:ffff/128');
+        await expect(preview).toContainText('2001:db8::1234:fffe');
+        await expect(preview).toContainText('2001:db8::1234:ffff');
 
+        await selectNlri(page, profile);
         await count.fill('1');
-        for (const label of ['固定 IP', '递增 IP']) {
-            await selectOption(page, `${prefix}-route-ipGenerationMode-select`, label);
+        for (const label of ['固定', '递增']) {
+            await selectOption(page, `${prefix}-route-prefix-mode`, label);
             await expect(rangeStart).toHaveCount(0);
             await expect(mask).toBeEnabled();
-            await expect(ipStep).toBeVisible();
+            await expect(ipStep).toHaveCount(label === '固定' ? 0 : 1);
             await generate(page, profile);
             await expectGeneratedCount(page, profile, 1);
             expect(Object.hasOwn(payloads.at(-1), 'ipGenerationMode')).toBe(false);
@@ -638,8 +673,8 @@ test.describe('BGP family tree workspaces', () => {
         await openPage(page, profile);
         await page.getByTestId(`${prefix}-route-count-input`).fill('3');
         await addNode(page, profile, 'addPath');
-        await page.getByTestId(`${prefix}-attribute-count-input`).fill('2');
-        await expect(page.getByTestId(`${prefix}-tree-attribute-addPath`)).toHaveAttribute('data-rule-section', 'nlri');
+        await expect(page.getByTestId(`${prefix}-route-pathId-mode`)).toBeVisible();
+        await expect(page.getByTestId(`${prefix}-tree-attribute-addPath`)).toHaveCount(0);
         await addNode(page, profile, 'srv6');
         await expect(page.getByTestId(`${prefix}-tree-attribute-srv6`)).toHaveAttribute(
             'data-rule-section',
@@ -647,14 +682,14 @@ test.describe('BGP family tree workspaces', () => {
         );
         await expect(page.getByTestId(`${prefix}-attribute-endpointBehavior-select`)).toContainText('End.DT6');
         await page.getByTestId(`${prefix}-attribute-value-input`).fill('2001:db8:880::1');
-        await expect(page.getByTestId(`${prefix}-route-range-preview`)).toContainText('3 个前缀 × 2 条路径 = 6 条路由');
+        await expect(page.getByTestId(`${prefix}-route-range-preview`)).toContainText('3 条路由');
         await generate(page, profile);
-        await expectGeneratedCount(page, profile, 6);
+        await expectGeneratedCount(page, profile, 3);
         expect(payloads.at(-1).attributeRules.find(rule => rule.type === 'srv6').endpointBehavior).toBe(18);
     });
 
     test('MVPN exposes every type-specific NLRI and keeps Leaf identity separate from RD', async ({ page }) => {
-        const profile = profiles.at(-1);
+        const profile = profiles.find(item => item.key === 'ipv4-mvpn');
         const prefix = prefixFor(profile);
         await openPage(page, profile);
         const expectedFields = {
@@ -667,7 +702,7 @@ test.describe('BGP family tree workspaces', () => {
             7: ['rd', 'sourceAs', 'sourceIp', 'groupIp']
         };
         for (let type = 1; type <= 7; type++) {
-            await selectRoot(page, profile);
+            await selectNlri(page, profile);
             await page.getByTestId(`${prefix}-route-routeType-select`).click();
             await page.getByRole('option', { name: new RegExp(`^Type ${type} ·`) }).click();
             await page.getByTestId(`${prefix}-route-count-input`).fill('2');
@@ -693,8 +728,8 @@ test.describe('BGP family tree workspaces', () => {
         await generate(page, profile);
         await expect(page.locator('.nn-toast-error')).toContainText('NLRI 路由键重叠');
         expect(payloads).toHaveLength(1);
-        await page.getByTestId(`${prefix}-tree-attribute-dqpn`).last().click();
-        await page.getByTestId(`${prefix}-attribute-start-input`).fill('2');
+        await selectNlri(page, profile);
+        await page.getByTestId(`${prefix}-route-dqpn-start`).fill('2');
         await generate(page, profile);
         await expectGeneratedCount(page, profile, 1);
         expect(generated.size).toBe(2);

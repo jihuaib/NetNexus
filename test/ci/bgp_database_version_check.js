@@ -90,8 +90,30 @@ function verifyStoreResetAndPreservation() {
     const bytes = fs.readFileSync(current);
     assert.equal(resetDatabaseIfVersionChanged(current, version).reset, false);
     assert.deepEqual(fs.readFileSync(current), bytes, 'current-version checks must preserve the database');
+    // Older v7 databases predate SR Policy and result columns. Readers and the first
+    // writer must preserve the existing routes, groups, and attributes.
+    const old = new Database(current);
+    old.exec('DROP TABLE bgp_routes_ipv4_sr_policy');
+    old.exec('DROP TABLE bgp_routes_ipv6_sr_policy');
+    old.exec('ALTER TABLE bgp_route_groups DROP COLUMN result_columns');
+    old.close();
+    const reader = new BgpRouteSqliteStore({ dbPath: current, readOnly: true }).open();
+    try {
+        assert.deepEqual(reader.getRouteGroupRoutes('old-group'), snapshot.group);
+        assert.equal(reader.listRouteGroups()[0].resultColumns, undefined);
+        assert.equal(reader.db.pragma('table_info(bgp_routes_ipv4_sr_policy)').length, 0);
+        assert.equal(reader.db.pragma('table_info(bgp_routes_ipv6_sr_policy)').length, 0);
+    } finally {
+        reader.close();
+    }
     const currentStore = new BgpRouteSqliteStore(current).open();
     try {
+        assert.ok(currentStore.db.pragma('table_info(bgp_routes_ipv4_sr_policy)').length);
+        assert.ok(currentStore.db.pragma('table_info(bgp_routes_ipv6_sr_policy)').length);
+        assert.ok(
+            currentStore.db.pragma('table_info(bgp_route_groups)').some(column => column.name === 'result_columns')
+        );
+        assert.equal(currentStore.listRouteGroups()[0].resultColumns, undefined);
         assert.equal(currentStore.getStatus().routes, snapshot.status.routes);
         assert.deepEqual(currentStore.getRouteGroupRoutes('old-group'), snapshot.group);
         assert.deepEqual(Array.from(currentStore.iterateRoutes('0|2|1')), snapshot.ipv6);
@@ -121,6 +143,51 @@ function verifyStoreResetAndPreservation() {
         } finally {
             store.close();
         }
+    }
+}
+
+function verifySrPolicyFamilyUpgrade() {
+    const dbPath = path.join(directory, 'with-ipv6-policy.sqlite3');
+    const store = new BgpRouteSqliteStore(dbPath).open();
+    const group = (afi, endpoint, segments) => ({
+        addressFamily: afi === 1 ? BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY : BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
+        instanceKey: `0|${afi}|73`,
+        routes: [
+            {
+                route: { distinguisher: 1, color: 100, endpoint },
+                attr: {
+                    attributePolicy: 'configured',
+                    configuredAttributes: ['srPolicy'],
+                    pathAttributes: [{ type: 'srPolicy', value: { segments } }]
+                }
+            }
+        ]
+    });
+    let ipv6;
+    let ipv4;
+    try {
+        store.replaceRouteGroup('sr6', group(2, '2001:db8::1', ['2001:db8::2']));
+        ipv6 = store.getRouteGroupRoutes('sr6');
+        store.db.exec('DROP TABLE bgp_routes_ipv4_sr_policy');
+    } finally {
+        store.close();
+    }
+    const upgraded = new BgpRouteSqliteStore(dbPath).open();
+    try {
+        assert.deepEqual(upgraded.getRouteGroupRoutes('sr6'), ipv6);
+        upgraded.replaceRouteGroup('sr4', group(1, '192.0.2.1', [0, 16001]));
+        ipv4 = upgraded.getRouteGroupRoutes('sr4');
+    } finally {
+        upgraded.close();
+    }
+    const reopened = new BgpRouteSqliteStore({ dbPath, readOnly: true }).open();
+    try {
+        assert.equal(reopened.getStatus().routes, 2);
+        assert.deepEqual(reopened.getRouteGroupRoutes('sr6'), ipv6);
+        assert.deepEqual(reopened.getRouteGroupRoutes('sr4'), ipv4);
+        assert.deepEqual(ipv4[0].routeAttr.pathAttributes[0].value.segments, [0, 16001]);
+    } finally {
+        reopened.close();
     }
 }
 
@@ -204,6 +271,7 @@ function verifyWorkerStart() {
 try {
     verifyExactTargets();
     verifyStoreResetAndPreservation();
+    verifySrPolicyFamilyUpgrade();
     verifyFailuresPreserveData();
     verifyWorkerStart();
     console.log('BGP schema version reset, current/readonly preservation, startup and safe failure tests passed');

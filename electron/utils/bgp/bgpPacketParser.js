@@ -9,6 +9,8 @@
 const BgpConst = require('../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../ipUtils');
 const {
+    formatBgpRoutePrefix,
+    getNlriRouteAttributes,
     getIpTypeName,
     getBgpPacketTypeName,
     getBgpOpenCapabilityName,
@@ -16,16 +18,17 @@ const {
     getBgpSafiName,
     getBgpOpenRoleName,
     getBgpPathAttrTypeName,
+    isValidPathAttributeLength,
     getBgpOriginType,
-    getBgpAsPathTypeName,
     getBgpNotificationErrorName,
     getBgpAddPathTypeName
 } = require('./bgpUtils');
+const { parseAsPath } = require('./bgpAsPath');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../../shared/bgpCommunityParser');
 
 const bgpAddressFamily = require('./addressFamily');
+const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('./addressFamily/srPolicy');
 const MINIMUM_MESSAGE_LENGTHS = { 1: 29, 2: 23, 3: 21, 4: 19, 5: 23 };
-const FIXED_ATTRIBUTE_LENGTHS = { 1: [1], 3: [4], 4: [4], 5: [4], 6: [0], 7: [6, 8], 18: [8], 35: [4] };
 
 const LABEL_UNICAST_ADD_PATH_INFERRED_WARNING =
     'label-unicast ADD-PATH is inferred from same-AFI unicast capability; Peer Up did not advertise ADD-PATH for label-unicast';
@@ -618,6 +621,25 @@ function parseUpdateMessage(buffer, context) {
     position = nextPosition;
     annotateEvpnPathAttributes(pathAttributes);
     const attributeErrors = [...pathAttributeErrors];
+    const srPolicyAnnounced = pathAttributes.some(
+        ({ mpReach }) =>
+            [BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_AFI_TYPE.AFI_IPV6].includes(mpReach?.afi) &&
+            mpReach.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY &&
+            mpReach.nlri.length > 0
+    );
+    if (srPolicyAnnounced) {
+        const tunnels = pathAttributes.flatMap(attr => attr.tunnelEncapsulation?.tlvs || []);
+        if (tunnels.length !== 1 || tunnels[0].tunnelType !== SR_POLICY_TUNNEL_TYPE) {
+            attributeErrors.push('SR Policy requires a single Type 15 tunnel');
+        }
+        const hasTarget = pathAttributes.some(
+            attr =>
+                attr.communities?.some(community => community.value === 0xffffff02) ||
+                attr.extCommunities?.some(community => community.type === 1 && community.subType === 2)
+        );
+        if (!hasTarget)
+            attributeErrors.push('SR Policy requires NO_ADVERTISE or an IPv4 address-specific Route Target');
+    }
     const attributeWarnings = [];
     pathAttributes.forEach(attr => {
         if (attr.valid === false && Array.isArray(attr.errors)) {
@@ -660,7 +682,6 @@ function parseUpdateMessage(buffer, context) {
 function parsePathAttributes(buffer, startPosition, endPosition, context) {
     let position = startPosition;
     const pathAttributes = [];
-    const asnSize = (context && context.asnSize) || 4;
     const errors = [];
     if (endPosition > buffer.length || startPosition > endPosition) {
         return { pathAttributes, nextPosition: buffer.length, errors: ['Path attribute section is truncated'] };
@@ -707,7 +728,7 @@ function parsePathAttributes(buffer, startPosition, endPosition, context) {
             length: attributeLength,
             value: attributeValue
         };
-        if (FIXED_ATTRIBUTE_LENGTHS[typeCode] && !FIXED_ATTRIBUTE_LENGTHS[typeCode].includes(attributeLength)) {
+        if (!isValidPathAttributeLength(typeCode, attributeLength)) {
             attribute.valid = false;
             attribute.errors = [`Invalid attribute length ${attributeLength}`];
             pathAttributes.push(attribute);
@@ -735,22 +756,10 @@ function parsePathAttributes(buffer, startPosition, endPosition, context) {
             }
             case BgpConst.BGP_PATH_ATTR.AS_PATH:
             case BgpConst.BGP_PATH_ATTR.AS4_PATH: {
-                // AS_PATH
-                // Heuristic to detect ASN size if not provided
-                let parsedPath = parseAsPath(
+                const parsedPath = parseAsPath(
                     attributeValue,
-                    typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH ? 4 : asnSize
+                    typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH ? 4 : context?.asnSize
                 );
-                if (
-                    typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH &&
-                    (!context || !context.asnSize) &&
-                    parsedPath.errors.length > 0
-                ) {
-                    // Standalone packet inspection has no BMP A bit. Validate all
-                    // segments rather than guessing from the first segment count.
-                    const legacyPath = parseAsPath(attributeValue, 2);
-                    if (legacyPath.errors.length === 0) parsedPath = legacyPath;
-                }
                 attribute.segments = parsedPath.segments;
                 attribute.valid = parsedPath.errors.length === 0;
                 attribute.errors = parsedPath.errors;
@@ -774,17 +783,26 @@ function parsePathAttributes(buffer, startPosition, endPosition, context) {
                 break;
             }
             case BgpConst.BGP_PATH_ATTR.ATOMIC_AGGREGATE: {
-                // ATOMIC_AGGREGATE
+                attribute.atomicAggregate = true;
                 break;
             }
             case BgpConst.BGP_PATH_ATTR.AGGREGATOR:
             case BgpConst.BGP_PATH_ATTR.AS4_AGGREGATOR: {
-                // AGGREGATOR
-                if (attributeValue.length >= 6) {
-                    const addressOffset = attributeValue.length === 8 ? 4 : 2;
-                    attribute.aggregatorAs =
-                        addressOffset === 4 ? attributeValue.readUInt32BE(0) : attributeValue.readUInt16BE(0);
-                    attribute.aggregatorIp = `${attributeValue[addressOffset]}.${attributeValue[addressOffset + 1]}.${attributeValue[addressOffset + 2]}.${attributeValue[addressOffset + 3]}`;
+                const asnBytes = attributeLength - 4;
+                attribute.aggregatorAs = attributeValue.readUIntBE(0, asnBytes);
+                attribute.aggregatorIp = ipv4BufferToString(attributeValue.subarray(asnBytes), BgpConst.IP_HOST_LEN);
+                break;
+            }
+            case BgpConst.BGP_PATH_ATTR.ORIGINATOR_ID: {
+                attribute.originatorId = ipv4BufferToString(attributeValue, BgpConst.IP_HOST_LEN);
+                break;
+            }
+            case BgpConst.BGP_PATH_ATTR.CLUSTER_LIST: {
+                attribute.clusterList = [];
+                for (let offset = 0; offset < attributeLength; offset += 4) {
+                    attribute.clusterList.push(
+                        ipv4BufferToString(attributeValue.subarray(offset, offset + 4), BgpConst.IP_HOST_LEN)
+                    );
                 }
                 break;
             }
@@ -888,55 +906,6 @@ function parseRouteRefreshMessage(buffer) {
 }
 
 /**
- * Parse AS_PATH attribute
- * @param {Buffer} buffer - AS_PATH attribute value
- * @param {number} asnSize - 2 or 4 byte ASNs
- * @returns {Array} Array of AS path segments
- */
-function parseAsPath(buffer, asnSize = 4) {
-    const segments = [];
-    const errors = [];
-    let position = 0;
-
-    while (position < buffer.length) {
-        if (position + 2 > buffer.length) {
-            errors.push('AS_PATH segment header is truncated');
-            break;
-        }
-        const segmentType = buffer[position];
-        const segmentLength = buffer[position + 1];
-        position += 2;
-        if (segmentType < 1 || segmentType > 4 || segmentLength === 0) {
-            errors.push('AS_PATH segment type or count is invalid');
-            break;
-        }
-        if (position + segmentLength * asnSize > buffer.length) {
-            errors.push('AS_PATH segment value is truncated');
-            break;
-        }
-
-        const asNumbers = [];
-        for (let i = 0; i < segmentLength; i++) {
-            if (position + asnSize > buffer.length) break;
-            if (asnSize === 4) {
-                asNumbers.push(buffer.readUInt32BE(position));
-            } else {
-                asNumbers.push(buffer.readUInt16BE(position));
-            }
-            position += asnSize;
-        }
-
-        segments.push({
-            type: segmentType,
-            typeName: getBgpAsPathTypeName(segmentType),
-            asNumbers
-        });
-    }
-
-    return { segments, errors };
-}
-
-/**
  * Parse COMMUNITIES attribute
  * @param {Buffer} buffer - COMMUNITIES attribute value
  * @returns {Array} Array of community values
@@ -1032,7 +1001,8 @@ function parseTunnelEncapsulationAttribute(buffer) {
         tlvs.push({
             ...bgpAddressFamily.buildBgpTunnelEncapsulation(tunnelType, 'tunnel-encapsulation-attribute'),
             length,
-            valueHex: value.toString('hex')
+            valueHex: value.toString('hex'),
+            ...(tunnelType === SR_POLICY_TUNNEL_TYPE ? { subTlvs: parseSrPolicySubTlvs(value, errors) } : {})
         });
     }
 
@@ -1526,6 +1496,12 @@ function parseMpReachNlri(buffer, context) {
     position += 1;
     if (position + nextHopLength + 1 > buffer.length) throw new Error('MP_REACH_NLRI next hop is truncated');
 
+    if (
+        [BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_AFI_TYPE.AFI_IPV6].includes(afi) &&
+        safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY &&
+        ![4, 16, 32].includes(nextHopLength)
+    )
+        throw new Error('Invalid SR Policy next-hop length');
     const nextHop = bgpAddressFamily.parseNextHop(buffer, position, nextHopLength, afi, safi);
 
     position += nextHopLength;
@@ -1591,61 +1567,17 @@ function parseMpUnreachNlri(buffer, context) {
     };
 }
 
-/**
- * Helper function to get a human-readable summary of a BGP packet
- * @param {Object} parsedPacket - The parsed BGP packet object
- * @returns {String} Human-readable summary
- */
-function isVariableLengthSummaryNlri(afi, safi) {
-    return (
-        safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN ||
-        safi === BgpConst.BGP_SAFI_TYPE.SAFI_FLOW_SPEC ||
-        (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS &&
-            (safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS || safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN))
-    );
-}
-
-function getBgpSummaryRouteLength(route, afi, safi) {
-    if (isVariableLengthSummaryNlri(afi, safi)) {
-        if (route.nlriLength !== undefined && route.nlriLength !== null) {
-            return route.nlriLength;
-        }
-        if (typeof route.rawNlri === 'string') {
-            return Math.ceil(route.rawNlri.length / 2);
-        }
-    }
-
-    return route.length;
-}
-
 function formatBgpSummaryRoute(route, afi, safi, indent, includePathId = true) {
-    if (route.dqpn !== undefined) {
-        return `${indent}- DIP:${route.prefix}/${route.length}, DQPN:=${route.dqpn}/${route.dqpnBits}`;
+    const prefix = formatBgpRoutePrefix({ afi: afi ?? 1, safi: safi ?? 1, nlriDetail: route });
+    const lines = [`${indent}- ${prefix}`];
+    if (includePathId && route.pathId) lines.push(`${indent}  Path ID: ${route.pathId}`);
+    for (const [name, value] of getNlriRouteAttributes(route, safi)) {
+        lines.push(`${indent}  ${name}: ${value}`);
     }
-
-    const pathId = includePathId && route.pathId !== undefined ? `${route.pathId} ` : '';
-    const details = [];
-
-    if (route.rd) {
-        details.push(`RD ${route.rd}`);
-    }
-    if (Array.isArray(route.labels) && route.labels.length > 0) {
-        details.push(
-            `Labels ${route.labels.map(label => label.display || `${label.label}${label.bottom ? '(BOS)' : ''}`).join(',')}`
-        );
-    }
-    if (Array.isArray(route.errors) && route.errors.length > 0) {
-        details.push(`Errors ${route.errors.join('; ')}`);
-    }
-    if (Array.isArray(route.warnings) && route.warnings.length > 0) {
-        details.push(`Warnings ${route.warnings.join('; ')}`);
-    }
-    if (route.valid === false && route.rawNlri) {
-        details.push(`Raw ${route.rawNlri}`);
-    }
-
-    const detailText = details.length > 0 ? ` (${details.join('; ')})` : '';
-    return `${indent}- ${pathId}${route.prefix}/${getBgpSummaryRouteLength(route, afi, safi)}${detailText}`;
+    if (route.errors?.length) lines.push(`${indent}  Errors: ${route.errors.join('; ')}`);
+    if (route.warnings?.length) lines.push(`${indent}  Warnings: ${route.warnings.join('; ')}`);
+    if (route.valid === false && route.rawNlri) lines.push(`${indent}  Raw: ${route.rawNlri}`);
+    return lines.join('\n');
 }
 
 function getBgpPacketSummary(parsedPacket) {
@@ -1747,6 +1679,12 @@ function getBgpPacketSummary(parsedPacket) {
                         summary += `: ${attr.nextHop}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.LOCAL_PREF) {
                         summary += `: ${attr.localPref}`;
+                    } else if (attr.aggregatorIp !== undefined) {
+                        summary += `: AS ${attr.aggregatorAs}, ${attr.aggregatorIp}`;
+                    } else if (attr.originatorId !== undefined) {
+                        summary += `: ${attr.originatorId}`;
+                    } else if (attr.clusterList) {
+                        summary += `: ${attr.clusterList.join(', ')}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.COMMUNITY) {
                         if (attr.communities) {
                             summary += `: ${attr.communities.map(c => c.display || c.formatted).join(' ')}`;

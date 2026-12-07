@@ -1,20 +1,18 @@
 import ipaddr from 'ipaddr.js';
 import registry from '../../../shared/bgpAttributes.json';
+import nlriSequence from '../../../shared/bgpNlriSequence.js';
 import extendedCommunity from '../../../shared/bgpExtendedCommunities.js';
 import routeDistinguisher from '../../../shared/bgpRouteDistinguisher.js';
+import routerIdentifiers from '../../../shared/bgpRouterIdentifiers.js';
 import attributeConditions from '../../../shared/bgpAttributeConditions.js';
 import evpnSrv6 from '../../../shared/bgpEvpnSrv6.js';
 import { BGP_ADDR_FAMILY } from '../../const/bgpConst';
 
 const { normalizeExtendedCommunities, getExtendedCommunityValueRange } = extendedCommunity;
-const {
-    normalizeRouteDistinguisher,
-    parseRouteDistinguisher,
-    composeRouteDistinguisher,
-    getRouteDistinguisherValueRange
-} = routeDistinguisher;
+const { normalizeRouterId, normalizeClusterList, normalizeAggregator } = routerIdentifiers;
+const { normalizeRouteDistinguisher, parseRouteDistinguisher } = routeDistinguisher;
 const { matchesCondition, isAttributeApplicable, isAttributeRequired } = attributeConditions;
-const { isEvpnPerEs, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = evpnSrv6;
+const { isEvpnPerEsTemplate: isEvpnPerEs, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = evpnSrv6;
 
 export const ATTRIBUTE_CATALOG = registry.attributes;
 export const ATTRIBUTE_MODES = registry.modes;
@@ -52,7 +50,24 @@ export const isAttributeRuleRequired = (rule, config) => isAttributeRequired(def
 export function isMpNlriEncoding(config) {
     return Number(config.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || config.nlriEncoding === 'mpReach';
 }
+export function isRouteRuleVisible(rule, config) {
+    const definition = definitionFor(rule.type) || {};
+    return isAttributeApplicable(definition, config) && (!definition.requiresMpReach || isMpNlriEncoding(config));
+}
 export const getRuleSection = rule => definitionFor(rule?.type)?.section || 'attributes';
+export function getRuleEditorSection(rule, config) {
+    const definition = definitionFor(rule.type);
+    if (definition?.editorSection) return definition.editorSection;
+    // EVPN service SIDs use Prefix-SID. IMET puts its label/VNI in PMSI Tunnel.
+    if (['srv6L2', 'srv6L3'].includes(rule.type)) return 'attributes';
+    if (
+        Number(config.addressFamily) === BGP_ADDR_FAMILY.L2VPN_EVPN &&
+        Number(config.routeType) === 3 &&
+        ['label', 'vni'].includes(rule.type)
+    )
+        return 'attributes';
+    return definition?.section || 'attributes';
+}
 export const getRouteTreeRules = config => [...(config.nlriRules || []), ...(config.attributeRules || [])];
 function getDefaultRules(addressFamily, section) {
     return ATTRIBUTE_CATALOG.filter(
@@ -89,7 +104,21 @@ export function normalizeAttributeRules(rules) {
 export function normalizeRouteRuleSections(config) {
     const attributeRules = (config.attributeRules || []).filter(rule => getRuleSection(rule) === 'attributes');
     const nlriRules = (config.nlriRules || []).filter(rule => getRuleSection(rule) === 'nlri');
-    return { ...config, attributeRules, nlriRules };
+    return normalizeAddPathConfig({ ...config, attributeRules, nlriRules });
+}
+export function normalizeAddPathConfig(config) {
+    const old = config.nlriRules?.find(
+        rule =>
+            rule.type === 'addPath' && rule.count !== undefined && rule.start === undefined && rule.value === undefined
+    );
+    if (!old) return config;
+    const { count, ...rule } = old;
+    const pathId = { ...definitionFor('addPath').default, ...rule, mode: 'increment', start: 0, step: 1, cycle: count };
+    return {
+        ...config,
+        nlriPatterns: { ...config.nlriPatterns, prefix: { repeat: count, ...config.nlriPatterns?.prefix } },
+        nlriRules: config.nlriRules.map(entry => (entry === old ? pathId : entry))
+    };
 }
 export function getAttributeRuleFields(rule, config = {}) {
     const fields = definitionFor(rule?.type)?.fields;
@@ -141,28 +170,19 @@ export function describeAttributeRule(rule) {
         : summary;
 }
 export function getGeneratedRouteCount(config) {
-    const total = getGeneratedPrefixCount(config) * getGeneratedPathCount(config);
-    return Number.isSafeInteger(total) ? total : 0;
-}
-export function getGeneratedPathCount(config) {
-    const rule = (config.nlriRules || []).find(
-        rule => rule.type === 'addPath' && isAttributeRuleApplicable(rule, config)
-    );
-    if (!rule) return 1;
-    const count = Number(rule.count);
-    return Number.isSafeInteger(count) && count >= 1 && count <= 0x100000000 ? count : 0;
-}
-export function getGeneratedPrefixCount(config) {
     const count = Number(config.count);
     return Number.isSafeInteger(count) && count >= 0 ? count : 0;
 }
-export function getAttributeResultColumns(config) {
-    const entries = getRouteTreeRules(config)
-        .filter(
-            rule =>
-                isAttributeRuleApplicable(rule, config) &&
-                (definitionFor(rule.type)?.treeGroup !== 'mpNlri' || isMpNlriEncoding(config))
-        )
+function formatAttributeValue(type, value) {
+    if (type === 'aggregator' && value) return `AS ${value.as} · ${value.ip}`;
+    if (type === 'atomicAggregate' && value === true) return '已携带';
+    return Array.isArray(value) ? value.join(' ') : value;
+}
+export function getAttributeResultColumns(
+    config,
+    rules = getRouteTreeRules(config).filter(rule => isRouteRuleVisible(rule, config))
+) {
+    const entries = rules
         .map(rule => ({ rule, column: definitionFor(rule.type)?.resultColumn }))
         .filter(entry => entry.column);
     const seenTypes = new Map();
@@ -185,7 +205,7 @@ export function getAttributeResultColumns(config) {
                     const instances = record.pathAttributes.filter(
                         item => item.type === rule.type || (rule.type === 'extendedCommunities' && item.type === 'rt')
                     );
-                    const instance = instances.find(item => item.ruleId === rule.id) || instances[ordinal];
+                    const instance = (rule.id && instances.find(item => item.ruleId === rule.id)) || instances[ordinal];
                     text = instance?.type === 'rt' ? typedRouteTargets(instance.value) : instance?.value;
                 }
                 if (rule.type === 'extendedCommunities' && (text === undefined || text?.length === 0) && record?.rt) {
@@ -193,7 +213,7 @@ export function getAttributeResultColumns(config) {
                 }
                 if (text === null || text === undefined || text === '') return '—';
                 const option = column.options?.find(item => String(item.value) === String(text));
-                const value = Array.isArray(text) ? text.join(' ') : text;
+                const value = formatAttributeValue(rule.type, text);
                 return option?.label ?? (value === '' ? '—' : value);
             }
         };
@@ -208,16 +228,12 @@ export function compileRouteRulePayload(config, group = {}) {
     return clone({
         ...Object.fromEntries(Object.keys(registry.route.defaults).map(key => [key, config[key]])),
         ...(group.id ? { groupId: group.id, groupName: group.name } : {}),
+        ...(config.nlriPatterns ? { nlriPatterns: config.nlriPatterns } : {}),
+        ...(config.nlriSeed !== undefined ? { nlriSeed: config.nlriSeed } : {}),
         ...(config.rd !== undefined ? { rd: config.rd } : {}),
-        nlriRules: (config.nlriRules || [])
-            .filter(
-                rule =>
-                    isAttributeRuleApplicable(rule, config) &&
-                    (definitionFor(rule.type)?.treeGroup !== 'mpNlri' || isMpNlriEncoding(config))
-            )
-            .map(withoutToggle),
+        nlriRules: (config.nlriRules || []).filter(rule => isRouteRuleVisible(rule, config)).map(withoutToggle),
         attributeRules: (config.attributeRules || [])
-            .filter(rule => isAttributeRuleApplicable(rule, config))
+            .filter(rule => isRouteRuleVisible(rule, config))
             .map(withoutToggle)
     });
 }
@@ -268,11 +284,14 @@ function ipString(number, bits) {
 function boundsFor(rule, definition) {
     if (definition.valueType === 'extendedCommunity')
         return getExtendedCommunityValueRange(rule.base ?? definition.default.base);
-    if (definition.valueType === 'rd') return getRouteDistinguisherValueRange(rule.base);
     return [definition.validation?.min ?? 0, definition.validation?.max ?? 0xffffffff];
 }
 function checkValue(rule, value, definition, config = {}) {
     const kind = definition.valueType;
+    if (kind === 'atomicAggregate') return true;
+    if (kind === 'aggregator') return normalizeAggregator(rule);
+    if (kind === 'originatorId') return normalizeRouterId(value);
+    if (kind === 'clusterList') return normalizeClusterList(value);
     if (kind === 'rd') {
         const rd = normalizeRouteDistinguisher(value);
         if (
@@ -354,7 +373,11 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
     try {
         const definition = definitionFor(rule.type);
         if (!definition) throw new Error('不支持的属性类型');
-        if (rule.type === 'addPath') return String(index % integer(rule.count, 1, 0x100000000));
+        if (nlriSequence.isNlriSequenceRule(rule.type)) {
+            const count = Math.max(index + 1, getGeneratedRouteCount(config));
+            const field = nlriSequence.compileNlriRule(rule, config, count);
+            return String(checkValue(rule, field.at(index), definition, config));
+        }
         if (rule.mode === 'auto') {
             if (definition.autoValueKey)
                 return String(
@@ -377,23 +400,7 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
             if (!rule.values?.length) throw new Error('值列表为空');
             value = rule.values[index % rule.values.length];
         } else if (rule.mode === 'fixed') value = rule.value;
-        else if (definition.valueType === 'rd') {
-            const base = rule.base;
-            const bounds = boundsFor(rule, definition);
-            let assigned;
-            if (rule.mode === 'increment') {
-                assigned =
-                    BigInt(integer(rule.start, ...bounds)) +
-                    BigInt(index) * BigInt(integer(rule.step, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
-                if (assigned < BigInt(bounds[0]) || assigned > BigInt(bounds[1]))
-                    throw new Error(`RD 数值范围为 ${bounds[0]}–${bounds[1]}`);
-            } else {
-                const min = integer(rule.min, ...bounds);
-                const max = integer(rule.max, min, bounds[1]);
-                assigned = min + Math.floor(sample * (max - min + 1));
-            }
-            value = composeRouteDistinguisher(base, String(assigned));
-        } else if (definition.valueCountValidation) {
+        else if (definition.valueCountValidation) {
             const valueCount = integer(
                 rule.valueCount === undefined ? definition.default.valueCount : rule.valueCount,
                 definition.valueCountValidation.min,
@@ -463,7 +470,7 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
         const option = definition.fields?.fixed
             ?.find(field => field.key === 'value')
             ?.options?.find(item => String(item.value) === String(value));
-        return option?.label ?? ((Array.isArray(value) ? value.join(' ') : String(value ?? '')) || '空值');
+        return option?.label ?? (String(formatAttributeValue(rule.type, value) ?? '') || '空值');
     } catch (error) {
         if (throwErrors) throw error;
         return error.message;
@@ -473,7 +480,8 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
 export function validateAttributeRule(rule, config = {}) {
     try {
         const definition = definitionFor(rule.type);
-        if (!definition || (definition.modes.length && !definition.modes.includes(rule.mode)))
+        const oldPathCount = rule.type === 'addPath' && rule.count !== undefined && rule.value === undefined;
+        if (!definition || (!oldPathCount && definition.modes.length && !definition.modes.includes(rule.mode)))
             throw new Error('不支持的节点生成方式');
         if (
             rule.type === 'rd' &&
@@ -500,7 +508,8 @@ export function validateAttributeRule(rule, config = {}) {
                 throw new Error('SID 步长必须保持 Locator 和 Function 之后的位为 0');
         }
         previewAttributeRule(rule, 0, config, true);
-        previewAttributeRule(rule, Math.max(0, getGeneratedRouteCount(config) - 1), config, true);
+        const last = Math.max(0, getGeneratedRouteCount(config) - 1);
+        previewAttributeRule(rule, last, config, true);
         return '';
     } catch (error) {
         return error.message;

@@ -39,10 +39,10 @@ const {
     getDefaultNlriRules,
     normalizeAttributeRules,
     getRuleSection,
+    getRuleEditorSection,
     getRuleModeHelp,
     getAttributeResultColumns,
     getGeneratedRouteCount,
-    getGeneratedPrefixCount,
     isMpNlriEncoding,
     normalizeRouteRuleSections,
     compileRouteRulePayload
@@ -62,6 +62,19 @@ assert.deepEqual(
 assert.equal(getRuleSection(createAttributeRule('addPath')), 'nlri');
 assert.equal(getRuleSection(createAttributeRule('label')), 'nlri');
 assert.equal(getRuleSection(createAttributeRule('srv6')), 'attributes');
+for (const addressFamily of [8, 9]) {
+    const rule = createAttributeRule('dqpn', addressFamily);
+    assert.equal(getRuleEditorSection(rule, { addressFamily }), 'nlri');
+    const bsid = createAttributeRule('bsid', addressFamily);
+    assert.equal(getRuleEditorSection(bsid, { addressFamily }), 'attributes');
+    assert.equal(getRuleSection(bsid), 'nlri');
+    assert.deepEqual(ATTRIBUTE_CATALOG.find(entry => entry.type === 'dqpn').modes, [
+        'fixed',
+        'increment',
+        'random',
+        'list'
+    ]);
+}
 assert.equal(defaultGroup.config.nlriEncoding, 'auto');
 assert.equal(defaultGroup.config.ipStep, '1');
 assert.ok(
@@ -82,11 +95,11 @@ assert.ok(!labelGroup.config.attributeRules.some(rule => ['label', 'addPath'].in
 const labelPathConfig = {
     ...labelGroup.config,
     count: 3,
-    nlriRules: [...labelGroup.config.nlriRules, { ...createAttributeRule('addPath'), count: 2 }]
+    nlriRules: [...labelGroup.config.nlriRules, { ...createAttributeRule('addPath'), cycle: 2 }]
 };
-assert.equal(getGeneratedRouteCount(labelPathConfig), 6);
+assert.equal(getGeneratedRouteCount(labelPathConfig), 3);
 const labelPathPayload = compileRouteRulePayload(labelPathConfig);
-assert.ok(labelPathPayload.nlriRules.some(rule => rule.type === 'addPath' && rule.count === 2));
+assert.ok(labelPathPayload.nlriRules.some(rule => rule.type === 'addPath' && rule.cycle === 2));
 assert.ok(getAttributeResultColumns(labelPathConfig).some(column => column.key === 'pathId'));
 assert.deepEqual(
     Array.from(
@@ -95,6 +108,51 @@ assert.deepEqual(
     ),
     [0, 1, 0, 1, 0, 1]
 );
+const reflectorAndAggregateRules = [
+    createAttributeRule('atomicAggregate'),
+    { ...createAttributeRule('aggregator'), as: '4294967295', ip: '198.51.100.42' },
+    { ...createAttributeRule('originatorId'), value: '198.51.100.21' },
+    { ...createAttributeRule('clusterList'), value: '192.0.2.5\n192.0.2.1 192.0.2.5' }
+];
+const reflectorGroup = createIpv4RouteGroup('路由反射与聚合', { attributeRules: reflectorAndAggregateRules });
+const reflectorConfig = restoreIpv4RouteWorkspace(serializeIpv4RouteWorkspace([reflectorGroup], reflectorGroup.id))
+    .groups[0].config;
+const reflectorAttr = getGeneratedAttributeValues(
+    buildAttributeRuleContext(compileRouteRulePayload(reflectorConfig)),
+    0
+).attr;
+assert.deepEqual(
+    reflectorAttr.pathAttributes.map(attribute => attribute.value),
+    [true, { as: 4294967295, ip: '198.51.100.42' }, '198.51.100.21', ['192.0.2.5', '192.0.2.1', '192.0.2.5']]
+);
+const reflectorPreviews = reflectorAndAggregateRules.map(rule => previewAttributeRule(rule));
+assert.deepEqual(reflectorPreviews, [
+    '已携带',
+    'AS 4294967295 · 198.51.100.42',
+    '198.51.100.21',
+    '192.0.2.5 192.0.2.1 192.0.2.5'
+]);
+assert.deepEqual(
+    getAttributeResultColumns(reflectorConfig).map(column => column.customRender({ record: reflectorAttr })),
+    reflectorPreviews
+);
+const [, aggregatorRule, originatorRule, clusterRule] = reflectorAndAggregateRules;
+for (const rule of [
+    { ...aggregatorRule, as: 0 },
+    { ...aggregatorRule, as: 4294967296 },
+    { ...aggregatorRule, as: '6.5' },
+    { ...aggregatorRule, as: '1e3' },
+    { ...aggregatorRule, as: ['64512'] },
+    { ...aggregatorRule, ip: '192.0.2.256' },
+    { ...originatorRule, value: '2001:db8::1' },
+    { ...clusterRule, value: '' },
+    { ...clusterRule, value: [['192.0.2.1']] },
+    { ...clusterRule, value: '192.0.2.1 bad' },
+    { ...clusterRule, value: Array(16384).fill('192.0.2.1') }
+]) {
+    assert.ok(validateAttributeRule(rule));
+    assert.throws(() => buildAttributeRuleContext({ attributeRules: [rule] }));
+}
 const medDefinition = ATTRIBUTE_CATALOG.find(entry => entry.type === 'med');
 const previousDefault = medDefinition.default.value;
 medDefinition.default.value = 37;
@@ -104,10 +162,9 @@ const multiPathConfig = {
     ...defaultGroup.config,
     count: 5,
     nlriEncoding: 'mpReach',
-    nlriRules: [...defaultGroup.config.nlriRules, { ...createAttributeRule('addPath'), count: 2 }]
+    nlriRules: [...defaultGroup.config.nlriRules, { ...createAttributeRule('addPath'), cycle: 2 }]
 };
-assert.equal(getGeneratedRouteCount(multiPathConfig), 10);
-assert.equal(getGeneratedPrefixCount(multiPathConfig), 5);
+assert.equal(getGeneratedRouteCount(multiPathConfig), 5);
 assert.equal(compileRouteRulePayload(multiPathConfig).nlriEncoding, 'mpReach');
 assert.ok(getAttributeResultColumns(multiPathConfig).some(column => column.key === 'pathId'));
 assert.equal(
@@ -122,22 +179,16 @@ assert.deepEqual(
     Array.from({ length: 5 }, (_, index) => getGeneratedAttributeValues(pathContext, index).pathId),
     [0, 1, 0, 1, 0]
 );
-const pathRule = { ...createAttributeRule('addPath'), count: 3 };
-assert.equal(getGeneratedRouteCount({ ...multiPathConfig, nlriRules: [pathRule] }), 15);
+const pathRule = { ...createAttributeRule('addPath'), cycle: 3 };
+assert.equal(getGeneratedRouteCount({ ...multiPathConfig, nlriRules: [pathRule] }), 5);
 assert.equal(getGeneratedRouteCount({ ...multiPathConfig, nlriRules: [] }), 5);
 assert.deepEqual(
     [0, 1, 2, 3].map(index => previewAttributeRule(pathRule, index)),
     ['0', '1', '2', '0']
 );
-assert.ok(getAttributeRuleFields(pathRule).some(field => field.key === 'count'));
-assert.ok(getRuleModeHelp(pathRule).includes('Count ×'));
-assert.match(previewAttributeRule({ ...pathRule, count: 0 }), /范围/);
-assert.equal(getGeneratedRouteCount({ ...multiPathConfig, nlriRules: [{ ...pathRule, count: 0 }] }), 0);
-assert.equal(getGeneratedRouteCount({ ...multiPathConfig, count: Number.MAX_SAFE_INTEGER }), 0);
-assert.equal(
-    getGeneratedRouteCount({ ...multiPathConfig, count: 1, nlriRules: [{ ...pathRule, count: 4294967296 }] }),
-    4294967296
-);
+assert.ok(getAttributeRuleFields(pathRule).some(field => field.key === 'start'));
+assert.notEqual(validateAttributeRule({ ...pathRule, start: '4294967296' }, multiPathConfig), '');
+assert.equal(getGeneratedRouteCount({ ...multiPathConfig, count: Number.MAX_SAFE_INTEGER }), Number.MAX_SAFE_INTEGER);
 const groupPayload = compileRouteRulePayload(multiPathConfig, defaultGroup);
 assert.equal(groupPayload.groupId, defaultGroup.id);
 assert.equal(groupPayload.groupName, defaultGroup.name);
@@ -158,7 +209,10 @@ const workspace = {
             mask: 32,
             count: 3,
             nlriEncoding: 'mpReach',
-            nlriRules: [createAttributeRule('addPath')],
+            nlriRules: [
+                createAttributeRule('addPath'),
+                { ...createAttributeRule('mpNextHop'), mode: 'fixed', value: '192.0.2.9' }
+            ],
             attributeRules: [
                 {
                     ...createAttributeRule('asPath'),
@@ -176,6 +230,14 @@ const workspace = {
 };
 const config = workspace.groups[0].config;
 const context = buildAttributeRuleContext(compileRouteRulePayload(config), () => 0.5);
+assert.equal(
+    getRuleEditorSection(
+        config.nlriRules.find(rule => rule.type === 'mpNextHop'),
+        config
+    ),
+    'attributes'
+);
+assert.equal(getGeneratedAttributeValues(context, 0).mpNextHop, '192.0.2.9');
 assert.deepEqual(
     Object.fromEntries(
         Object.entries(getGeneratedAttributeValues(context, 0).attr).filter(([key]) =>
@@ -422,8 +484,8 @@ for (const [type, valueCountMax, prefix] of [
 
 const communityPathConfig = {
     ...defaultGroup.config,
-    count: 3,
-    nlriRules: [{ ...createAttributeRule('addPath'), count: 2 }]
+    count: 6,
+    nlriRules: [{ ...createAttributeRule('addPath'), cycle: 2 }]
 };
 for (const [type, base, max] of [
     ['communities', '65000', 65535],
@@ -578,12 +640,11 @@ for (const addressFamily of [1, 12]) {
         mask: 24,
         count: 3,
         ipStep: '2',
-        nlriRules: [{ ...createAttributeRule('addPath'), count: 3 }]
+        nlriRules: [{ ...createAttributeRule('addPath'), cycle: 3 }]
     });
     assert.deepEqual(validateRouteConfig(sparse.config), {});
     assert.equal(compileRouteRulePayload(sparse.config, sparse).ipStep, '2');
-    assert.equal(getGeneratedRouteCount(sparse.config), 9, 'IP step must not change Count × path count');
-    assert.equal(getGeneratedPrefixCount(sparse.config), 3);
+    assert.equal(getGeneratedRouteCount(sparse.config), 3, 'All fields share the group row count');
     assert.equal(describeIpv4RouteRange(sparse.config), '10.0.0.0/24 → 10.0.4.0/24 · 步长 2');
     const persisted = serializeIpv4RouteWorkspace([sparse], sparse.id);
     const reopened = restoreIpv4RouteWorkspace(persisted);

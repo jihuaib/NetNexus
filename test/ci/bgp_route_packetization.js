@@ -11,6 +11,8 @@ const BgpWorker = require(path.join(__dirname, '..', '..', 'electron', 'worker',
 const BgpConst = require(path.join(__dirname, '..', '..', 'electron', 'const', 'bgpConst.js'));
 const { parseBgpPacket } = require(path.join(__dirname, '..', '..', 'electron', 'utils', 'bgp', 'bgpPacketParser.js'));
 
+const { collectBgpGeneratedRoutes } = require('../../electron/utils/bgp/simulator/bgpRouteGenerator');
+
 const ROUTE_COUNT = 5000;
 const IPV4_UNICAST_ROUTES_PER_FULL_PACKET = 809;
 const IPV4_UNICAST_FULL_PACKET_LEN = 4096;
@@ -726,19 +728,33 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
         sendErrorResponse: (_messageId, msg) => assert.fail(msg)
     };
 
-    worker.generateRoutes('non-add-path-cross-persistence-batches', {
+    const config = {
         addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
         prefix: '10.130.0.1',
         mask: 32,
-        count: prefixCount,
+        count: prefixCount * 3 - 1,
         addPathEnabled: true,
         addPathCount: 3,
         customAttr: '',
         rt: ''
-    });
+    };
+    worker.generateRoutes('non-add-path-cross-persistence-batches', config);
+    const collected = collectBgpGeneratedRoutes(config);
+    assert.strictEqual(collected.length, config.count);
 
     const advertisedPrefixes = sentBuffers.flatMap(buffer => parseBgpPacket(buffer).nlri.map(route => route.prefix));
-    assert.strictEqual(instance.routeMap.size, prefixCount * 3, 'SQLite should retain every generated ADD-PATH path');
+    assert.strictEqual(instance.routeMap.size, prefixCount * 3 - 1, 'Count includes all ADD-PATH rows');
+    const tail = instance.routeMap.queryPrefix('10.130.3.232', { prefixLength: 32, pageSize: 3 }).list;
+    assert.deepStrictEqual(
+        tail.map(route => route.pathId).sort(),
+        [0, 1],
+        'last prefix retains the remaining two paths'
+    );
+    assert.deepStrictEqual(
+        collected.slice(-2).map(route => [route.ip, route.pathId]),
+        tail.map(route => [route.ip, route.pathId]),
+        'standalone and worker generation agree on the partial prefix'
+    );
     assert.strictEqual(
         advertisedPrefixes.length,
         prefixCount,

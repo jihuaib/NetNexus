@@ -8,52 +8,6 @@ on:
             - master
 
 jobs:
-    frr-bmp-e2e:
-        name: FRR BMP/BGP Interoperability E2E
-        runs-on: ubuntu-22.04
-        timeout-minutes: 30
-        env:
-            NODE_VERSION: '16.20.2'
-            FRR_BMP_ROUTES_PER_FAMILY: '1024'
-            NETNEXUS_SKIP_LIBYANG_BUILD: '1'
-
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v4
-
-            - name: Setup Node.js
-              uses: actions/setup-node@v4
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-
-            - name: Setup Python for native modules
-              uses: actions/setup-python@v5
-              with:
-                  python-version: '3.11'
-
-            - name: Install dependencies
-              run: npm ci
-
-            - name: Verify Docker
-              run: docker info
-
-            - name: Run FRR BMP interoperability E2E
-              run: npm run test:e2e:frr
-
-            - name: Install Playwright Chromium
-              timeout-minutes: 10
-              run: |
-                  for apt_source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list; do
-                      if [ -f "$apt_source" ]; then
-                          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$apt_source"
-                      fi
-                  done
-                  npx playwright install --with-deps chromium
-
-            - name: Run BGP/FRR route and page parity E2E
-              run: npm run test:e2e:bgp-frr
-
     e2e-macos:
         name: macOS arm64 Tests and Packaged E2E
         runs-on: macos-15

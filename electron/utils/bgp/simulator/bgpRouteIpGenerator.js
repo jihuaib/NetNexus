@@ -93,23 +93,10 @@ function normalizeRouteStep(routeStep) {
     return Math.max(1, Math.floor(step));
 }
 
-/**
- * Iterate generated IP networks without materializing the full list.
- * @param {number} routeType - IP_TYPE.IPV4 or IP_TYPE.IPV6
- * @param {string} routeIp - Starting IP address
- * @param {number} routeMask - Network mask
- * @param {number} routeCnt - Number of routes to generate
- * @param {Function} callback - Called with ({ ip, mask }, index)
- * @param {number} routeStep - Prefix step multiplier
- * @returns {number} Generated route count
- */
-function forEachGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, callback, routeStep = 1) {
+/** Iterate generated networks without materializing the full range. */
+function* iterateGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, routeStep = 1) {
     const count = normalizeRouteCount(routeCnt);
-    if (count === 0 || typeof callback !== 'function') {
-        return 0;
-    }
-
-    let generatedCount = 0;
+    if (!count) return;
     const stepMultiplier = normalizeRouteStep(routeStep);
 
     if (routeType === BgpConst.IP_TYPE.IPV4) {
@@ -129,8 +116,7 @@ function forEachGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, callba
             ];
             const ip = ipaddr.fromByteArray(bytes);
             const networkAddress = ipaddr.IPv4.networkAddressFromCIDR(`${ip}/${routeMask}`);
-            callback({ ip: networkAddress.toString(), mask: routeMask }, i);
-            generatedCount += 1;
+            yield { ip: networkAddress.toString(), mask: routeMask };
         }
     } else if (routeType === BgpConst.IP_TYPE.IPV6) {
         const baseAddress = ipaddr.parse(routeIp);
@@ -151,13 +137,18 @@ function forEachGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, callba
             }
             const ip = ipaddr.fromByteArray(bytes);
             const networkAddress = ipaddr.IPv6.networkAddressFromCIDR(`${ip}/${routeMask}`);
-            const index = Number(i);
-            callback({ ip: networkAddress.toString(), mask: routeMask }, index);
-            generatedCount += 1;
+            yield { ip: networkAddress.toString(), mask: routeMask };
         }
     }
+}
 
-    return generatedCount;
+function forEachGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, callback, routeStep = 1) {
+    if (typeof callback !== 'function') return 0;
+    let index = 0;
+    for (const route of iterateGeneratedRouteIp(routeType, routeIp, routeMask, routeCnt, routeStep)) {
+        callback(route, index++);
+    }
+    return index;
 }
 
 /**
@@ -177,4 +168,10 @@ function genRouteIps(routeType, routeIp, routeMask, routeCnt) {
     return routes;
 }
 
-module.exports = { genRouteIps, forEachGeneratedRouteIp, iterateQpRouteIpInputs, validateQpIpGenerationMode };
+module.exports = {
+    genRouteIps,
+    forEachGeneratedRouteIp,
+    iterateGeneratedRouteIp,
+    iterateQpRouteIpInputs,
+    validateQpIpGenerationMode
+};

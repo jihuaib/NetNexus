@@ -158,6 +158,7 @@ class HuaweiBmpLiveScenario {
                 af: instance.addrFamilyType,
                 afi: instance.afi,
                 safi: instance.safi,
+                addrFamilyName: instance.addrFamilyName,
                 isAddPath: instance.isAddPath === true,
                 addPathMap: instance.addPathMap || null,
                 vrfTableNames: instance.vrfTableNames,

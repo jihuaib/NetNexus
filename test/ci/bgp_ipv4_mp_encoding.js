@@ -210,7 +210,7 @@ async function main() {
         f.generate('mp-add-path-many-batches', {
             prefix: '10.60.0.1',
             mask: 32,
-            count: 3000,
+            count: 9000,
             nlriEncoding: 'mpReach',
             nlriRules: [
                 { type: 'mpNextHop', mode: 'auto' },
@@ -227,7 +227,7 @@ async function main() {
         assert.strictEqual(
             new Set(nlri.map(route => route.prefix)).size,
             3000,
-            'Count is the distinct prefix count, while each prefix has three paths'
+            '9,000 routes share 3,000 prefixes with three distinct Path IDs each'
         );
         assert.deepStrictEqual(
             nlri.slice(0, 3).map(route => route.pathId),

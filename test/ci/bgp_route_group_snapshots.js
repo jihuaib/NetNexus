@@ -61,7 +61,7 @@ function fixture(dbPath) {
                 addressFamily: family,
                 prefix: '10.20.0.1',
                 mask: 32,
-                count: 3,
+                count: 6,
                 nlriEncoding: 'mpReach',
                 nlriRules: [
                     { type: 'addPath', count: 2 },
@@ -116,7 +116,7 @@ async function main() {
             );
         }
         await f.generate('alpha');
-        assert.equal(f.rows().length, 6, 'Count is prefixes; ADD-PATH multiplies the number of paths');
+        assert.equal(f.rows().length, 6, 'Count is the total number of generated routes, including all Path IDs');
         assert.deepEqual(identities(f.rows()), [
             ['10.20.0.1', 0],
             ['10.20.0.1', 1],
@@ -143,7 +143,10 @@ async function main() {
                 { type: 'addPath', count: 2 },
                 { type: 'mpNextHop', mode: 'fixed', value: '192.0.2.201' }
             ],
-            attributeRules: [{ type: 'med', value: 100 }]
+            attributeRules: [
+                { type: 'med', value: 100 },
+                { type: 'med', value: 150 }
+            ]
         });
         assert.equal(withdrawn(f.packets()).length, 0, 'next-hop and attribute changes replace the same prefix paths');
         assert.deepEqual(identities(announced(f.packets())), identities(f.rows()));
@@ -152,6 +155,8 @@ async function main() {
         f.worker.getRouteGroupStates('states');
         assert.equal(f.responses.at(-1).data.groups[0].routeCount, 6);
         assert.equal(f.responses.at(-1).data.groups[0].groupName, 'Group alpha');
+        const originalColumns = { rules: ['addPath', 'mpNextHop', 'med', 'med'] };
+        assert.deepEqual(f.responses.at(-1).data.groups[0].resultColumns, originalColumns);
         const before = f.instance.routeStore.getRouteGroupRoutes('alpha');
         f.sent.length = 0;
         await assert.rejects(
@@ -171,6 +176,7 @@ async function main() {
         );
         assert.deepEqual(f.instance.routeStore.getRouteGroupRoutes('alpha'), before);
         assert.equal(f.sent.length, 0, 'late candidate validation must not withdraw the old snapshot');
+        assert.deepEqual(f.instance.routeStore.listRouteGroups()[0].resultColumns, originalColumns);
         await f.generate('alpha', {
             count: 2,
             nlriRules: [
@@ -201,6 +207,7 @@ async function main() {
         f.worker.getRouteGroupStates('reopen');
         assert.equal(f.responses.at(-1).data.groups[0].routeCount, 2);
         assert.equal(f.responses.at(-1).data.groups[0].groupId, 'alpha');
+        assert.deepEqual(f.responses.at(-1).data.groups[0].resultColumns, { rules: ['med'] });
         f.sent.length = 0;
         await f.worker.withdrawRouteGroup('draft-ignored', {
             groupId: 'alpha',
@@ -253,11 +260,11 @@ async function main() {
         f.peer.session.isAddPathSendEnabled = () => false;
         f.peer.session.localCapFlags &= ~BgpConst.BGP_CAP_FLAGS.ADD_PATH;
         f.sent.length = 0;
-        await f.generate('no-add-path', { count: 1, attributeRules: [], nlriRules: [{ type: 'addPath', count: 2 }] });
+        await f.generate('no-add-path', { count: 2, attributeRules: [], nlriRules: [{ type: 'addPath', count: 2 }] });
         assert.equal(announced(f.packets()).length, 1, 'a peer without ADD-PATH receives the selected path');
         f.sent.length = 0;
         await f.generate('no-add-path', {
-            count: 1,
+            count: 2,
             nlriEncoding: 'auto',
             attributeRules: [],
             nlriRules: [{ type: 'addPath', count: 2 }]
@@ -271,7 +278,7 @@ async function main() {
         assert.equal(f.packets().at(-1).nlri.length, 1);
         f.sent.length = 0;
         await f.generate('no-add-path', {
-            count: 1,
+            count: 2,
             attributeRules: [{ type: 'med', value: 100 }],
             nlriRules: [
                 { type: 'addPath', count: 2 },
@@ -301,7 +308,7 @@ async function main() {
         f.sent.length = 0;
         await f.generate('large', {
             prefix: '10.30.0.0',
-            count: 2050,
+            count: 4100,
             nlriRules: [{ type: 'addPath', count: 2 }],
             attributeRules: []
         });
@@ -356,19 +363,18 @@ async function main() {
         assert.equal(f.worker.routeStore, null);
 
         const huge = buildAttributeRuleContext({ count: 1, nlriRules: [{ type: 'addPath', count: 4294967296 }] });
-        assert.equal(huge.pathCount, 4294967296);
         assert.equal(huge.pathIds, undefined, 'Path IDs must not allocate an array');
         assert.equal(getGeneratedAttributeValues(huge, 4294967295).pathId, 0xffffffff);
         assert.throws(
             () =>
                 buildAttributeRuleContext({
-                    count: Number.MAX_SAFE_INTEGER,
+                    count: Number.MAX_SAFE_INTEGER + 1,
                     nlriRules: [{ type: 'addPath', count: 2 }]
                 }),
             /安全整数/
         );
         console.log(
-            'BGP group snapshot replacement, persisted ownership, collision rollback, exact identity, Count × paths, chunked wire updates, and mutation lifecycle tests passed'
+            'BGP group snapshot replacement, persisted ownership, collision rollback, exact identity, total Count and independent Path IDs, chunked wire updates, and mutation lifecycle tests passed'
         );
     } finally {
         f?.instance.routeStore.close();

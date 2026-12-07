@@ -99,6 +99,14 @@ contextBridge.exposeInMainWorld('bgpApi', {
     loadEvpnRouteConfig: () => ipcRenderer.invoke('bgp:loadEvpnRouteConfig'),
     generateEvpnRoutes: config => ipcRenderer.invoke('bgp:generateEvpnRoutes', config),
     deleteEvpnRoutes: config => ipcRenderer.invoke('bgp:deleteEvpnRoutes', config),
+    saveIpv4SrPolicyRouteConfig: config => ipcRenderer.invoke('bgp:saveIpv4SrPolicyRouteConfig', config),
+    loadIpv4SrPolicyRouteConfig: () => ipcRenderer.invoke('bgp:loadIpv4SrPolicyRouteConfig'),
+    generateIpv4SrPolicyRoutes: config => ipcRenderer.invoke('bgp:generateIpv4SrPolicyRoutes', config),
+    deleteIpv4SrPolicyRoutes: config => ipcRenderer.invoke('bgp:deleteIpv4SrPolicyRoutes', config),
+    saveIpv6SrPolicyRouteConfig: config => ipcRenderer.invoke('bgp:saveIpv6SrPolicyRouteConfig', config),
+    loadIpv6SrPolicyRouteConfig: () => ipcRenderer.invoke('bgp:loadIpv6SrPolicyRouteConfig'),
+    generateIpv6SrPolicyRoutes: config => ipcRenderer.invoke('bgp:generateIpv6SrPolicyRoutes', config),
+    deleteIpv6SrPolicyRoutes: config => ipcRenderer.invoke('bgp:deleteIpv6SrPolicyRoutes', config),
     // 配置相关
     saveBgpConfig: config => ipcRenderer.invoke('bgp:saveBgpConfig', config),
     loadBgpConfig: () => ipcRenderer.invoke('bgp:loadBgpConfig'),
@@ -153,6 +161,10 @@ contextBridge.exposeInMainWorld('bgpApi', {
     loadIpv4MvpnRouteConfig: () => ipcRenderer.invoke('bgp:loadIpv4MvpnRouteConfig'),
     generateIpv4MvpnRoutes: config => ipcRenderer.invoke('bgp:generateIpv4MvpnRoutes', config),
     deleteIpv4MvpnRoutes: config => ipcRenderer.invoke('bgp:deleteIpv4MvpnRoutes', config),
+    saveIpv6MvpnRouteConfig: config => ipcRenderer.invoke('bgp:saveIpv6MvpnRouteConfig', config),
+    loadIpv6MvpnRouteConfig: () => ipcRenderer.invoke('bgp:loadIpv6MvpnRouteConfig'),
+    generateIpv6MvpnRoutes: config => ipcRenderer.invoke('bgp:generateIpv6MvpnRoutes', config),
+    deleteIpv6MvpnRoutes: config => ipcRenderer.invoke('bgp:deleteIpv6MvpnRoutes', config),
 
     // RouteViews 导入
     selectMrtFile: () => ipcRenderer.invoke('bgp:selectMrtFile'),

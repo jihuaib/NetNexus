@@ -147,11 +147,13 @@ Session RIB 路由详情：
 
 ![BMP Session 路由详情](images/bmp/bmp-session-route-detail.png)
 
+Session 和 Loc-RIB 列表的“前缀”列按地址族拼装，使用与 BGP 模拟器相同的显示格式。例如，VPN 路由的前缀列显示 CIDR，RD 单独显示；QP 路由的前缀包括 CIDR 和 DQPN。打开路由详情即可看到完整前缀，在“NLRI / TLV”中还可以核对组成前缀的各字段。
+
 Session、Loc-RIB 和路由追踪共用固定高度的路由详情弹窗，保留以下四个页签：
 
 - **路由概览**：顶部保留地址族、路由身份和四个摘要卡片，分别展示路由状态、解析状态、路径状态信息和路由属性数量；下方以表格展示路由来源、RIB 阶段和观测生命周期，并保留 Path Marking 提示。
-- **BGP 属性**：以表格展示路径属性的解析值，包括路由来源、下一跳、本地优先级、MED、AS 路径、Community、聚合与隧道信息。标准 Community 保留原始数值并显示 NO_EXPORT、BLACKHOLE、GRACEFUL_SHUTDOWN 等约定名称与说明；普通数值的策略含义仍由运营者定义。扩展 Community 区分完整类型，解析 Route Target、Site of Origin、链路带宽、Color、封装、起源验证以及常用 EVPN 标记，并显示 MAC、迁移序号、标签、MTU 等字段。已保存的原始扩展团体也会按当前解码器展示；无法识别的值在原始数据中保留，不推断其策略含义。
-- **NLRI / TLV**：按地址族展示前缀、RD、MPLS 标签、EVPN 的 MAC/VNI、FlowSpec 匹配规则、BGP-LS 描述符和 Route Monitoring TLV。
+- **BGP 属性**：展示路径属性和随路由携带的附加字段。路径属性包括路由来源、下一跳、本地优先级、MED、AS 路径、Community、聚合与隧道信息。RD 单独列为路由区分符。附加字段按地址族展示，例如 MPLS 标签、VNI、Type 5 的网关和 Add-Path 的 Path ID。标准 Community 保留原始数值并显示 NO_EXPORT、BLACKHOLE、GRACEFUL_SHUTDOWN 等约定名称与说明；普通数值的策略含义仍由运营者定义。扩展 Community 区分完整类型，解析 Route Target、Site of Origin、链路带宽、Color、封装、起源验证以及常用 EVPN 标记，并显示 MAC、迁移序号、标签、MTU 等字段。已保存的原始扩展团体也会按当前解码器展示；无法识别的值在原始数据中保留，不推断其策略含义。
+- **NLRI / TLV**：按地址族展示前缀字段，例如 VPN 的 CIDR、EVPN 的 MAC/IP、FlowSpec 匹配规则和 BGP-LS 描述符。设备上报的 Route Monitoring TLV 单独列出。
 - **原始数据**：完整详情 JSON，进入该页签时才加载，保留原始字段和值。
 
 概览不再重复展示下一跳、本地优先级、MED 和 AS 路径，可在“BGP 属性”页签查看。来源与观测信息、BGP 属性和 NLRI / TLV 的解析明细使用表格，保留解析错误和告警；没有解码结果的原始字节不作为字段值展示。字段内不提供原始编码展开，完整 JSON 仍可在“原始数据”页签查看。
@@ -183,6 +185,10 @@ Session RIB 适合检查：
 ### Loc-RIB
 
 统一 Client 窗口中的“Loc-RIB”页签展示该客户端的 Local-RIB instance 和 Loc-RIB 路由。窗口只接收对应客户端的 BMP 更新批次；关闭后会立即退订。
+
+每个页签对应一张路由表中的一个地址族。页面和 CLI 的 `show bmp instance client-id <ID>` 使用同一份实例列表。Loc-RIB Peer Up 通过 MP 能力或 ADD-PATH 元组声明的地址族会立即列出，包括路由数为 0 的空表。后续从路由通告、撤回或 End-of-RIB 新发现的地址族也会列出。两端都显示后台根据 AFI 和 SAFI 生成的名称，例如 `IPv4 Encap`。标识无法识别时显示原始 AFI 和 SAFI 数值。
+
+页签里的 ADD-PATH 列表示设备上报这个 Loc-RIB 时是否在 NLRI 中携带 Path ID。GoBGP 联调环境会为所有 Loc-RIB 路由携带 Path ID，实际 BGP 邻居的 ADD-PATH 协商情况可在“BGP 会话”中查看。
 
 ![BMP 监控 BGP 路由](images/bmp/bmp-monitor-bgp-route.png)
 

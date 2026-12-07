@@ -1,8 +1,10 @@
 const BgpConst = require('../../const/bgpConst');
 const { encodeVpnNlri, encodeEvpnNlri, encodeVpnNextHop } = require('../../utils/bgp/simulator/bgpVpnEvpn');
+const { encodeSrPolicyNlri, encodeSrPolicyTunnel } = require('../../utils/bgp/addressFamily/srPolicy');
 const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
-const { rdStringToBytes, extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
+const { extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
+const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
 
 const logger = require('../../log/logger');
 const CommonUtils = require('../../utils/commonUtils');
@@ -14,21 +16,17 @@ const { encodeExtendedCommunities } = require('../../../shared/bgpExtendedCommun
 const MAX_PENDING_ROUTE_STREAM_ROUTES = 2000;
 const MAX_CONFIGURED_ATTRIBUTE_CACHE_ENTRIES = 64;
 
-function parseRouteAsPath(asPathStr, use4ByteAsn = true) {
-    if (!asPathStr || typeof asPathStr !== 'string') return null;
-    const asNumbers = asPathStr
-        .trim()
-        .split(/\s+/)
-        .map(asn => parseInt(asn, 10))
-        .filter(asn => !isNaN(asn));
-    if (asNumbers.length === 0) return null;
+function encodeAsSequence(asNumbers, use4ByteAsn) {
     const segments = [];
     for (let index = 0; index < asNumbers.length; index += 255) {
         const segment = asNumbers.slice(index, index + 255);
         segments.push(0x02, segment.length);
-        for (const asn of segment) segments.push(...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn)));
+        for (const asn of segment)
+            segments.push(
+                ...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn > 0xffff ? BgpConst.BGP_AS_TRANS : asn))
+            );
     }
-    return Buffer.from(segments);
+    return segments;
 }
 
 function parseRouteCommunities(communities) {
@@ -277,33 +275,37 @@ class BgpPeer {
         return origin;
     }
 
+    usesFourOctetAs() {
+        const local = this.session.localCapFlags;
+        // Offline encoders can supply just the effective local capability mask.
+        const remote = this.session.peerCapFlags ?? local;
+        return Boolean(local & remote & BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS);
+    }
+
     buildAsPathAttribute(routeAttr) {
         const prependLocalAs =
             this.session.peerType === BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP && routeAttr.prependLocalAs !== false;
-        if (routeAttr.asPath) {
-            const use4ByteAsn = CommonUtils.BIT_TEST(this.session.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS);
-            const outboundAsPath = prependLocalAs ? `${this.session.localAs} ${routeAttr.asPath}` : routeAttr.asPath;
-            const asPathBytes = parseRouteAsPath(outboundAsPath, use4ByteAsn);
-            if (asPathBytes) {
-                return this.buildPathAttribute(
-                    BgpConst.BGP_PATH_ATTR.AS_PATH,
-                    BgpConst.BGP_PATH_ATTR_FLAGS.TRANSITIVE,
-                    Array.from(asPathBytes)
-                );
-            }
-        }
+        const asNumbers = String(routeAttr.asPath || '')
+            .trim()
+            .split(/\s+/)
+            .map(token => parseInt(token, 10))
+            .filter(Number.isFinite);
+        if (prependLocalAs) asNumbers.unshift(Number(this.session.localAs));
 
-        if (prependLocalAs) {
-            return this.buildPathAttribute(BgpConst.BGP_PATH_ATTR.AS_PATH, BgpConst.BGP_PATH_ATTR_FLAGS.TRANSITIVE, [
-                0x02,
-                0x01,
-                ...(CommonUtils.BIT_TEST(this.session.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS)
-                    ? writeUInt32(this.session.localAs)
-                    : writeUInt16(this.session.localAs))
-            ]);
+        const fourOctet = this.usesFourOctetAs();
+        const flags = BgpConst.BGP_PATH_ATTR_FLAGS;
+        const types = BgpConst.BGP_PATH_ATTR;
+        const path = this.buildPathAttribute(types.AS_PATH, flags.TRANSITIVE, encodeAsSequence(asNumbers, fourOctet));
+        if (!fourOctet && asNumbers.some(asn => asn > 0xffff)) {
+            path.push(
+                ...this.buildPathAttribute(
+                    types.AS4_PATH,
+                    flags.OPTIONAL | flags.TRANSITIVE,
+                    encodeAsSequence(asNumbers, true)
+                )
+            );
         }
-
-        return this.buildPathAttribute(BgpConst.BGP_PATH_ATTR.AS_PATH, BgpConst.BGP_PATH_ATTR_FLAGS.TRANSITIVE, []);
+        return path;
     }
 
     buildLocalPrefAttribute(routeAttr) {
@@ -415,6 +417,21 @@ class BgpPeer {
         throw new Error('NEXT_HOP自动模式需要IPv4本地地址或Router ID，请配置固定值');
     }
 
+    buildAggregatorAttribute({ as, ip }) {
+        const flags = BgpConst.BGP_PATH_ATTR_FLAGS.OPTIONAL | BgpConst.BGP_PATH_ATTR_FLAGS.TRANSITIVE;
+        const types = BgpConst.BGP_PATH_ATTR;
+        const address = ipToBytes(ip);
+        if (this.usesFourOctetAs())
+            return this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt32(as), ...address]);
+        if (as <= 0xffff) return this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt16(as), ...address]);
+
+        // RFC 6793 §4.2.2 preserves a non-mappable ASN across a two-octet peer.
+        return [
+            ...this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt16(BgpConst.BGP_AS_TRANS), ...address]),
+            ...this.buildPathAttribute(types.AS4_AGGREGATOR, flags, [...writeUInt32(as), ...address])
+        ];
+    }
+
     buildConfiguredPathAttribute(entry) {
         const flags = BgpConst.BGP_PATH_ATTR_FLAGS;
         const types = BgpConst.BGP_PATH_ATTR;
@@ -438,6 +455,14 @@ class BgpPeer {
                 return this.buildPathAttribute(types.MED, flags.OPTIONAL, writeUInt32(entry.value));
             case 'localPref':
                 return this.buildPathAttribute(types.LOCAL_PREF, flags.TRANSITIVE, writeUInt32(entry.value));
+            case 'atomicAggregate':
+                return this.buildPathAttribute(types.ATOMIC_AGGREGATE, flags.TRANSITIVE, []);
+            case 'aggregator':
+                return this.buildAggregatorAttribute(entry.value);
+            case 'originatorId':
+                return this.buildPathAttribute(types.ORIGINATOR_ID, flags.OPTIONAL, ipToBytes(entry.value));
+            case 'clusterList':
+                return this.buildPathAttribute(types.CLUSTER_LIST, flags.OPTIONAL, entry.value.flatMap(ipToBytes));
             case 'communities':
                 return this.buildPathAttribute(
                     types.COMMUNITY,
@@ -465,6 +490,8 @@ class BgpPeer {
                     bytes
                 );
             }
+            case 'srPolicy':
+                return Array.from(encodeSrPolicyTunnel(entry.value));
             case 'custom':
                 return Array.from(this.session.processCustomPkt(entry.value));
             case 'srv6':
@@ -490,6 +517,7 @@ class BgpPeer {
                 this.session.localAs,
                 this.session.peerType,
                 this.session.localCapFlags,
+                this.session.peerCapFlags,
                 this.session.localIp,
                 this.session.routerId,
                 this.instance.afi
@@ -512,6 +540,11 @@ class BgpPeer {
                         : []
                     : this.buildConfiguredPathAttribute(entry)
             );
+            if (
+                this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY &&
+                !routeAttr.configuredAttributes?.includes('localPref')
+            )
+                encoded.push(...this.buildLocalPrefAttribute({}));
             if (encoded.length <= BgpConst.BGP_MAX_PKT_SIZE) {
                 if (this.configuredAttributeEncodingCache.size >= MAX_CONFIGURED_ATTRIBUTE_CACHE_ENTRIES)
                     this.configuredAttributeEncodingCache.delete(
@@ -674,6 +707,8 @@ class BgpPeer {
 
     getMpReachNextHopBytes(route) {
         const routeAttr = this.getRouteAttr(route);
+        if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
+            return ipToBytes(route.mpNextHop || this.session.localIp);
         if (routeAttr.mrtMpNextHopBytes) return Array.from(Buffer.from(routeAttr.mrtMpNextHopBytes, 'hex'));
         if (
             [BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi) &&
@@ -689,6 +724,11 @@ class BgpPeer {
         }
         if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
             return Array.from(encodeVpnNextHop(route.mpNextHop || this.session.localIp, this.instance.afi));
+        }
+        if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
+            if (routeAttr.attributePolicy !== 'configured') return ipToBytes(this.session.localIp);
+            if (route.mpNextHop === undefined || route.mpNextHop === null) return [];
+            return ipToBytes(route.mpNextHop || this.session.localIp);
         }
         if (routeAttr.attributePolicy === 'configured') {
             if (route?.mpNextHop === undefined || route?.mpNextHop === null) return [];
@@ -706,14 +746,22 @@ class BgpPeer {
             return this.getIpv6NlriNextHopBytes(route.mpNextHop || this.session.localIp);
         }
 
-        if (
-            this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
-            this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
-        ) {
-            return ipToBytes(`${this.session.localIp}`);
-        }
-
         return ipToBytes(`${route.mpNextHop || this.session.localIp}`);
+    }
+
+    getFamilyNlriEncoder(withdraw = false) {
+        switch (this.instance.safi) {
+            case BgpConst.BGP_SAFI_TYPE.SAFI_VPN:
+                return route => encodeVpnNlri(route, this.instance.afi, { withdraw });
+            case BgpConst.BGP_SAFI_TYPE.SAFI_EVPN:
+                return encodeEvpnNlri;
+            case BgpConst.BGP_SAFI_TYPE.SAFI_MVPN:
+                return route => this.buildMvpnNlri(route);
+            case BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY:
+                return route => encodeSrPolicyNlri(route, this.instance.afi);
+            default:
+                return null;
+        }
     }
 
     buildMpReachNlriAttribute(routes, routeIndex, msgLen) {
@@ -748,49 +796,20 @@ class BgpPeer {
         // NLRI
         let nlriBuf = [];
 
-        if ([BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi)) {
+        const encodeNlri = this.getFamilyNlriEncoder();
+        if (encodeNlri) {
             while (routeIndex < routes.length) {
                 if (
                     routeIndex > firstRouteIndex &&
                     Buffer.from(this.getMpReachNextHopBytes(route)).toString('hex') !== nextHopKey
                 )
                     break;
-                const nlri =
-                    this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN
-                        ? encodeVpnNlri(route, this.instance.afi)
-                        : encodeEvpnNlri(route);
+                const nlri = encodeNlri(route);
                 if (msgLen + nlriBuf.length + nlri.length > BgpConst.BGP_MAX_PKT_SIZE) break;
                 nlriBuf.push(...nlri);
                 route = routes[++routeIndex];
             }
             attr.push(...nlriBuf);
-        } else if (
-            this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
-            this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
-        ) {
-            while (routeIndex < routes.length) {
-                if (
-                    routeIndex > firstRouteIndex &&
-                    Buffer.from(this.getMpReachNextHopBytes(route)).toString('hex') !== nextHopKey
-                )
-                    break;
-                const mvpnNlri = this.buildMvpnNlri(route);
-                if (msgLen + nlriBuf.length + mvpnNlri.length > BgpConst.BGP_MAX_PKT_SIZE) {
-                    if (nlriBuf.length > 0) {
-                        break;
-                    }
-                }
-                nlriBuf.push(...mvpnNlri);
-
-                routeIndex++;
-                if (routeIndex < routes.length) {
-                    route = routes[routeIndex];
-                } else {
-                    break;
-                }
-            }
-            attr.push(...nlriBuf);
-            msgLen += nlriBuf.length;
         } else if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
             // QP NLRI: [总长度][DQPN TLV][Prefix TLV]
             while (routeIndex < routes.length) {
@@ -898,38 +917,16 @@ class BgpPeer {
         // NLRI
         let route = routes[routeIndex];
 
-        if ([BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi)) {
+        const encodeNlri = this.getFamilyNlriEncoder(true);
+        if (encodeNlri) {
             const nlriBuf = [];
             while (routeIndex < routes.length) {
-                const nlri =
-                    this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN
-                        ? encodeVpnNlri(route, this.instance.afi, { withdraw: true })
-                        : encodeEvpnNlri(route);
+                const nlri = encodeNlri(route);
                 if (msgLen + nlriBuf.length + nlri.length > BgpConst.BGP_MAX_PKT_SIZE) break;
                 nlriBuf.push(...nlri);
                 route = routes[++routeIndex];
             }
             attr.push(...nlriBuf);
-        } else if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
-            let nlriBuf = [];
-            while (routeIndex < routes.length) {
-                const mvpnNlri = this.buildMvpnNlri(route);
-                if (msgLen + nlriBuf.length + mvpnNlri.length > BgpConst.BGP_MAX_PKT_SIZE) {
-                    if (nlriBuf.length > 0) {
-                        break;
-                    }
-                }
-                nlriBuf.push(...mvpnNlri);
-
-                routeIndex++;
-                if (routeIndex < routes.length) {
-                    route = routes[routeIndex];
-                } else {
-                    break;
-                }
-            }
-            attr.push(...nlriBuf);
-            msgLen += nlriBuf.length;
         } else if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
             // QP Withdraw NLRI: [总长度][DQPN TLV][Prefix TLV]
             let nlriBuf = [];
@@ -1159,15 +1156,25 @@ class BgpPeer {
             const withdrawnRoutesBuf = Buffer.alloc(2);
             withdrawnRoutesBuf.writeUInt16BE(0, 0);
 
-            const msgLen = BgpConst.BGP_HEAD_LEN + withdrawnRoutesBuf.length + 2; // 固定长度
+            // RFC 9830 section 2.1 requires mandatory attributes on SR Policy withdrawals as well.
+            const mandatory =
+                this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+                    ? [
+                          ...this.buildConfiguredPathAttribute({ type: 'origin', value: 0 }),
+                          ...this.buildAsPathAttribute({}),
+                          ...this.buildLocalPrefAttribute({})
+                      ]
+                    : [];
+            const msgLen = BgpConst.BGP_HEAD_LEN + withdrawnRoutesBuf.length + 2 + mandatory.length;
 
             // 构建路径属性
             const mpUnReachAttrResult = this.buildMpUnreachNlriAttribute(routes, msgLen, routeIndex);
 
             // 构建路径属性缓冲区
-            const pathAttrBuf = Buffer.alloc(mpUnReachAttrResult.attr.length + 2);
-            pathAttrBuf.writeUInt16BE(mpUnReachAttrResult.attr.length, 0);
-            pathAttrBuf.set(mpUnReachAttrResult.attr, 2);
+            const pathAttrBuf = Buffer.alloc(mandatory.length + mpUnReachAttrResult.attr.length + 2);
+            pathAttrBuf.writeUInt16BE(pathAttrBuf.length - 2, 0);
+            pathAttrBuf.set(mandatory, 2);
+            pathAttrBuf.set(mpUnReachAttrResult.attr, 2 + mandatory.length);
 
             // 构建消息头
             const bufHeader = this.session.buildBgpMessageHeader(
@@ -1223,8 +1230,7 @@ class BgpPeer {
             !this.session.isExtendedNextHopEnabled?.(this.instance.afi, this.instance.safi, 2)
         )
             return null;
-        if ([BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi))
-            return this.buildUpdateMpMsg.bind(this);
+        if (this.getFamilyNlriEncoder()) return this.buildUpdateMpMsg.bind(this);
 
         if (
             this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
@@ -1239,11 +1245,6 @@ class BgpPeer {
         } else if (
             this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 &&
             this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
-        ) {
-            return this.buildUpdateMpMsg.bind(this);
-        } else if (
-            this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
-            this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
         ) {
             return this.buildUpdateMpMsg.bind(this);
         } else if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST) {
@@ -1598,7 +1599,7 @@ class BgpPeer {
         if (withdrawnRoutes.length === 0) {
             return null;
         }
-        if ([BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi))
+        if (this.getFamilyNlriEncoder())
             return this.sendBuiltRouteLoop(withdrawnRoutes, this.buildWithdrawMpMsg.bind(this));
 
         if (
@@ -1626,11 +1627,6 @@ class BgpPeer {
         } else if (
             this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 &&
             this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
-        ) {
-            return this.sendBuiltRouteLoop(withdrawnRoutes, this.buildWithdrawMpMsg.bind(this));
-        } else if (
-            this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
-            this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
         ) {
             return this.sendBuiltRouteLoop(withdrawnRoutes, this.buildWithdrawMpMsg.bind(this));
         } else if (
@@ -1732,88 +1728,12 @@ class BgpPeer {
     }
 
     buildMvpnNlri(route) {
-        const type = route.routeType;
-        const bufferParts = [];
-
-        bufferParts.push(Buffer.from([type]));
-
-        const contentParts = [];
-
-        if (type !== BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD || !route.leafRouteKey)
-            contentParts.push(rdStringToBytes(route.rd));
-
-        switch (type) {
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.INTRA_AS_I_PMSI_AD: {
-                // Type 1
-                const ipBytes = ipToBytes(route.originatingRouterIp);
-                contentParts.push(Buffer.from(ipBytes));
-                break;
-            }
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.INTER_AS_I_PMSI_AD: {
-                // Type 2
-                const asBuf = Buffer.alloc(4);
-                asBuf.writeUInt32BE(
-                    this.getRouteAttr(route).attributePolicy === 'configured'
-                        ? route.sourceAs
-                        : route.sourceAs || this.session.localAs,
-                    0
-                );
-                contentParts.push(asBuf);
-                break;
-            }
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.S_PMSI_AD: {
-                // Type 3
-                const sourceBytes = ipToBytes(route.sourceIp);
-                const groupBytes = ipToBytes(route.groupIp);
-                const origIpBytes = ipToBytes(route.originatingRouterIp || this.session.localIp);
-
-                contentParts.push(Buffer.from([sourceBytes.length * 8]));
-                contentParts.push(Buffer.from(sourceBytes));
-                contentParts.push(Buffer.from([groupBytes.length * 8]));
-                contentParts.push(Buffer.from(groupBytes));
-                contentParts.push(Buffer.from(origIpBytes));
-                break;
-            }
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD: {
-                if (route.leafRouteKey) {
-                    contentParts.push(Buffer.from(route.leafRouteKey, 'hex'));
-                    contentParts.push(Buffer.from(ipToBytes(route.originatingRouterIp)));
-                }
-                break;
-            }
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_ACTIVE_AD: {
-                // Type 5
-                const sourceBytes = ipToBytes(route.sourceIp);
-                const groupBytes = ipToBytes(route.groupIp);
-
-                contentParts.push(Buffer.from([sourceBytes.length * 8]));
-                contentParts.push(Buffer.from(sourceBytes));
-                contentParts.push(Buffer.from([groupBytes.length * 8]));
-                contentParts.push(Buffer.from(groupBytes));
-                break;
-            }
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.SHARED_TREE_JOIN: // Type 6
-            case BgpConst.BGP_MVPN_ROUTE_TYPE.SOURCE_TREE_JOIN: {
-                // Type 7
-                const asBuf = Buffer.alloc(4);
-                asBuf.writeUInt32BE(route.sourceAs || 0, 0);
-                contentParts.push(asBuf);
-
-                const sourceBytes = ipToBytes(route.sourceIp);
-                contentParts.push(Buffer.from([sourceBytes.length * 8]));
-                contentParts.push(Buffer.from(sourceBytes));
-                const groupBytes = ipToBytes(route.groupIp);
-                contentParts.push(Buffer.from([groupBytes.length * 8]));
-                contentParts.push(Buffer.from(groupBytes));
-                break;
-            }
-        }
-
-        const dataBuffer = Buffer.concat(contentParts);
-        bufferParts.push(Buffer.from([dataBuffer.length]));
-        bufferParts.push(dataBuffer);
-
-        return Buffer.concat(bufferParts);
+        const sourceAs =
+            route.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.INTER_AS_I_PMSI_AD &&
+            this.getRouteAttr(route).attributePolicy !== 'configured'
+                ? route.sourceAs || this.session.localAs
+                : route.sourceAs;
+        return encodeMvpnNlri(route, sourceAs, this.session.localIp);
     }
 }
 

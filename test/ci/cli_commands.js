@@ -193,13 +193,13 @@ const commandCases = [
     {
         id: 'show-bmp-instance',
         input: 'show bmp instance client-id 1',
-        includes: ['ipv4-unc', 'adj-rib-in'],
+        includes: ['IPv4 Unicast', 'adj-rib-in'],
         excludes: ['extraInstance']
     },
     {
         id: 'show-bmp-instance-filter',
         input: 'show bmp instance client-id 1 instance-id 1',
-        includes: ['ipv4-unc', 'adj-rib-in'],
+        includes: ['IPv4 Unicast', 'adj-rib-in'],
         excludes: ['extraInstance']
     },
     {
@@ -210,31 +210,31 @@ const commandCases = [
     {
         id: 'show-bmp-route-session',
         input: 'show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-session',
         input: 'show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in state all',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-session',
         input: 'show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in prefix 203.0.113.0/24',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-session',
         input: 'show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in state all prefix 203.0.113.0/24',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-session-key',
         input: `show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in route-key ${mockRoute.routeKey}`,
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'localPref', 'null|0:0']
     },
     {
@@ -246,7 +246,7 @@ const commandCases = [
     {
         id: 'show-bmp-route-session-state-key',
         input: `show bmp route client-id 1 session-id 1 af ipv4-unc rib adj-rib-in state all route-key ${mockRoute.routeKey}`,
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'localPref', 'null|0:0']
     },
     {
@@ -258,31 +258,31 @@ const commandCases = [
     {
         id: 'show-bmp-route-instance',
         input: 'show bmp route client-id 1 instance-id 1',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-instance',
         input: 'show bmp route client-id 1 instance-id 1 state all',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-instance',
         input: 'show bmp route client-id 1 instance-id 1 prefix 203.0.113.0/24',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-instance',
         input: 'show bmp route client-id 1 instance-id 1 state all prefix 203.0.113.0/24',
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'null|0:0']
     },
     {
         id: 'show-bmp-route-instance-key',
         input: `show bmp route client-id 1 instance-id 1 route-key ${mockRoute.routeKey}`,
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'localPref', 'null|0:0']
     },
     {
@@ -294,7 +294,7 @@ const commandCases = [
     {
         id: 'show-bmp-route-instance-state-key',
         input: `show bmp route client-id 1 instance-id 1 state all route-key ${mockRoute.routeKey}`,
-        includes: ['RouteKey', mockRoute.routeKey, 'ipv4-unc'],
+        includes: ['RouteKey', mockRoute.routeKey, 'IPv4 Unicast'],
         excludes: ['extraRoute', 'localPref', 'null|0:0']
     },
     {
@@ -1071,12 +1071,12 @@ async function runDynamicBmpParameterCase() {
             assertCompletionRows(
                 first,
                 [
-                    ['1', ['65100:11', 'ipv4-unc', 'State: 0']],
-                    ['2', ['65100:12', 'ipv6-unc', 'State: up']]
+                    ['1', ['65100:11', 'IPv4 Unicast', 'State: 0']],
+                    ['2', ['65100:12', 'IPv6 Unicast', 'State: up']]
                 ],
                 'client 1 instances'
             );
-            assertCompletionRows(second, [['1', ['65200:21', 'l2vpn-evpn']]], 'client 2 instances');
+            assertCompletionRows(second, [['1', ['65200:21', 'L2VPN EVPN']]], 'client 2 instances');
         }
         assert.strictEqual(first.dynamic, true, `${scope} must use dynamic completion`);
         assertParameterTypeRow(first, '<uint(1-65535)>', parameterDescription, `${scope} Tab`);
@@ -1190,6 +1190,52 @@ async function runDynamicBmpParameterCase() {
         'a legal manually entered ID must remain syntactically valid without a working provider'
     );
     console.log('[cli] dynamic BMP IDs, context, descriptions and live refresh passed.');
+}
+
+async function runLocRibFamilySelectionCase() {
+    const instances = [
+        { ...mockInstance },
+        { ...mockInstance, addrFamilyType: null, afi: 1, safi: 132 },
+        { ...mockInstance, addrFamilyType: null, routeScopes: [{ afi: 65001, safi: 200 }] },
+        { ...mockInstance, addrFamilyType: null, afi: 65001, safi: 201, addrFamilyName: 'Backend-supplied name' },
+        { ...mockInstance, addrFamilyType: BgpConst.BGP_ADDR_FAMILY.VPNV4 },
+        { ...mockInstance, addrFamilyType: null, afi: 2, safi: 128 }
+    ];
+    const routeQueries = [];
+    const bmpApp = createMockBmpApp({ routes: [], routeQueries });
+    bmpApp.queryBgpInstances = async () => success(instances);
+    const server = createServer({ bmpApp });
+    const session = createSession();
+    await server.executeLine(session, 'show bmp instance client-id 1');
+    const families = [
+        'IPv4 Unicast',
+        'IPv4 Route Target Constraints (RTC)',
+        'AFI 65001 / SAFI 200',
+        'Backend-supplied name',
+        'VPNV4',
+        'VPNV6'
+    ];
+    assertText(session.readOutput(), families, 'Loc-RIB table names');
+    instances.reverse();
+    const completion = await server.getCompletion(session, 'show bmp route client-id 1 instance-id ');
+    for (const [index, family] of families.entries()) {
+        const id = String(index + 1);
+        assert.ok(completion.rows.some(row => row.token === id && row.description.includes(family)));
+        session.clearOutput();
+        await server.executeLine(session, `show bmp route client-id 1 instance-id ${id}`);
+        assertText(session.readOutput(), ['Total: 0'], `empty ${family} table`);
+    }
+    assert.deepEqual(
+        routeQueries.map(({ instance }) => [instance.afi, instance.safi]),
+        [
+            [1, 1],
+            [1, 132],
+            [65001, 200],
+            [65001, 201],
+            [1, 128],
+            [2, 128]
+        ]
+    );
 }
 
 function registerTestParameterCommand(server, provider = 'test.targets', inputMode = null) {
@@ -1680,6 +1726,7 @@ async function main() {
         await runCompletionCase(server, session, item);
     }
     await runDynamicBmpParameterCase();
+    await runLocRibFamilySelectionCase();
     await runGenericParameterProviderCase();
     await runGenericOpaqueParameterCase();
     await runOpaqueKeywordBoundaryCase();

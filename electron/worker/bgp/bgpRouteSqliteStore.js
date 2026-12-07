@@ -15,6 +15,8 @@ const {
     makeEvpnRouteKey
 } = require('../../utils/bgp/simulator/bgpVpnEvpn');
 
+const { makeSrPolicyRouteKey, normalizeSrPolicyNlri } = require('../../utils/bgp/simulator/bgpSrPolicy');
+
 const SCHEMA_VERSION = 7;
 const EXTRA_NLRI_FIELDS = [
     'esi',
@@ -26,7 +28,10 @@ const EXTRA_NLRI_FIELDS = [
     'esImportRt',
     'label2',
     'vni',
-    'vni2'
+    'vni2',
+    'distinguisher',
+    'color',
+    'endpoint'
 ];
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 10000;
@@ -74,7 +79,9 @@ const ROUTE_TABLE_FAMILY_NAMES = Object.freeze([
     'LINK_STATE',
     'LINK_STATE_VPN',
     'IPV4_MULTICAST',
-    'IPV6_MULTICAST'
+    'IPV6_MULTICAST',
+    'IPV6_SR_POLICY',
+    'IPV4_SR_POLICY'
 ]);
 const ROUTE_TABLE_DEFINITIONS = Object.freeze(
     ROUTE_TABLE_FAMILY_NAMES.map(name => {
@@ -94,6 +101,9 @@ const ROUTE_TABLE_DEFINITIONS = Object.freeze(
     })
 );
 const ROUTE_TABLE_BY_FAMILY_KEY = new Map(ROUTE_TABLE_DEFINITIONS.map(definition => [definition.key, definition]));
+const SR_POLICY_TABLE_NAMES = ROUTE_TABLE_DEFINITIONS.filter(
+    def => def.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+).map(def => def.tableName);
 const ROUTE_TABLE_NAMES = new Set(ROUTE_TABLE_DEFINITIONS.map(definition => definition.tableName));
 
 function parseInstanceFamily(instanceKey) {
@@ -208,6 +218,7 @@ function deriveRouteKey(route, definition) {
     if (route?.routeKey !== undefined && route?.routeKey !== null && route.routeKey !== '') {
         return String(route.routeKey);
     }
+    if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) return makeSrPolicyRouteKey(route, definition.afi);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) return makeEvpnRouteKey(route);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) return makeVpnRouteKey(route, definition.afi);
     if (route?.dqpn !== undefined && route?.dqpn !== null && route?.dqpn !== '') {
@@ -429,9 +440,10 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
     route.groupIp = null;
     route.originatingRouterIp = null;
     route.leafRouteKey = null;
+    const originAfi = definition.afi === 2 && String(rawRoute.originatingRouterIp).includes(':') ? 2 : 1;
     if (routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD && rawRoute.leafRouteKey) {
         const leafRouteKey = String(rawRoute.leafRouteKey).replace(/\s+/g, '').toLowerCase();
-        if (!/^(?:[0-9a-f]{2})+$/.test(leafRouteKey) || leafRouteKey.length / 2 + 4 > 255)
+        if (!/^(?:[0-9a-f]{2})+$/.test(leafRouteKey) || leafRouteKey.length / 2 + (originAfi === 2 ? 16 : 4) > 255)
             throw new Error('BGP route group MVPN Leaf route key is invalid');
         route.leafRouteKey = leafRouteKey;
         route.rd = null;
@@ -456,15 +468,13 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
     if ([3, 5, 6, 7].includes(routeType))
         route.groupIp = canonicalRouteIp(rawRoute.groupIp, definition.afi, 'group IP');
     if ([1, 3, 4].includes(routeType))
-        route.originatingRouterIp = canonicalRouteIp(
-            rawRoute.originatingRouterIp,
-            definition.afi,
-            'originating router IP'
-        );
+        route.originatingRouterIp = canonicalRouteIp(rawRoute.originatingRouterIp, originAfi, 'originating router IP');
     route.routeKey = BgpRoute.makeMvpnKey(route);
 }
 
 function managedRouteNlriIdentity(route, definition) {
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
+        return makeSrPolicyRouteKey(routeWithExtras(route), definition.afi);
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN)
         return makeEvpnRouteKey({ ...routeWithExtras(route), pathId: 0 });
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
@@ -485,7 +495,7 @@ function managedRouteMembership(route, definition, nlriKey) {
             prefixLength: -1,
             rd: canonicalRouteRd(route.rd)
         };
-    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
+    if ([BgpConst.BGP_SAFI_TYPE.SAFI_MVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(definition.safi)) {
         // The existing membership columns also index non-prefix NLRI identities.
         return { prefix: nlriKey ?? managedRouteNlriIdentity(route, definition), prefixLength: -1, rd: route.rd ?? '' };
     }
@@ -495,6 +505,12 @@ function managedRouteMembership(route, definition, nlriKey) {
 function normalizeManagedRoute(input, definition) {
     const rawRoute = input && input.route && typeof input.route === 'object' ? input.route : input;
     const route = normalizeRouteInput(input, { routeKey: 'managed-candidate' });
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+        const nlri = normalizeSrPolicyNlri(rawRoute, definition.afi);
+        route.routeKey = makeSrPolicyRouteKey(nlri, definition.afi);
+        route.nlriJson = extraNlriJson(nlri);
+        return route;
+    }
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) {
         const normalized = normalizeEvpnRoute({
             ...rawRoute,
@@ -804,6 +820,21 @@ class BgpRouteSqliteStore {
     initializeSchema() {
         const currentVersion = this.db.pragma('user_version', { simple: true });
         if (currentVersion === SCHEMA_VERSION) {
+            // Additive v7 changes preserve existing routes and group ownership.
+            this.db
+                .transaction(() => {
+                    const tableExists = this.db.prepare(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+                    );
+                    const missing = SR_POLICY_TABLE_NAMES.filter(table => !tableExists.get(table));
+                    for (const table of missing) this.db.exec(routeTableSchemaSql(table));
+                    if (missing.length) this.validateSchema();
+                    const groupColumns = this.db.pragma('table_info(bgp_route_groups)');
+                    if (groupColumns.length && !groupColumns.some(column => column.name === 'result_columns')) {
+                        this.db.exec('ALTER TABLE bgp_route_groups ADD COLUMN result_columns TEXT');
+                    }
+                })
+                .immediate();
             return;
         }
         if (currentVersion !== 0) {
@@ -848,6 +879,7 @@ class BgpRouteSqliteStore {
                     instance_id INTEGER NOT NULL,
                     route_count INTEGER NOT NULL CHECK(route_count >= 0),
                     generated_at_ms INTEGER NOT NULL,
+                    result_columns TEXT,
                     FOREIGN KEY (instance_id) REFERENCES bgp_route_instances(instance_id) ON DELETE CASCADE
                 );
 
@@ -915,6 +947,8 @@ class BgpRouteSqliteStore {
         });
         Object.entries(required).forEach(([table, columns]) => {
             const actual = new Set(this.db.pragma(`table_info(${table})`).map(column => column.name));
+            // MRT export can read older v7 databases before the first writable open adds the new table.
+            if (this.readOnly && SR_POLICY_TABLE_NAMES.includes(table) && actual.size === 0) return;
             columns.forEach(column => {
                 if (!actual.has(column)) {
                     throw new Error(`BGP route SQLite schema is missing ${table}.${column}`);
@@ -934,7 +968,15 @@ class BgpRouteSqliteStore {
         const orphanAttributePredicates = ROUTE_TABLE_DEFINITIONS.map(
             definition => `NOT EXISTS (SELECT 1 FROM ${definition.tableName} route WHERE route.attr_id = attr.attr_id)`
         ).join('\n                        AND ');
+        const hasResultColumns = this.db
+            .pragma('table_info(bgp_route_groups)')
+            .some(col => col.name === 'result_columns');
         this.statements = {
+            listRouteGroups: this.db.prepare(`
+                SELECT group_id, group_name, address_family, route_count, generated_at_ms,
+                       ${hasResultColumns ? 'result_columns' : 'NULL AS result_columns'}
+                  FROM bgp_route_groups ORDER BY generated_at_ms, group_id
+            `),
             insertInstance: this.db.prepare(`
                 INSERT OR IGNORE INTO bgp_route_instances(
                     instance_key, afi, safi, route_count, revision, created_at_ms, updated_at_ms
@@ -963,7 +1005,12 @@ class BgpRouteSqliteStore {
                  WHERE attr_hash = @attrHash
                  LIMIT 1
             `),
-            deleteOrphanAttributes: this.db.prepare(`
+            countInstances: this.db.prepare('SELECT COUNT(*) AS count FROM bgp_route_instances'),
+            countAttributes: this.db.prepare('SELECT COUNT(*) AS count FROM bgp_route_attributes'),
+            sumRoutes: this.db.prepare('SELECT COALESCE(SUM(route_count), 0) AS count FROM bgp_route_instances')
+        };
+        if (!this.readOnly) {
+            this.statements.deleteOrphanAttributes = this.db.prepare(`
                 DELETE FROM bgp_route_attributes
                  WHERE attr_id IN (
                      SELECT attr.attr_id
@@ -972,12 +1019,7 @@ class BgpRouteSqliteStore {
                       ORDER BY attr.attr_id
                       LIMIT @limit
                  )
-            `),
-            countInstances: this.db.prepare('SELECT COUNT(*) AS count FROM bgp_route_instances'),
-            countAttributes: this.db.prepare('SELECT COUNT(*) AS count FROM bgp_route_attributes'),
-            sumRoutes: this.db.prepare('SELECT COALESCE(SUM(route_count), 0) AS count FROM bgp_route_instances')
-        };
-        if (!this.readOnly) {
+            `);
             this.statements.deleteCandidateOrphanAttributes = this.db.prepare(`
                 DELETE FROM bgp_route_attributes
                  WHERE attr_id IN (
@@ -1188,21 +1230,14 @@ class BgpRouteSqliteStore {
 
     listRouteGroups() {
         this.ensureOpen();
-        return this.db
-            .prepare(
-                `
-            SELECT group_id, group_name, address_family, route_count, generated_at_ms
-              FROM bgp_route_groups ORDER BY generated_at_ms, group_id
-        `
-            )
-            .all()
-            .map(row => ({
-                groupId: row.group_id,
-                groupName: row.group_name,
-                addressFamily: Number(row.address_family),
-                routeCount: Number(row.route_count),
-                generatedAt: Number(row.generated_at_ms)
-            }));
+        return this.statements.listRouteGroups.all().map(row => ({
+            groupId: row.group_id,
+            groupName: row.group_name,
+            addressFamily: Number(row.address_family),
+            routeCount: Number(row.route_count),
+            generatedAt: Number(row.generated_at_ms),
+            ...(row.result_columns ? { resultColumns: JSON.parse(row.result_columns) } : {})
+        }));
     }
 
     getRouteGroupInstanceKey(groupId) {
@@ -1316,7 +1351,11 @@ class BgpRouteSqliteStore {
             let collision = findKey.get(params);
             if (!collision) {
                 try {
-                    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) {
+                    if (
+                        [BgpConst.BGP_SAFI_TYPE.SAFI_EVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(
+                            definition.safi
+                        )
+                    ) {
                         collision = findPrefix.get({
                             instanceId: instance.instance_id,
                             ...managedRouteMembership(route, definition)
@@ -1435,9 +1474,11 @@ class BgpRouteSqliteStore {
                 if (attrCache.size >= DEFAULT_ITERATION_BATCH_SIZE) attrCache.clear();
                 const attrId = this.resolveAttribute(route.attr, attrCache);
                 // Prefixes, RD and family-specific fields were already canonicalized above.
-                const nlriKey = [BgpConst.BGP_SAFI_TYPE.SAFI_QP, BgpConst.BGP_SAFI_TYPE.SAFI_MVPN].includes(
-                    definition.safi
-                )
+                const nlriKey = [
+                    BgpConst.BGP_SAFI_TYPE.SAFI_QP,
+                    BgpConst.BGP_SAFI_TYPE.SAFI_MVPN,
+                    BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+                ].includes(definition.safi)
                     ? route.routeKey
                     : definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN
                       ? managedRouteNlriIdentity(route, definition)
@@ -1659,12 +1700,13 @@ class BgpRouteSqliteStore {
             this.db
                 .prepare(
                     `
-                INSERT INTO bgp_route_groups(group_id, group_name, address_family, instance_id, route_count, generated_at_ms)
-                VALUES (@groupId, @groupName, @addressFamily, @instanceId, @routeCount, @generatedAt)
+                INSERT INTO bgp_route_groups(
+                    group_id, group_name, address_family, instance_id, route_count, generated_at_ms, result_columns
+                ) VALUES (@groupId, @groupName, @addressFamily, @instanceId, @routeCount, @generatedAt, @resultColumns)
                 ON CONFLICT(group_id) DO UPDATE SET
                     group_name = excluded.group_name, address_family = excluded.address_family,
                     instance_id = excluded.instance_id, route_count = excluded.route_count,
-                    generated_at_ms = excluded.generated_at_ms
+                    generated_at_ms = excluded.generated_at_ms, result_columns = excluded.result_columns
             `
                 )
                 .run({
@@ -1673,7 +1715,8 @@ class BgpRouteSqliteStore {
                     addressFamily: definition.addressFamily,
                     instanceId: instance.instance_id,
                     routeCount,
-                    generatedAt: now
+                    generatedAt: now,
+                    resultColumns: options.resultColumns ? JSON.stringify(options.resultColumns) : null
                 });
             const memberParams = { instanceId: instance.instance_id, groupId: id };
             this.db

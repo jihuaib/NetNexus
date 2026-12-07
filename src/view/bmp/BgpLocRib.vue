@@ -8,7 +8,7 @@
                             <nn-tab-pane
                                 v-for="instance in bgpInstances"
                                 :key="getInstanceKey(instance)"
-                                :tab="`${formatVrfTableName(instance)} | ${ADDRESS_FAMILY_NAME[instance.addrFamilyType]}`"
+                                :tab="`${formatVrfTableName(instance)} | ${getInstanceFamilyName(instance)}`"
                             >
                                 <template v-if="getInstanceKey(instance) === activeInstanceKey">
                                     <nn-table
@@ -166,6 +166,7 @@
     import { formatBmpClientLabel } from '../../utils/bmp/bmpClientLabel';
     import { ProfileOutlined } from 'netnexus-ui/icons';
     import BmpLocRibInstanceDetailModal from '../../components/BmpLocRibInstanceDetailModal.vue';
+    import { formatBgpRoutePrefix } from '../../utils/bgp/routePrefix';
     import BmpRouteDetailModal from '../../components/BmpRouteDetailModal.vue';
     import {
         BMP_SESSION_TYPE_NAME,
@@ -175,7 +176,7 @@
         BMP_ROUTE_STATE_FILTER,
         getBmpLocRibFlagsName
     } from '../../const/bmpConst';
-    import { ADDRESS_FAMILY_NAME } from '../../const/bgpConst';
+    import { formatAddressFamilyName, getAddrFamilyType } from '../../const/bgpConst';
     import {
         getRouteParseStatusColor,
         getRouteParseStatusRowClass,
@@ -349,8 +350,26 @@
 
     const getRouteRowKey = record => `${record.addrFamilyType}|${getRouteKey(record)}`;
 
-    const getInstanceIdentityKey = instance =>
-        `${instance?.instanceType}|${instance?.instanceRdRaw || instance?.instanceRd}|${instance?.addrFamilyType}`;
+    const getInstanceFamily = instance => ({
+        afi: instance?.afi ?? instance?.routeScopes?.[0]?.afi ?? null,
+        safi: instance?.safi ?? instance?.routeScopes?.[0]?.safi ?? null,
+        addrFamilyType: instance?.addrFamilyType ?? instance?.routeScopes?.[0]?.addrFamilyType
+    });
+
+    const getInstanceFamilyName = instance =>
+        formatAddressFamilyName({
+            ...getInstanceFamily(instance),
+            addrFamilyName: instance.addrFamilyName || instance.routeScopes?.[0]?.addrFamilyName
+        });
+
+    const getInstanceIdentityKey = instance => {
+        const { afi, safi, addrFamilyType } = getInstanceFamily(instance);
+        const family =
+            afi !== null && safi !== null
+                ? (getAddrFamilyType(Number(afi), Number(safi)) ?? `${afi}/${safi}`)
+                : addrFamilyType;
+        return `${instance?.instanceType}|${instance?.instanceRdRaw || instance?.instanceRd}|${family}`;
+    };
 
     const getInstanceScopeId = instance => instance?.persistentScopeId || instance?.scopeId || null;
 
@@ -1023,7 +1042,7 @@
             instanceType: instance.instanceType,
             instanceRd: instance.instanceRd,
             instanceRdRaw: instance.instanceRdRaw || null,
-            addrFamilyType: instance.addrFamilyType,
+            ...getInstanceFamily(instance),
             persistentOwnerKey: instance.persistentOwnerKey || null,
             persistentScopeId: getInstanceScopeId(instance)
         };
@@ -1333,8 +1352,14 @@
     });
 
     const bgpRouteColumns = [
-        { title: 'Prefix', dataIndex: 'ip', key: 'ip', ellipsis: true, width: 120 },
-        { title: 'Mask', dataIndex: 'mask', key: 'mask', ellipsis: true, width: 60 },
+        {
+            title: '前缀',
+            dataIndex: 'ip',
+            key: 'ip',
+            ellipsis: true,
+            width: 240,
+            customRender: ({ record }) => formatBgpRoutePrefix(record)
+        },
         { title: 'Next Hop', dataIndex: 'nextHop', key: 'nextHop', ellipsis: true, width: 120 },
         { title: 'AS Path', dataIndex: 'asPath', key: 'asPath', ellipsis: true, width: 180 },
         { title: 'RD', dataIndex: 'rd', key: 'rd', ellipsis: true, width: 100 },

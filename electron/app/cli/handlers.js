@@ -1,6 +1,7 @@
 const BgpConst = require('../../const/bgpConst');
 const BmpConst = require('../../const/bmpConst');
 const { DEFAULT_API_SETTINGS } = require('../../const/apiConst');
+const { getAfiAndSafi, getBgpAddressFamilyDisplayName } = require('../../utils/bgp/bgpUtils');
 const {
     getSessionStatisticsReportRibType,
     getSessionStatisticsReportIdentityParts
@@ -129,7 +130,7 @@ class CliHandlers {
             const instances = await this.queryInstanceRows(context.session, client);
             return instances.map(instance => ({
                 value: String(instance.__cliId),
-                description: `RD: ${instance.instanceRd || '-'} AF: ${formatKeyword(instance.addrFamilyType, BGP_ADDR_FAMILY_LABELS)} State: ${instance.instanceState ?? '-'}`
+                description: `RD: ${instance.instanceRd || '-'} AF: ${formatBmpFamily(instance)} State: ${instance.instanceState ?? '-'}`
             }));
         });
     }
@@ -435,7 +436,7 @@ class CliHandlers {
                 `instance-id ${instanceId}不存在，请先执行 show bmp instance client-id ${clientId}`
             );
         }
-        return { client, instance };
+        return { client, instance: { ...instance, ...getBmpFamily(instance) } };
     }
 
     async resolveSessionStatisticsReport(session, clientId, reportId) {
@@ -493,7 +494,7 @@ class CliHandlers {
             {
                 key: 'addrFamilyType',
                 title: 'AF',
-                formatter: row => formatKeyword(row.addrFamilyType, BGP_ADDR_FAMILY_LABELS)
+                formatter: formatBmpFamily
             },
             { key: 'instanceIp', title: 'PeerIP' },
             { key: 'instanceAs', title: 'PeerAS' },
@@ -601,7 +602,7 @@ class CliHandlers {
             {
                 key: 'addrFamilyType',
                 title: 'AF',
-                formatter: row => formatKeyword(row.addrFamilyType, BGP_ADDR_FAMILY_LABELS)
+                formatter: formatBmpFamily
             },
             { key: 'prefix', title: 'Prefix', formatter: row => formatPrefix(row) },
             { key: 'rd', title: 'RD' },
@@ -740,12 +741,24 @@ function getSessionKey(session) {
     ]);
 }
 
+function getBmpFamily(row) {
+    const afi = row.afi ?? row.routeScopes?.[0]?.afi;
+    const safi = row.safi ?? row.routeScopes?.[0]?.safi;
+    if (afi === undefined || afi === null || safi === undefined || safi === null) {
+        return getAfiAndSafi(row.addrFamilyType);
+    }
+    return { afi: Number(afi), safi: Number(safi) };
+}
+
+function formatBmpFamily(row) {
+    if (row.addrFamilyName) return row.addrFamilyName;
+    const { afi, safi } = getBmpFamily(row);
+    return getBgpAddressFamilyDisplayName(afi, safi);
+}
+
 function getInstanceKey(instance) {
-    return joinKeyParts([
-        instance.instanceType,
-        instance.instanceRdRaw || instance.instanceRd,
-        instance.addrFamilyType
-    ]);
+    const { afi, safi } = getBmpFamily(instance);
+    return joinKeyParts([instance.instanceType, instance.instanceRdRaw || instance.instanceRd, afi, safi]);
 }
 
 function getSessionStatisticsKey(report) {

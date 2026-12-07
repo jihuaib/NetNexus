@@ -1,6 +1,7 @@
 <template>
     <div
         class="bgp-route-tree-workspace"
+        :class="{ 'preview-collapsed': previewCollapsed }"
         :data-testid="`${testPrefix}-route-workspace`"
         :data-active-group-id="activeGroup?.id"
     >
@@ -50,31 +51,80 @@
             </div>
         </aside>
 
-        <section v-if="activeGroup" class="route-node-editor" aria-label="选中节点配置">
+        <section
+            v-if="activeGroup && (selectedNode.kind === 'group' || hasNodeEditor)"
+            class="route-node-editor"
+            aria-label="选中节点配置"
+        >
             <div class="node-editor-topbar">
                 <div class="node-editor-breadcrumb">
                     <span>{{ activeGroup.name || '未命名路由组' }}</span>
                     <span class="breadcrumb-separator">/</span>
                     <strong>
-                        {{
-                            selectedRule
-                                ? `${selectedRuleBranch} / ${selectedRuleLabel}`
-                                : isAttributesNode
-                                  ? 'Path Attributes'
-                                  : 'NLRI'
-                        }}
+                        {{ breadcrumb }}
                     </strong>
                 </div>
             </div>
 
             <div class="route-node-scroll" :data-testid="`${testPrefix}-node-editor-scroll`">
-                <template v-if="selectedRule">
-                    <div class="attribute-editor-heading">
-                        <div>
-                            <h3>{{ selectedRuleLabel }}</h3>
-                            <p>{{ selectedCatalog.description }}</p>
-                        </div>
-                    </div>
+                <header v-if="editorHeading" class="node-editor-heading">
+                    <h3>{{ editorHeading.title }}</h3>
+                    <p>{{ editorHeading.description }}</p>
+                </header>
+                <template v-if="selectedNode.kind === 'group'">
+                    <label class="route-name-label" :for="`${testPrefix}-route-group-name-input`">路由组名称</label>
+                    <nn-input
+                        :id="`${testPrefix}-route-group-name-input`"
+                        :value="activeGroup.name"
+                        :data-testid="`${testPrefix}-route-group-name`"
+                        :disabled="disabled"
+                        :maxlength="80"
+                        placeholder="为这组路由命名"
+                        class="route-group-name-input"
+                        @update:value="updateGroupName"
+                    />
+                </template>
+                <BgpNlriEditor
+                    v-if="selectedNode.kind === 'nlri'"
+                    ref="nodeEditor"
+                    :key="activeGroup.id"
+                    :config="basicConfig"
+                    :sr-policy="isSrPolicy"
+                    :rules="inlineRules"
+                    :available="availableNlriRules"
+                    :fields="editorSections.find(section => section.id === 'nlri').fields"
+                    @add-rule="type => addAttribute(type, activeGroup.id)"
+                    @remove-rule="id => removeAttribute(activeGroup.id, id)"
+                    :errors="basicErrors"
+                    :disabled="disabled"
+                    :test-prefix="testPrefix"
+                    @update:config="updateConfig"
+                />
+                <BgpSrPolicyNodeEditor
+                    v-else-if="currentNode?.editor === 'srPolicyTunnel'"
+                    ref="nodeEditor"
+                    :key="selectedKey"
+                    :profile="getRouteProfile(profileKey)"
+                    :config="activeGroup.config"
+                    :errors="errors"
+                    :disabled="disabled"
+                    @update:config="updateConfig"
+                />
+                <nn-form
+                    v-else-if="basicSections.length"
+                    :model="activeGroup.config"
+                    layout="vertical"
+                    class="nlri-form"
+                >
+                    <RouteSchemaForm
+                        :model-value="basicConfig"
+                        :sections="basicSections"
+                        :errors="basicErrors"
+                        :disabled="disabled"
+                        @update:model-value="updateConfig"
+                    />
+                </nn-form>
+                <template v-else-if="selectedRule">
                     <nn-form layout="vertical" class="attribute-rule-form">
                         <nn-form-item v-if="modeOptions.length" label="生成方式" class="mode-field">
                             <nn-select
@@ -114,67 +164,21 @@
                         </div>
                     </div>
                 </template>
-
-                <template v-else-if="isAttributesNode">
-                    <div class="attributes-overview">
-                        <h3>Path Attributes</h3>
-                        <p>右键 Path Attributes 或属性节点可添加、删除属性；选中属性后配置生成规则。</p>
-                        <div v-if="!attributeRules.length" class="attributes-empty">
-                            还没有属性，右键 Path Attributes 选择“增加属性”开始配置。
-                        </div>
-                        <button
-                            v-for="rule in attributeRules"
-                            :key="rule.id"
-                            type="button"
-                            class="attribute-overview-row"
-                            :disabled="disabled"
-                            @click="selectAttribute(rule.id)"
-                        >
-                            <strong>{{ ruleDisplayLabel(rule, activeGroup.config) }}</strong>
-                            <span>{{ describeAttributeRule(rule) }}</span>
-                            <span class="attribute-row-edit">编辑 →</span>
-                        </button>
-                    </div>
-                </template>
-
-                <template v-else>
-                    <div class="nlri-heading">
-                        <h3>NLRI · 路由范围</h3>
-                        <span>配置路由范围、编码及 NLRI 节点</span>
-                    </div>
-                    <label class="route-name-label" :for="`${testPrefix}-route-group-name-input`">路由组名称</label>
-                    <nn-input
-                        :id="`${testPrefix}-route-group-name-input`"
-                        :value="activeGroup.name"
-                        :data-testid="`${testPrefix}-route-group-name`"
-                        :disabled="disabled"
-                        :maxlength="80"
-                        placeholder="为这组路由命名"
-                        class="route-group-name-input"
-                        @update:value="updateGroupName"
-                    />
-                    <nn-form :model="activeGroup.config" layout="vertical" class="nlri-form">
-                        <RouteSchemaForm
-                            :model-value="basicConfig"
-                            :sections="basicSections"
-                            :errors="errors"
-                            :disabled="disabled"
-                            @update:model-value="updateConfig"
-                        />
-                    </nn-form>
-                </template>
             </div>
-            <div class="node-editor-footer">
+            <div v-if="hasNodeEditor" class="node-editor-footer">
                 <div class="route-range-preview" :data-testid="`${testPrefix}-route-range-preview`">
-                    <span>{{ describeRouteRange(activeGroup.config) }}</span>
-                    <strong>
-                        {{ prefixCount.toLocaleString('zh-CN') }}
-                        {{ ['mvpn', 'evpn'].includes(profileKey) ? '个 NLRI' : '个前缀' }} ×
-                        {{ pathCount.toLocaleString('zh-CN') }} 条路径 = {{ routeCount.toLocaleString('zh-CN') }} 条路由
-                    </strong>
+                    <span>{{ nlriPreview.range }}</span>
+                    <strong>{{ routeCount.toLocaleString('zh-CN') }} 条路由</strong>
                 </div>
             </div>
         </section>
+        <BgpNlriPreview
+            v-if="activeGroup"
+            v-model:collapsed="previewCollapsed"
+            class="route-preview-panel"
+            :preview="nlriPreview"
+            :test-prefix="testPrefix"
+        />
 
         <nn-context-menu
             ref="contextMenuRef"
@@ -242,14 +246,18 @@
 </template>
 
 <script setup>
-    import { computed, h, nextTick, onDeactivated, ref, watch } from 'vue';
+    import { computed, h, nextTick, onActivated, onDeactivated, ref, shallowRef, watch } from 'vue';
     import { CopyOutlined, DeleteOutlined, PlusOutlined } from 'netnexus-ui/icons';
+    import { needsRouteAnalysisWorker, runRouteAnalysis } from '../view/bgp/bgpRouteAnalysisClient';
     import RouteSchemaForm from './RouteSchemaForm.vue';
+    import BgpNlriEditor from './BgpNlriEditor.vue';
+    import BgpNlriPreview from './BgpNlriPreview.vue';
+    import BgpSrPolicyNodeEditor from './BgpSrPolicyNodeEditor.vue';
     import { normalizeEvpnRouteTypeChange } from '../view/bgp/bgpVpnEvpnSchema';
-    import { BGP_ADDR_FAMILY } from '../const/bgpConst';
+    import { BGP_ADDR_FAMILY, isSrPolicyFamily } from '../const/bgpConst';
     import {
-        getRouteSections,
-        describeRouteRange,
+        getRouteEditorSections,
+        getSrPolicyTree,
         describeRouteNlri,
         getRouteProfile,
         getRouteEditorConfig,
@@ -260,12 +268,10 @@
         ATTRIBUTE_MODES,
         getRouteTreeRules,
         getRuleSection,
-        isAttributeRuleApplicable,
+        getRuleEditorSection,
         isAttributeRuleRequired,
-        isMpNlriEncoding,
+        isRouteRuleVisible,
         getGeneratedRouteCount,
-        getGeneratedPrefixCount,
-        getGeneratedPathCount,
         getRuleModeLabel,
         getRuleModeHelp,
         normalizeRouteRuleSections,
@@ -316,7 +322,7 @@
     );
     const contextMenuTestId = computed(
         () =>
-            `${props.testPrefix}-${contextMenuKind.value === 'group' ? 'group' : contextMenuKind.value === 'nlri' ? 'nlri' : 'attribute'}-context-menu`
+            `${props.testPrefix}-${contextMenuKind.value === 'attributes' ? 'attribute' : contextMenuKind.value}-context-menu`
     );
     const contextMenuHint = computed(() =>
         contextMenuKind.value === 'group'
@@ -324,32 +330,31 @@
               (props.removeGroupDisabled
                   ? '请启动 BGP 后刷新生成状态，再撤销或移除组。'
                   : '撤销按实际生成记录执行，配置会保留。')
-            : contextMenuKind.value === 'nlri'
-              ? '管理当前组的 NLRI 节点；MP Next Hop 在 MP 编码下使用。'
-              : '可重复添加属性，每个节点独立配置。'
+            : ''
     );
-    const selectedNode = ref({ kind: 'nlri', ruleId: null });
+    const isSrPolicy = computed(() => isSrPolicyFamily(getRouteProfile(props.profileKey).addressFamily));
+    const selectedNode = ref({ kind: isSrPolicy.value ? 'group' : 'nlri' });
+    const previewCollapsed = ref(false);
     const expandedKeys = ref([]);
     const fieldDrafts = ref({});
     const catalogFor = type =>
         ATTRIBUTE_CATALOG.find(entry => entry.type === type) || { type, label: type, modes: ['fixed'] };
     const isRequiredRule = (rule, config) => isAttributeRuleRequired(rule, config);
-    const isRuleVisible = (rule, config) =>
-        isAttributeRuleApplicable(rule, config) &&
-        (catalogFor(rule.type).treeGroup !== 'mpNlri' || isMpNlriEncoding(config));
-    const visibleRouteRules = config => getRouteTreeRules(config).filter(rule => isRuleVisible(rule, config));
-    const visibleAttributeRules = config => (config.attributeRules || []).filter(rule => isRuleVisible(rule, config));
+    const visibleRouteRules = config => getRouteTreeRules(config).filter(rule => isRouteRuleVisible(rule, config));
     const activeGroup = computed(() => props.groups.find(group => group.id === props.activeGroupId) || props.groups[0]);
     const basicConfig = computed(() => getRouteEditorConfig(activeGroup.value.config));
-    const attributeRules = computed(() => visibleAttributeRules(activeGroup.value.config));
     const treeRules = computed(() => visibleRouteRules(activeGroup.value.config));
+    const inlineRules = computed(() =>
+        treeRules.value.filter(rule => getRuleEditorSection(rule, activeGroup.value.config) === 'nlri')
+    );
+    const availableNlriRules = computed(() =>
+        ATTRIBUTE_CATALOG.filter(
+            entry =>
+                getRuleEditorSection(entry, activeGroup.value.config) === 'nlri' && canAddRule(entry, activeGroup.value)
+        )
+    );
     const selectedRule = computed(() => treeRules.value.find(rule => rule.id === selectedNode.value.ruleId));
     const ruleStorageKey = rule => (getRuleSection(rule) === 'nlri' ? 'nlriRules' : 'attributeRules');
-    const selectedRuleBranch = computed(() => {
-        if (getRuleSection(selectedRule.value) !== 'nlri') return 'Path Attributes';
-        return selectedCatalog.value.treeGroup === 'mpNlri' ? 'NLRI / MP_REACH_NLRI' : 'NLRI';
-    });
-    const isAttributesNode = computed(() => selectedNode.value.kind === 'attributes');
     const selectedCatalog = computed(() => catalogFor(selectedRule.value?.type));
     const rulesOfType = (rule, config) => visibleRouteRules(config).filter(item => item.type === rule.type);
     const ruleDisplayLabel = (rule, config) => {
@@ -357,96 +362,164 @@
         const label = catalogFor(rule.type).label;
         return siblings.length > 1 ? `${label} #${siblings.findIndex(item => item.id === rule.id) + 1}` : label;
     };
-    const selectedRuleLabel = computed(() => ruleDisplayLabel(selectedRule.value, activeGroup.value.config));
-    const basicSections = computed(() =>
-        getRouteSections(activeGroup.value.config, props.profileKey).map(section => ({
-            ...section,
-            title: '',
-            description: '',
-            fields: section.fields
-        }))
-    );
+    const editorHeading = computed(() => {
+        if (selectedNode.value.kind === 'group')
+            return { title: '路由组', description: '每个路由组可独立生成和撤销路由。' };
+        if (selectedNode.value.kind === 'nlri')
+            return { title: 'NLRI', description: 'Count 决定本组生成的路由总数，预览显示前 6 条。' };
+        if (selectedRule.value)
+            return {
+                title: ruleDisplayLabel(selectedRule.value, activeGroup.value.config),
+                description: selectedCatalog.value.description
+            };
+        return null;
+    });
+    const editorSections = computed(() => getRouteEditorSections(activeGroup.value.config, props.profileKey));
+    const basicErrors = computed(() => {
+        const error = nlriPreview.value?.error;
+        return error ? { ...props.errors, [error.field]: error.message } : props.errors;
+    });
+    const nodeEditor = ref(null);
+    const basicSections = computed(() => {
+        const { kind, fieldKey } = selectedNode.value;
+        if (kind === 'field') {
+            const field = editorSections.value
+                .flatMap(section => section.childFields)
+                .find(field => field.key === fieldKey);
+            return field ? [{ id: field.key, fields: [field] }] : [];
+        }
+        return editorSections.value.filter(section => section.id === kind && section.fields.length);
+    });
     const selectedKey = computed(() => {
         const groupId = activeGroup.value?.id;
-        if (selectedNode.value.kind === 'group') return `${groupId}:group`;
-        if (selectedNode.value.kind === 'mpNlri' && selectedRule.value) return `${groupId}:mpNlri`;
-        if (selectedRule.value) return `${groupId}:rule:${selectedRule.value.id}`;
-        return `${groupId}:${isAttributesNode.value ? 'attributes' : 'nlri'}`;
+        const node = selectedNode.value;
+        if (node.kind === 'srPolicy') return `${groupId}:srPolicy:${node.policyKey}`;
+        if (node.kind === 'field') return `${groupId}:field:${node.fieldKey}`;
+        if (node.kind === 'rule') return `${groupId}:rule:${node.ruleId}`;
+        return `${groupId}:${node.kind}`;
     });
     const ruleTreeNode = (rule, group) => ({
         key: `${group.id}:rule:${rule.id}`,
         kind: 'rule',
         groupId: group.id,
         ruleId: rule.id,
-        ruleSection: getRuleSection(rule),
+        ruleSection: getRuleEditorSection(rule, group.config),
         title: ruleDisplayLabel(rule, group.config),
         instance: rulesOfType(rule, group.config).findIndex(item => item.id === rule.id) + 1,
         badge: getRuleModeLabel(rule),
         summary: describeAttributeRule(rule),
         testId: `${props.testPrefix}-tree-attribute-${rule.type}`
     });
-    const nlriTreeChildren = group => {
-        const rules = (group.config.nlriRules || []).filter(rule => isRuleVisible(rule, group.config));
-        const mpRules = rules.filter(rule => catalogFor(rule.type).treeGroup === 'mpNlri');
-        const children = rules
-            .filter(rule => catalogFor(rule.type).treeGroup !== 'mpNlri')
-            .map(rule => ruleTreeNode(rule, group));
-        if (mpRules.length) {
-            children.push({
-                key: `${group.id}:mpNlri`,
-                kind: 'mpNlri',
-                groupId: group.id,
-                ruleId: mpRules[0].id,
-                ruleSection: 'nlri',
-                title: 'MP_REACH_NLRI',
-                badge: 'MP 编码',
-                testId: `${props.testPrefix}-tree-mp-nlri-${group.id}`,
-                children: mpRules.map(rule => ruleTreeNode(rule, group))
-            });
-        }
-        return children;
-    };
     const treeData = computed(() =>
-        props.groups.map(group => ({
-            key: `${group.id}:group`,
-            kind: 'group',
-            groupId: group.id,
-            title: group.name || '未命名路由组',
-            badge:
-                props.profileKey === 'ipv4'
-                    ? group.config.addressFamily === BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST
-                        ? 'Label'
-                        : 'UNC'
-                    : getRouteProfile(props.profileKey).title,
-            summary: props.generationStates.some(state => state.groupId === group.id)
-                ? `已生成 ${props.generationStates.find(state => state.groupId === group.id).routeCount} 条`
-                : '',
-            testId: `${props.testPrefix}-tree-group-${group.id}`,
-            children: [
-                {
-                    key: `${group.id}:nlri`,
-                    kind: 'nlri',
+        props.groups.map(group => {
+            const rules = visibleRouteRules(group.config);
+            const policy = isSrPolicy.value ? getSrPolicyTree(group, props.testPrefix) : {};
+            const sections = getRouteEditorSections(group.config, props.profileKey);
+            const branches = sections.map(({ id, title, childFields, editor }) => {
+                const sectionRules = rules.filter(rule => getRuleEditorSection(rule, group.config) === id);
+                const children =
+                    id === 'nlri'
+                        ? []
+                        : [
+                              ...childFields.map(field => ({
+                                  key: `${group.id}:field:${field.key}`,
+                                  kind: 'field',
+                                  fieldKey: field.key,
+                                  groupId: group.id,
+                                  ruleSection: id,
+                                  title: field.label,
+                                  testId: `${props.testPrefix}-tree-field-${field.key}`
+                              })),
+                              ...(policy[id] || []),
+                              ...sectionRules.map(rule => ruleTreeNode(rule, group))
+                          ];
+                return {
+                    key: `${group.id}:${id}`,
+                    kind: id,
+                    editor,
                     groupId: group.id,
-                    title: 'NLRI',
-                    summary: describeRouteNlri(group.config),
-                    testId: `${props.testPrefix}-tree-nlri-${group.id}`,
-                    children: nlriTreeChildren(group)
-                },
-                {
-                    key: `${group.id}:attributes`,
-                    kind: 'attributes',
-                    groupId: group.id,
-                    title: 'Path Attributes',
-                    badge: String(visibleAttributeRules(group.config).length),
-                    testId: `${props.testPrefix}-tree-attributes-${group.id}`,
-                    children: visibleAttributeRules(group.config).map(rule => ruleTreeNode(rule, group))
-                }
-            ]
-        }))
+                    title,
+                    summary: id === 'nlri' ? describeRouteNlri(group.config) : '',
+                    testId: `${props.testPrefix}-tree-${id}-${group.id}`,
+                    children
+                };
+            });
+            return {
+                key: `${group.id}:group`,
+                kind: 'group',
+                groupId: group.id,
+                title: group.name || '未命名路由组',
+                badge:
+                    props.profileKey === 'ipv4'
+                        ? group.config.addressFamily === BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST
+                            ? 'Label'
+                            : 'UNC'
+                        : getRouteProfile(props.profileKey).title,
+                summary: props.generationStates.some(state => state.groupId === group.id)
+                    ? `已生成 ${props.generationStates.find(state => state.groupId === group.id).routeCount} 条`
+                    : '',
+                testId: `${props.testPrefix}-tree-group-${group.id}`,
+                children: branches
+            };
+        })
+    );
+    const findTreePath = (node, key) => {
+        if (!node) return [];
+        if (node.key === key) return [node];
+        for (const child of node.children || []) {
+            const path = findTreePath(child, key);
+            if (path.length) return [node, ...path];
+        }
+        return [];
+    };
+    const selectedPath = computed(() =>
+        findTreePath(
+            treeData.value.find(node => node.groupId === activeGroup.value?.id),
+            selectedKey.value
+        )
+    );
+    const currentNode = computed(() => selectedPath.value[selectedPath.value.length - 1]);
+    const hasNodeEditor = computed(
+        () => Boolean(currentNode.value?.editor) || ['nlri', 'field', 'rule'].includes(currentNode.value?.kind)
+    );
+    const emptyPreview = { rows: [], columns: [], count: 0, range: '' };
+    const nlriPreview = shallowRef(emptyPreview);
+    const pageActive = ref(true);
+    onActivated(() => {
+        pageActive.value = true;
+    });
+    onDeactivated(() => {
+        pageActive.value = false;
+    });
+    watch(
+        [() => activeGroup.value?.config, pageActive],
+        async ([config, active], _previous, onCleanup) => {
+            if (!active || !config) return;
+            const controller = new AbortController();
+            onCleanup(() => controller.abort());
+            const request = { operation: 'preview', config };
+            try {
+                if (needsRouteAnalysisWorker(request)) nlriPreview.value = { ...emptyPreview, pending: true };
+                const result = runRouteAnalysis(request, controller.signal);
+                const preview = result instanceof Promise ? await result : result;
+                if (!controller.signal.aborted) nlriPreview.value = preview;
+            } catch (error) {
+                if (!controller.signal.aborted)
+                    nlriPreview.value = { ...emptyPreview, error: { message: error.message } };
+            }
+        },
+        { immediate: true }
+    );
+    const breadcrumb = computed(
+        () =>
+            selectedPath.value
+                .slice(1)
+                .map(node => node.title)
+                .join(' / ') || '路由组'
     );
     const canAddRule = (entry, group) =>
         !!group &&
-        isRuleVisible({ type: entry.type }, group.config) &&
+        isRouteRuleVisible(entry, group.config) &&
         (entry.repeatable || !getRouteTreeRules(group.config).some(rule => rule.type === entry.type));
     const menuLabel = (label, testId) => () => h('span', { 'data-testid': testId }, label);
     const nodeMenuItems = computed(() => {
@@ -454,13 +527,14 @@
         if (!group) return [];
         const entries = ATTRIBUTE_CATALOG.filter(
             entry =>
-                getRuleSection(entry) === contextMenuKind.value && isRuleVisible({ type: entry.type }, group.config)
+                getRuleEditorSection(entry, group.config) === contextMenuKind.value &&
+                isRouteRuleVisible(entry, group.config)
         );
         const items = [
             {
                 key: 'add',
                 label: menuLabel(
-                    contextMenuKind.value === 'nlri' ? '增加 NLRI 节点' : '增加属性',
+                    contextMenuKind.value === 'nlri' ? '添加 NLRI 字段' : '增加属性',
                     `${props.testPrefix}-add-attribute-button`
                 ),
                 icon: () => h(PlusOutlined),
@@ -484,7 +558,7 @@
                     label: menuLabel('删除节点', `${props.testPrefix}-remove-attribute-button`),
                     icon: () => h(DeleteOutlined),
                     disabled: props.disabled || isRequiredRule(contextRule.value, group.config),
-                    title: isRequiredRule(contextRule.value, group.config) ? '必选 NLRI 节点，不能删除' : undefined
+                    title: isRequiredRule(contextRule.value, group.config) ? '必选节点，不能删除' : undefined
                 }
             );
         }
@@ -535,8 +609,6 @@
         })
     );
     const routeCount = computed(() => getGeneratedRouteCount(activeGroup.value.config));
-    const prefixCount = computed(() => getGeneratedPrefixCount(activeGroup.value.config));
-    const pathCount = computed(() => getGeneratedPathCount(activeGroup.value.config));
     const updateGroupConfig = (groupId, config) => {
         const targetGroup = props.groups.find(group => group.id === groupId);
         if (props.disabled || !targetGroup) return;
@@ -597,7 +669,12 @@
     };
     const handleSelect = (_keys, { node }) => {
         if (props.disabled || !node?.groupId) return;
-        selectedNode.value = { kind: node.kind, ruleId: node.ruleId || null };
+        selectedNode.value = {
+            kind: node.kind,
+            ruleId: node.ruleId,
+            policyKey: node.policyKey,
+            fieldKey: node.fieldKey
+        };
         emit('update:activeGroupId', node.groupId);
     };
     const closeContextMenu = () => {
@@ -610,21 +687,14 @@
         event?.stopPropagation?.();
         if (props.disabled || !node?.groupId) return;
         closeContextMenu();
+        handleSelect(null, { node });
+        if (node.kind === 'field' || node.kind === 'srPolicy') return;
         const request = ++contextMenuRequest;
         contextGroupId.value = node.groupId;
         contextNodeKind.value = node.kind;
         contextNodeTitle.value = node.title;
         contextRuleId.value = node.ruleId || null;
-        contextMenuKind.value =
-            node.kind === 'group'
-                ? 'group'
-                : node.kind === 'attributes'
-                  ? 'attributes'
-                  : node.kind === 'rule'
-                    ? node.ruleSection
-                    : 'nlri';
-        selectedNode.value = { kind: node.kind, ruleId: node.ruleId || null };
-        emit('update:activeGroupId', node.groupId);
+        contextMenuKind.value = node.ruleSection || node.kind;
         await nextTick();
         // A shorter editor can reset its scroll position; finish that layout before opening the menu.
         await new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
@@ -653,12 +723,14 @@
         groupId = activeGroup.value.id
     ) => {
         const group = props.groups.find(item => item.id === groupId);
-        if (props.disabled || !rule || !group || !isRuleVisible(rule, group.config)) return;
-        selectedNode.value = { kind: 'rule', ruleId };
+        if (props.disabled || !rule || !group || !isRouteRuleVisible(rule, group.config)) return;
+        const section = getRuleEditorSection(rule, group.config);
+        selectedNode.value = section === 'nlri' ? { kind: 'nlri' } : { kind: 'rule', ruleId };
         emit('update:activeGroupId', groupId);
-        const keys = [`${groupId}:group`, `${groupId}:${getRuleSection(rule)}`];
-        if (catalogFor(rule.type).treeGroup === 'mpNlri') keys.push(`${groupId}:mpNlri`);
+        const keys = [`${groupId}:group`, `${groupId}:${section}`];
         expandedKeys.value = [...new Set([...expandedKeys.value, ...keys])];
+        if (section === 'nlri')
+            nextTick(() => nodeEditor.value?.focus(rule.type === 'addPath' ? 'pathId.mode' : `${rule.type}.mode`));
     };
     const addAttribute = (type, groupId) => {
         const group = props.groups.find(item => item.id === groupId);
@@ -676,7 +748,7 @@
         const group = props.groups.find(item => item.id === groupId);
         const rule = group && getRouteTreeRules(group.config).find(item => item.id === ruleId);
         if (props.disabled || !rule || isRequiredRule(rule, group.config)) return;
-        const section = getRuleSection(rule);
+        const section = getRuleEditorSection(rule, group.config);
         const storageKey = ruleStorageKey(rule);
         updateGroupConfig(groupId, {
             ...group.config,
@@ -691,7 +763,11 @@
         if (key.startsWith('add:')) {
             const type = key.slice(4);
             const entry = ATTRIBUTE_CATALOG.find(item => item.type === type);
-            if (!entry || getRuleSection(entry) !== contextMenuKind.value || !canAddRule(entry, contextGroup.value))
+            if (
+                !entry ||
+                getRuleEditorSection(entry, contextGroup.value.config) !== contextMenuKind.value ||
+                !canAddRule(entry, contextGroup.value)
+            )
                 return;
             closeContextMenu();
             addAttribute(type, groupId);
@@ -705,9 +781,15 @@
 
     watch(
         () => props.groups.map(group => group.id).join('|'),
-        groupIds => {
+        (groupIds, previous) => {
             const ids = groupIds.split('|').filter(Boolean);
-            const keys = ids.flatMap(id => [`${id}:group`, `${id}:nlri`, `${id}:mpNlri`, `${id}:attributes`]);
+            const previousIds = previous?.split('|') || [];
+            if (previous && !previousIds.includes(props.activeGroupId)) {
+                const replacingWorkspace = !ids.some(id => previousIds.includes(id));
+                selectedNode.value = { kind: replacingWorkspace && !isSrPolicy.value ? 'nlri' : 'group' };
+            }
+            const branches = ['group', 'attributes'];
+            const keys = ids.flatMap(id => branches.map(branch => `${id}:${branch}`));
             expandedKeys.value = [...new Set([...expandedKeys.value.filter(key => keys.includes(key)), ...keys])];
         },
         { immediate: true }
@@ -716,6 +798,10 @@
         if (selectedNode.value.ruleId && !rules.some(rule => rule.id === selectedNode.value.ruleId)) {
             selectedNode.value = { kind: 'nlri', ruleId: null };
         }
+    });
+    watch(selectedPath, path => {
+        if (!path.length && ['srPolicy', 'field'].includes(selectedNode.value.kind))
+            selectedNode.value = { kind: 'group' };
     });
     watch(
         () => props.disabled,
@@ -730,16 +816,62 @@
         if (contextMenuOpen.value && contextNodeKind.value === 'rule' && !rule) closeContextMenu();
     });
     onDeactivated(closeContextMenu);
-    defineExpose({ selectAttribute });
+    const selectFieldError = async field => {
+        if (!field) return;
+        if (field.startsWith('rule:')) return selectAttribute(field.slice(5));
+        const patternField = /^(?:srPolicyPatterns|nlriPatterns)\.([^.]+)/.exec(field)?.[1];
+        if (
+            patternField ||
+            inlineRules.value.some(rule => (rule.type === 'addPath' ? 'pathId' : rule.type) === field)
+        ) {
+            selectedNode.value = { kind: 'nlri' };
+            await nextTick();
+            nodeEditor.value?.focus(field);
+            return;
+        }
+        const fieldKey = field;
+        const section = editorSections.value.find(section =>
+            [...section.fields, ...section.childFields].some(entry => entry.key === fieldKey)
+        );
+        if (section) {
+            selectedNode.value = section.childFields.some(entry => entry.key === fieldKey)
+                ? { kind: 'field', fieldKey }
+                : { kind: section.id };
+        } else if (isSrPolicy.value) {
+            selectedNode.value = { kind: 'srPolicy', policyKey: 'tunnel' };
+        } else return;
+        const groupId = activeGroup.value.id;
+        expandedKeys.value = [
+            ...new Set([...expandedKeys.value, `${groupId}:group`, `${groupId}:${section?.id || 'attributes'}`])
+        ];
+        await nextTick();
+        nodeEditor.value?.focus(field);
+    };
+    defineExpose({ selectAttribute, selectFieldError });
 </script>
 
 <style scoped>
     .bgp-route-tree-workspace {
+        --route-tree-width: 330px;
         display: grid;
-        grid-template-columns: 330px minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr);
         min-width: 0;
         height: min(560px, calc(100vh - 350px));
+        --preview-width: minmax(0, 1fr);
+        grid-template-columns: var(--route-tree-width) minmax(0, 1.1fr) var(--preview-width);
+        grid-template-areas: 'tree editor preview';
+    }
+    .bgp-route-tree-workspace.preview-collapsed {
+        --preview-width: 36px;
+    }
+    .bgp-route-tree-workspace > .route-tree-panel {
+        grid-area: tree;
+    }
+    .bgp-route-tree-workspace > .route-node-editor {
+        grid-area: editor;
+    }
+    .route-preview-panel {
+        grid-area: preview;
     }
     .route-tree-panel {
         display: flex;
@@ -849,11 +981,7 @@
     .breadcrumb-separator {
         color: var(--nn-color-border);
     }
-    .attribute-editor-heading {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
+    .node-editor-heading {
         margin-bottom: 12px;
     }
     h3 {
@@ -970,53 +1098,8 @@
         height: 28px;
         margin-bottom: 8px;
     }
-    .nlri-form :deep(.route-schema-section-heading) {
-        display: none;
-    }
     .nlri-form :deep(.nn-form-item-label) {
         padding-bottom: 3px;
-    }
-    .attributes-overview {
-        flex: 1;
-    }
-    .attributes-overview p {
-        margin-bottom: 12px;
-    }
-    .attributes-empty {
-        padding: 28px 10px;
-        text-align: center;
-        color: var(--nn-color-text-secondary);
-        font-size: 12px;
-    }
-    .attribute-overview-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        width: 100%;
-        padding: 9px 10px;
-        margin-bottom: 5px;
-        border: 1px solid var(--nn-color-border-light);
-        border-radius: 5px;
-        background: var(--nn-color-bg-surface);
-        color: var(--nn-color-text);
-        text-align: left;
-        cursor: pointer;
-    }
-    .attribute-overview-row:hover {
-        border-color: var(--nn-color-border-info);
-    }
-    .attribute-overview-row strong {
-        min-width: 102px;
-        font-size: 12px;
-    }
-    .attribute-overview-row > span {
-        color: var(--nn-color-text-secondary);
-        font-size: 11px;
-    }
-    .attribute-overview-row .attribute-row-edit {
-        margin-left: auto;
-        color: var(--nn-color-text-info);
-        white-space: nowrap;
     }
     .node-editor-footer {
         display: flex;
@@ -1044,18 +1127,31 @@
         font-weight: 600;
     }
     @media (max-width: 1050px) {
-        .bgp-route-tree-workspace {
-            grid-template-columns: 280px minmax(0, 1fr);
-        }
         .node-editor-breadcrumb {
             width: 100%;
         }
     }
+    @media (max-width: 1000px) {
+        .bgp-route-tree-workspace {
+            --preview-height: 190px;
+            grid-template-columns: var(--route-tree-width) minmax(0, 1fr);
+            grid-template-rows: minmax(260px, 1fr) var(--preview-height);
+            grid-template-areas: 'tree editor' 'preview preview';
+            height: clamp(450px, calc(100vh - 275px), 640px);
+        }
+        .bgp-route-tree-workspace.preview-collapsed {
+            --preview-height: 36px;
+        }
+    }
     @media (max-width: 720px) {
         .bgp-route-tree-workspace {
-            grid-template-columns: 1fr;
-            grid-template-rows: 140px minmax(0, 1fr);
-            height: min(540px, calc(100vh - 280px));
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-rows: 140px auto var(--preview-height);
+            grid-template-areas: 'tree' 'editor' 'preview';
+            height: auto;
+        }
+        .route-node-editor {
+            height: clamp(260px, 42vh, 400px);
         }
         .route-tree-panel {
             border-right: 0;

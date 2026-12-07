@@ -21,11 +21,11 @@
                         type="primary"
                         size="small"
                         :data-testid="generateButtonTestId"
-                        :loading="routesGenerating"
-                        :disabled="workspaceBusy"
+                        :loading="routesGenerating || Boolean(preflight)"
+                        :disabled="workspaceBusy || Boolean(preflight)"
                         @click="generateRoutes"
                     >
-                        {{ activeGroupState ? '重新生成本组路由' : '生成本组路由' }}
+                        {{ preflight ? '正在校验路由组' : activeGroupState ? '重新生成本组路由' : '生成本组路由' }}
                     </nn-button>
                 </nn-space>
             </template>
@@ -86,7 +86,7 @@
                         <nn-table
                             :data-testid="`${testPrefix}-route-table-${type.value}`"
                             :data-source="type.value === activeMvpnTab ? sentRoutes : []"
-                            :columns="getTableColumns(type.value)"
+                            :columns="routeColumns"
                             :pagination="pagination"
                             :loading="routeListLoading"
                             size="small"
@@ -151,9 +151,6 @@
                             </nn-button>
                         </nn-space>
                     </template>
-                    <template v-else-if="column.key === 'ip'">
-                        <div>{{ record.ip }}/{{ record.mask }}</div>
-                    </template>
                 </template>
             </nn-table>
         </nn-card>
@@ -163,18 +160,29 @@
             :address-family="profile.addressFamily"
             @imported="refreshRoutes"
         />
-        <BgpRouteDetailDrawer v-model:open="routeDetailVisible" :loading="routeDetailLoading" :route="routeDetail" />
+        <BgpRouteDetailModal v-model:open="routeDetailVisible" :loading="routeDetailLoading" :route="routeDetail" />
     </div>
 </template>
 <script setup>
-    import { computed, nextTick, onMounted, ref, watch } from 'vue';
+    import {
+        computed,
+        nextTick,
+        onActivated,
+        onBeforeUnmount,
+        onDeactivated,
+        onMounted,
+        ref,
+        shallowRef,
+        watch
+    } from 'vue';
     import { DeleteOutlined, FileSearchOutlined } from 'netnexus-ui/icons';
     import BgpRouteTreeEditor from '../../components/BgpRouteTreeEditor.vue';
-    import BgpRouteDetailDrawer from '../../components/BgpRouteDetailDrawer.vue';
+    import BgpRouteDetailModal from '../../components/BgpRouteDetailModal.vue';
     import RouteViewsImportModal from '../../components/RouteViewsImportModal.vue';
     import { dialog } from '../../utils/dialog';
     import { notify } from '../../utils/notify';
-    import { BGP_ADDR_FAMILY, BGP_EVENT_PAGE_ID, BGP_MVPN_ROUTE_TYPE } from '../../const/bgpConst';
+    import { BGP_ADDR_FAMILY, BGP_EVENT_PAGE_ID, BGP_MVPN_ROUTE_TYPE, isSrPolicyFamily } from '../../const/bgpConst';
+    import { runRouteAnalysis } from './bgpRouteAnalysisClient';
     import { useBgpRouteRuntime } from './useBgpRouteRuntime';
     import {
         getRouteProfile,
@@ -182,9 +190,7 @@
         restoreRouteWorkspace,
         serializeRouteWorkspace,
         compileRouteTreePayload,
-        validateRouteConfig,
-        findRouteGroupOverlap,
-        getRouteResultColumns
+        getGeneratedRouteColumns
     } from './bgpRouteWorkspace';
 
     defineOptions({ name: 'BgpRouteWorkspacePage' });
@@ -252,6 +258,22 @@
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_QP,
             routeLabel: 'IPv4-QP'
         },
+        'ipv4-sr-policy': {
+            load: 'loadIpv4SrPolicyRouteConfig',
+            save: 'saveIpv4SrPolicyRouteConfig',
+            generate: 'generateIpv4SrPolicyRoutes',
+            delete: 'deleteIpv4SrPolicyRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_SR_POLICY,
+            routeLabel: 'IPv4 SR Policy'
+        },
+        'ipv6-sr-policy': {
+            load: 'loadIpv6SrPolicyRouteConfig',
+            save: 'saveIpv6SrPolicyRouteConfig',
+            generate: 'generateIpv6SrPolicyRoutes',
+            delete: 'deleteIpv6SrPolicyRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_SR_POLICY,
+            routeLabel: 'IPv6 SR Policy'
+        },
         'ipv6-qp': {
             load: 'loadIpv6QpRouteConfig',
             save: 'saveIpv6QpRouteConfig',
@@ -260,20 +282,29 @@
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_QP,
             routeLabel: 'IPv6-QP'
         },
-        mvpn: {
+        'ipv4-mvpn': {
             load: 'loadIpv4MvpnRouteConfig',
             save: 'saveIpv4MvpnRouteConfig',
             generate: 'generateIpv4MvpnRoutes',
             delete: 'deleteIpv4MvpnRoutes',
-            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_MVPN,
-            routeLabel: 'MVPN'
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_MVPN,
+            routeLabel: 'IPv4-MVPN'
+        },
+        'ipv6-mvpn': {
+            load: 'loadIpv6MvpnRouteConfig',
+            save: 'saveIpv6MvpnRouteConfig',
+            generate: 'generateIpv6MvpnRoutes',
+            delete: 'deleteIpv6MvpnRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_MVPN,
+            routeLabel: 'IPv6-MVPN'
         }
     };
     const profile = getRouteProfile(props.profileKey);
     const api = pageApis[profile.key];
     const testPrefix = profile.testPrefix;
     const generateButtonTestId = api.generateButtonTestId || `${testPrefix}-generate-routes-button`;
-    const isMvpn = profile.addressFamily === BGP_ADDR_FAMILY.IPV4_MVPN;
+    const isSrPolicy = isSrPolicyFamily(profile.addressFamily);
+    const isMvpn = [BGP_ADDR_FAMILY.IPV4_MVPN, BGP_ADDR_FAMILY.IPV6_MVPN].includes(profile.addressFamily);
     const isQp = [BGP_ADDR_FAMILY.IPV4_QP, BGP_ADDR_FAMILY.IPV6_QP].includes(profile.addressFamily);
     const initialWorkspace = restoreRouteWorkspace(profile, null);
     const routeGroups = ref(initialWorkspace.groups);
@@ -295,10 +326,36 @@
     const groupStatesError = ref('');
     const treeEditorRef = ref(null);
     const validationErrors = ref({});
+    const pageActive = ref(true);
+    const preflight = shallowRef(null);
+    const cancelPreflight = () => {
+        preflight.value?.abort();
+        preflight.value = null;
+    };
+    onActivated(() => {
+        pageActive.value = true;
+    });
+    onDeactivated(() => {
+        pageActive.value = false;
+        cancelPreflight();
+    });
+    onBeforeUnmount(cancelPreflight);
+    watch([activeConfig, pageActive], async ([config, active], _previous, onCleanup) => {
+        if (!active || !Object.keys(validationErrors.value).length) return;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        try {
+            const errors = await runRouteAnalysis({ operation: 'validate', config }, controller.signal);
+            if (!controller.signal.aborted) validationErrors.value = errors;
+        } catch (error) {
+            if (!controller.signal.aborted) notify.error(error.message);
+        }
+    });
     const savedWorkspaceSignature = ref('');
     const workspaceSignature = computed(() =>
         JSON.stringify(serializeRouteWorkspace(profile, routeGroups.value, activeGroupId.value))
     );
+    watch(workspaceSignature, cancelPreflight, { flush: 'sync' });
     const workspaceDirty = computed(() => savedWorkspaceSignature.value !== workspaceSignature.value);
     const workspaceBusy = computed(
         () =>
@@ -325,6 +382,7 @@
         { label: 'Source Tree Join (Type 7)', value: BGP_MVPN_ROUTE_TYPE.SOURCE_TREE_JOIN }
     ];
     const sentRoutes = ref([]);
+    const listedGroups = shallowRef([]);
     const routeListLoading = ref(false);
     const routeDetailVisible = ref(false);
     const routeDetailLoading = ref(false);
@@ -346,16 +404,17 @@
         if (typeof window.bgpApi?.[name] !== 'function') throw new Error('请重启应用后使用路由组配置');
         return window.bgpApi[name](...args);
     };
-    const getTableColumns = routeType => [
-        ...getRouteResultColumns({
-            ...activeConfig.value,
-            addressFamily: displayAddressFamily.value,
-            ...(isMvpn ? { routeType } : {})
-        }),
+    const routeColumns = computed(() => [
+        ...getGeneratedRouteColumns(
+            { addressFamily: displayAddressFamily.value, routeType: isMvpn ? activeMvpnTab.value : undefined },
+            listedGroups.value,
+            sentRoutes.value,
+            pagination.value.total
+        ),
         { title: '操作', key: 'action', width: 150, fixed: 'right', align: 'center' }
-    ];
-    const routeColumns = computed(() => getTableColumns());
+    ]);
     const routeIdentity = route => {
+        if (isSrPolicy) return { distinguisher: route.distinguisher, color: route.color, endpoint: route.endpoint };
         if (profile.key === 'evpn')
             return {
                 routeType: route.routeType,
@@ -389,6 +448,7 @@
     };
     const routeRowKey = route => `${route.routeKey || ''}:${JSON.stringify(routeIdentity(route))}`;
     const selectRouteGroup = id => {
+        if (id === activeGroupId.value) return;
         activeGroupId.value = id;
         validationErrors.value = {};
     };
@@ -430,15 +490,19 @@
         groupStatesError.value = '';
         try {
             const result = await apiCall('getRouteGroupStates');
-            if (requestId !== groupStatesRequestId) return;
             if (result?.status !== 'success') throw new Error(result?.msg || '路由组生成状态读取失败');
-            groupStates.value = result.data?.groups || [];
-            groupStatesKnown.value = true;
+            const groups = result.data?.groups || [];
+            if (requestId === groupStatesRequestId) {
+                groupStates.value = groups;
+                groupStatesKnown.value = true;
+            }
+            return groups;
         } catch (error) {
             if (requestId === groupStatesRequestId)
                 groupStatesError.value = error.message.startsWith('请重启应用')
                     ? error.message
                     : `生成状态不可用，请启动 BGP 后刷新。${error.message}`;
+            return null;
         } finally {
             if (requestId === groupStatesRequestId) groupStatesLoading.value = false;
         }
@@ -455,8 +519,10 @@
             const result = filters
                 ? await apiCall('getRoutes', addressFamily, current, pageSize, filters)
                 : await apiCall('getRoutes', addressFamily, current, pageSize);
+            const groups = await groupStatesRefresh;
             if (requestId !== routeListRequestId) return;
             if (result?.status !== 'success') throw new Error(result?.msg || '路由列表读取失败');
+            if (groups) listedGroups.value = groups;
             sentRoutes.value = result.data?.list || [];
             pagination.value.total = Number(result.data?.total) || 0;
         } catch (error) {
@@ -537,6 +603,7 @@
         routeListRequestId += 1;
         routeDetailRequestId += 1;
         sentRoutes.value = [];
+        listedGroups.value = [];
         routeListLoading.value = false;
         pagination.value.current = 1;
         pagination.value.total = 0;
@@ -578,26 +645,42 @@
         await refreshRoutes();
     };
     const generateRoutes = async () => {
-        if (workspaceBusy.value) return;
+        if (workspaceBusy.value || preflight.value) return;
+        const controller = new AbortController();
+        preflight.value = controller;
+        let generating = false;
         try {
-            validationErrors.value = validateRouteConfig(activeConfig.value);
-            if (Object.keys(validationErrors.value).length) {
+            const result = await runRouteAnalysis(
+                {
+                    operation: 'preflight',
+                    groups: routeGroups.value,
+                    groupId: activeGroupId.value
+                },
+                controller.signal
+            );
+            if (controller.signal.aborted || workspaceBusy.value || !pageActive.value) return;
+            preflight.value = null;
+            validationErrors.value = result.errors;
+            const [invalidField] = Object.keys(validationErrors.value);
+            if (invalidField) {
+                treeEditorRef.value?.selectFieldError(invalidField);
                 notify.error('请检查路由配置信息是否正确');
                 return;
             }
-            const overlap = findRouteGroupOverlap(routeGroups.value, activeGroupId.value);
+            const { overlap } = result;
             if (overlap) {
                 const nlri = overlap.nlri || `${overlap.prefix}/${overlap.mask}`;
                 notify.error(`与路由组“${overlap.groupName}”的 ${nlri} NLRI 路由键重叠，请调整后生成。`);
                 return;
             }
+            generating = true;
             routesGenerating.value = true;
             await nextTick();
             const payload = compileRouteTreePayload(activeConfig.value, activeRouteGroup.value);
             await persistWorkspace();
-            const result = await apiCall(api.generate, payload);
-            if (result?.status !== 'success') throw new Error(result?.msg || '路由生成失败');
-            notify.success(result.msg || '路由生成成功');
+            const generated = await apiCall(api.generate, payload);
+            if (generated?.status !== 'success') throw new Error(generated?.msg || '路由生成失败');
+            notify.success(generated.msg || '路由生成成功');
             pagination.value.current = 1;
             displayAddressFamily.value = payload.addressFamily;
             if (isMvpn) activeMvpnTab.value = Number(payload.routeType);
@@ -606,24 +689,24 @@
         } catch (error) {
             notify.error(`${api.routeLabel}路由生成失败：${error.message}`);
         } finally {
-            if (routesGenerating.value) await refreshGroupStates();
-            routesGenerating.value = false;
+            if (preflight.value === controller) preflight.value = null;
+            if (generating) {
+                await refreshGroupStates();
+                routesGenerating.value = false;
+            }
         }
     };
     const showRouteDetail = async route => {
         const requestId = ++routeDetailRequestId;
+        const addressFamily = route.addressFamily ?? displayAddressFamily.value;
         routeDetailVisible.value = true;
         routeDetailLoading.value = true;
         routeDetail.value = null;
         try {
-            const result = await apiCall(
-                'getRouteDetail',
-                route.addressFamily || displayAddressFamily.value,
-                routeIdentity(route)
-            );
+            const result = await apiCall('getRouteDetail', addressFamily, routeIdentity(route));
             if (requestId !== routeDetailRequestId) return;
             if (result?.status !== 'success') throw new Error(result?.msg || '路由详情查询失败');
-            routeDetail.value = result.data;
+            routeDetail.value = result.data ? { addressFamily, ...result.data } : null;
         } catch (error) {
             if (requestId !== routeDetailRequestId) return;
             routeDetailVisible.value = false;
@@ -640,7 +723,9 @@
                 ...routeIdentity(route),
                 addressFamily: route.addressFamily || displayAddressFamily.value,
                 count: 1,
-                ...(isMvpn || profile.key === 'evpn' ? {} : { prefix: route.ip, mask: Number(route.mask) }),
+                ...(isMvpn || isSrPolicy || profile.key === 'evpn'
+                    ? {}
+                    : { prefix: route.ip, mask: Number(route.mask) }),
                 ...(isQp ? { startDqpn: route.dqpn, bsid: route.nextHop || '' } : {})
             };
             const result = await apiCall(api.delete, config);
@@ -657,7 +742,7 @@
         if (workspaceBusy.value || !hasRoutes.value) return;
         const filters = isMvpn ? { routeType: activeMvpnTab.value } : undefined;
         const addressFamily = displayAddressFamily.value;
-        const label = isMvpn ? '当前类型的 MVPN' : api.routeLabel;
+        const label = isMvpn ? `当前类型的 ${api.routeLabel}` : api.routeLabel;
         dialog.confirm({
             title: '确认删除',
             content: `确定要删除全部 ${pagination.value.total} 条${label}路由吗？此操作不可恢复。`,

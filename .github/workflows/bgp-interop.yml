@@ -1,0 +1,53 @@
+name: BGP Interoperability
+
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+            - master
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    bgp-interop:
+        name: BGP Interoperability
+        runs-on: ubuntu-22.04
+        timeout-minutes: 30
+        env:
+            NETNEXUS_SKIP_LIBYANG_BUILD: '1'
+
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '16.20.2'
+                  cache: npm
+
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.11'
+
+            - uses: actions/setup-go@v6
+              with:
+                  go-version: '1.26.11'
+                  cache-dependency-path: scripts/e2e-support/gobgp/go.sum
+
+            - name: Install dependencies
+              run: npm ci
+
+            - name: Install Playwright Chromium
+              timeout-minutes: 10
+              run: |
+                  for apt_source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list; do
+                      if [ -f "$apt_source" ]; then
+                          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$apt_source"
+                      fi
+                  done
+                  npx playwright install --with-deps chromium
+
+            - name: Run BGP and BMP interoperability tests
+              run: npm run test:interop:bgp

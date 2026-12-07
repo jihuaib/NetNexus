@@ -1,15 +1,16 @@
 const ipaddr = require('ipaddr.js');
 const { ATTRIBUTE_BY_TYPE, ATTRIBUTE_DEFAULTS } = require('../bgpAttributeRegistry');
 const {
+    normalizeRouterId,
+    normalizeClusterList,
+    normalizeAggregator
+} = require('../../../../shared/bgpRouterIdentifiers');
+const {
     normalizeExtendedCommunities,
     getExtendedCommunityValueRange
 } = require('../../../../shared/bgpExtendedCommunities');
-const {
-    normalizeRouteDistinguisher,
-    composeRouteDistinguisher,
-    getRouteDistinguisherValueRange
-} = require('../../../../shared/bgpRouteDistinguisher');
-const { isEvpnPerEs, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = require('../../../../shared/bgpEvpnSrv6');
+const { compileNlriRule, isNlriSequenceRule } = require('../../../../shared/bgpNlriSequence');
+const { normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = require('../../../../shared/bgpEvpnSrv6');
 const { isAttributeApplicable, isAttributeRequired } = require('../../../../shared/bgpAttributeConditions');
 
 const MAX_UINT32 = 0xffffffff;
@@ -147,6 +148,14 @@ function normalizeValue(rule, value) {
         }
         case 'asPath':
             return normalizeAsPath(value);
+        case 'atomicAggregate':
+            return true;
+        case 'aggregator':
+            return normalizeAggregator(rule);
+        case 'originatorId':
+            return normalizeRouterId(value);
+        case 'clusterList':
+            return normalizeClusterList(value);
         case 'nextHop':
             return ipv4String(ipv4Number(value));
         case 'mpNextHop': {
@@ -158,21 +167,9 @@ function normalizeValue(rule, value) {
             if (address.family !== 'ipv6') throw new Error('BSID必须是IPv6地址');
             return ipAddressString(address.number, address.family);
         }
-        case 'dqpn':
-            return integer(value, 0, 0xffffff, 'DQPN');
         case 'med':
         case 'localPref':
             return integer(value, 0, MAX_UINT32, rule.type === 'med' ? 'MED' : 'Local Preference');
-        case 'addPath':
-            return integer(value, 0, MAX_UINT32, 'Path ID');
-        case 'label':
-        case 'label2':
-            return integer(value, 0, 0xfffff, 'MPLS Label');
-        case 'vni':
-        case 'vni2':
-            return integer(value, 0, 0xffffff, 'VNI');
-        case 'rd':
-            return normalizeRouteDistinguisher(value);
         case 'communities':
             return normalizeCommunityList(value);
         case 'extendedCommunities':
@@ -185,7 +182,6 @@ function normalizeValue(rule, value) {
 }
 
 function getNumericRange(rule) {
-    if (rule.type === 'rd') return getRouteDistinguisherValueRange(rule.base);
     if (rule.type === 'extendedCommunities') {
         return getExtendedCommunityValueRange(rule.base ?? ATTRIBUTE_DEFAULTS.extendedCommunities.base);
     }
@@ -202,20 +198,11 @@ function compileRule(source, routeCount, addressFamily, config) {
     if (!metadata) throw new Error(`不支持的属性类型: ${source?.type}`);
     const rule = { ...source, mode: source.mode || metadata.default.mode || 'fixed' };
     delete rule.enabled;
+    if (isNlriSequenceRule(rule.type)) {
+        return { ...rule, sequence: compileNlriRule(source, config, routeCount) };
+    }
     if (metadata.modes.length && !metadata.modes.includes(rule.mode))
         throw new Error(`不支持的属性生成模式: ${rule.mode}`);
-    if (rule.type === 'addPath') {
-        if (source.mode && source.mode !== 'fixed') throw new Error('ADD-PATH请配置每前缀Path-ID数量');
-        return {
-            ...rule,
-            count: integer(
-                rule.count ?? metadata.default.count,
-                metadata.validation.min,
-                metadata.validation.max,
-                'ADD-PATH数量'
-            )
-        };
-    }
     if (['srv6', 'srv6L2', 'srv6L3'].includes(rule.type)) {
         const evpn = rule.type === 'srv6' ? null : normalizeEvpnSrv6Parameters(rule, config);
         const endpointBehavior =
@@ -278,46 +265,10 @@ function compileRule(source, routeCount, addressFamily, config) {
         if (!['nextHop', 'mpNextHop', 'bsid'].includes(rule.type)) throw new Error('自动模式仅适用于Next Hop或BSID');
         return { ...rule, resolved: '' };
     }
-    if (
-        rule.type === 'rd' &&
-        Number(config.addressFamily) === 3 &&
-        (Number(config.routeType) === 4 || isEvpnPerEs(config))
-    ) {
-        const values = rule.mode === 'list' ? rule.values || [] : rule.mode === 'fixed' ? [rule.value] : [rule.base];
-        if (
-            values.some(
-                value =>
-                    !String(value ?? '')
-                        .split(':')[0]
-                        .includes('.')
-            )
-        )
-            throw new Error('EVPN Type 4或Type 1 per-ES的RD必须为IPv4:数值（Type 1）');
-    }
     if (rule.mode === 'fixed') return { ...rule, resolved: normalizeValue(rule, rule.value) };
     if (rule.mode === 'list') {
         if (!Array.isArray(rule.values) || !rule.values.length) throw new Error('属性值列表不能为空');
         return { ...rule, resolved: rule.values.map(value => normalizeValue(rule, value)) };
-    }
-    if (rule.type === 'rd') {
-        rule.base = composeRouteDistinguisher(rule.base, 0).split(':')[0];
-        const [minValue, maxValue] = getNumericRange(rule);
-        if (rule.mode === 'increment') {
-            const start = integer(rule.start, minValue, maxValue, 'RD起始数值');
-            const step = integer(
-                rule.step ?? metadata.default.step,
-                -Number.MAX_SAFE_INTEGER,
-                Number.MAX_SAFE_INTEGER,
-                'RD步长'
-            );
-            const last = BigInt(start) + BigInt(Math.max(0, routeCount - 1)) * BigInt(step);
-            if (last < BigInt(minValue) || last > BigInt(maxValue)) throw new Error('RD递增超出数值范围');
-            return { ...rule, start, step };
-        }
-        const min = integer(rule.min, minValue, maxValue, 'RD随机最小数值');
-        const max = integer(rule.max, minValue, maxValue, 'RD随机最大数值');
-        if (max < min) throw new Error('RD随机最大值不能小于最小值');
-        return { ...rule, min, max };
     }
     if (['mpNextHop', 'bsid'].includes(rule.type)) {
         if (rule.mode === 'increment') {
@@ -415,16 +366,7 @@ function buildAttributeRuleContext(config = {}, random = Math.random, routeCount
             sourceRules.push(rule);
         }
     }
-    const addPath = sourceRules.find(rule => rule.type === 'addPath');
-    const pathCount = addPath
-        ? integer(
-              addPath.count ?? ATTRIBUTE_DEFAULTS.addPath.count,
-              ATTRIBUTE_BY_TYPE.get('addPath').validation.min,
-              ATTRIBUTE_BY_TYPE.get('addPath').validation.max,
-              'ADD-PATH数量'
-          )
-        : 1;
-    const generatedCount = Array.isArray(config.routes) ? config.routes.length : routeCount * pathCount;
+    const generatedCount = Array.isArray(config.routes) ? config.routes.length : routeCount;
     if (!Number.isSafeInteger(generatedCount) || generatedCount < 0) throw new Error('生成路由总数超出安全整数范围');
     const seenTypes = new Set();
     const rules = sourceRules.map(source => {
@@ -435,24 +377,16 @@ function buildAttributeRuleContext(config = {}, random = Math.random, routeCount
         if ((metadata?.section || 'attributes') === 'nlri' && seenTypes.has(source.type))
             throw new Error(`NLRI节点 ${source.type} 不能重复添加`);
         seenTypes.add(source.type);
-        return compileRule(
-            source,
-            source.type === 'dqpn' && config.ipGenerationMode !== 'rangeIncrement' && config.routeGrowthMode === 'ip'
-                ? 1
-                : generatedCount,
-            config.addressFamily,
-            config
-        );
+        return compileRule(source, generatedCount, config.addressFamily, config);
     });
     return {
         enabled: true,
         rules,
+        nlriRules: rules.filter(rule => ATTRIBUTE_BY_TYPE.get(rule.type).section === 'nlri'),
         attributeRules: rules.filter(
             rule => (ATTRIBUTE_BY_TYPE.get(rule.type).section || 'attributes') === 'attributes'
         ),
-        random,
-        pathCount,
-        qpGrowDqpn: config.ipGenerationMode === 'rangeIncrement' || config.routeGrowthMode !== 'ip'
+        random
     };
 }
 
@@ -462,17 +396,11 @@ function sampleInteger(min, max, random) {
 }
 
 function resolveRuleValue(rule, index, random) {
+    if (rule.sequence) return rule.sequence.at(index);
     if (rule.mode === 'auto') return rule.resolved;
     if (rule.mode === 'fixed') return rule.resolved;
     if (rule.mode === 'list') return rule.resolved[index % rule.resolved.length];
     if (['srv6', 'srv6L2', 'srv6L3'].includes(rule.type)) return ipv6String(rule.start + BigInt(index) * rule.step);
-    if (rule.type === 'rd') {
-        const value =
-            rule.mode === 'increment'
-                ? Number(BigInt(rule.start) + BigInt(index) * BigInt(rule.step))
-                : sampleInteger(rule.min, rule.max, random);
-        return composeRouteDistinguisher(rule.base, value);
-    }
     if (['mpNextHop', 'bsid'].includes(rule.type)) {
         const value =
             rule.mode === 'increment'
@@ -517,15 +445,11 @@ function getGeneratedAttributeValues(context, routeIndex) {
     let mpNextHop = null;
     let dqpn = null;
     for (const rule of context.rules) {
+        const value = resolveRuleValue(rule, routeIndex, context.random);
         if (rule.type === 'addPath') {
-            pathId = routeIndex % rule.count;
+            pathId = value;
             continue;
         }
-        let value;
-        if (rule.type === 'dqpn' && !context.qpGrowDqpn) {
-            if (!Object.hasOwn(context, 'qpFixedDqpn')) context.qpFixedDqpn = resolveRuleValue(rule, 0, context.random);
-            value = context.qpFixedDqpn;
-        } else value = resolveRuleValue(rule, routeIndex, context.random);
         if (rule.type === 'mpNextHop' || rule.type === 'bsid') {
             mpNextHop = value;
             continue;

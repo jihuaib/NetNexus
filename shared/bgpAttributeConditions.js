@@ -1,11 +1,20 @@
+function nlriContextValue(config, key, fallback) {
+    const pattern = config.nlriPatterns?.[key];
+    if (pattern?.mode === 'list')
+        return pattern.values?.find(value => value !== undefined && value !== null && value !== '') ?? '';
+    if (pattern?.mode === 'random') return pattern.min;
+    return config[key] ?? fallback;
+}
+
 function conditionModel(config = {}) {
     return {
         ...config,
         addressFamily: Number(config.addressFamily),
         routeType: Number(config.routeType),
-        ethernetTagId: Number(config.ethernetTagId ?? config.ethernetTag ?? 0),
+        ethernetTagId: Number(nlriContextValue(config, 'ethernetTagId', config.ethernetTag ?? 0)),
         encapsulationType: config.encapsulationType ?? 'mpls',
-        ipAddress: String(config.ipAddress ?? '').trim()
+        ipAddress: String(nlriContextValue(config, 'ipAddress', '') ?? '').trim(),
+        prefix: nlriContextValue(config, 'prefix', config.ip ?? config.ipPrefix)
     };
 }
 
@@ -35,4 +44,4 @@ function isAttributeRequired(metadata, config = {}) {
     );
 }
 
-module.exports = { matchesCondition, isAttributeApplicable, isAttributeRequired };
+module.exports = { conditionModel, matchesCondition, isAttributeApplicable, isAttributeRequired };

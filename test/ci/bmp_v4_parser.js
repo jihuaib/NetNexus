@@ -81,14 +81,16 @@ function bgpOpenForAddressFamilies(
     ]
 ) {
     const capabilities = [];
-    addressFamilies.forEach(({ afi, safi, addPathMode = null }) => {
-        capabilities.push(
-            Buffer.concat([
-                Buffer.from([BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, 4]),
-                u16(afi),
-                Buffer.from([0, safi])
-            ])
-        );
+    addressFamilies.forEach(({ afi, safi, addPathMode = null, multiprotocol = true }) => {
+        if (multiprotocol) {
+            capabilities.push(
+                Buffer.concat([
+                    Buffer.from([BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, 4]),
+                    u16(afi),
+                    Buffer.from([0, safi])
+                ])
+            );
+        }
         if (addPathMode !== null) {
             capabilities.push(addPathCapability(addPathMode, afi, safi));
         }
@@ -1191,6 +1193,133 @@ assert.ok(
     splitPeerUpIpv4Routes.some(route => route.ip === '203.0.132.0' && route.pathId === 0),
     'the first UPDATE after disabling ADD-PATH must persist a normal path ID'
 );
+
+// Loc-RIB Peer Up may identify a family solely by its ADD-PATH tuple.
+{
+    const { session, events, store } = makeSession();
+    const families = [
+        { afi: 1, safi: 1, addPathMode: BgpConst.BGP_ADD_PATH_TYPE.SEND_RECEIVE, multiprotocol: false },
+        { afi: 1, safi: 128, addPathMode: BgpConst.BGP_ADD_PATH_TYPE.RECEIVE_ONLY, multiprotocol: false },
+        { afi: 2, safi: 128, addPathMode: BgpConst.BGP_ADD_PATH_TYPE.SEND_ONLY, multiprotocol: false },
+        { afi: 25, safi: 70, addPathMode: BgpConst.BGP_ADD_PATH_TYPE.SEND_RECEIVE, multiprotocol: false }
+    ];
+    const up = bmpMessage(
+        BmpConst.BMP_VERSION.V3,
+        BmpConst.BMP_MSG_TYPE.PEER_UP_NOTIFICATION,
+        locRibPeerUpPayload(0, { sendAddressFamilies: families, recvAddressFamilies: families })
+    );
+    const locHeader = peerHeader(0, BmpConst.BMP_PEER_TYPE.LOCAL_RIB);
+    const down = bmpMessage(
+        BmpConst.BMP_VERSION.V3,
+        BmpConst.BMP_MSG_TYPE.PEER_DOWN_NOTIFICATION,
+        Buffer.concat([
+            locHeader,
+            Buffer.from([BmpConst.BMP_PEER_DOWN_REASON.LOCAL_SYSTEM_CLOSED_WITH_TLV]),
+            tlv(BmpConst.BMP_INITIATION_TLV_TYPE.VRF_TABLE_NAME, Buffer.from('global'))
+        ])
+    );
+    const report = update =>
+        session.processMessage(
+            bmpMessage(
+                BmpConst.BMP_VERSION.V3,
+                BmpConst.BMP_MSG_TYPE.ROUTE_MONITORING,
+                Buffer.concat([locHeader, update])
+            )
+        );
+    const instances = () => store.queryTopology().clients.flatMap(client => client.instances);
+    const familyKey = ({ afi, safi }) => `${afi}/${safi}`;
+    const declaredFamilies = families.map(familyKey).sort();
+    const assertEmptyTables = () => {
+        const rows = instances();
+        assert.deepEqual(rows.map(familyKey).sort(), declaredFamilies);
+        assert.ok(rows.every(row => row.routeSummary.total === 0));
+    };
+    session.processMessage(up);
+    assert.equal(session.bgpInstanceMap.size, families.length);
+    assert.equal(instances().find(item => item.afi === 1 && item.safi === 128).addrFamilyName, 'VPNV4');
+    assertEmptyTables();
+    assert.deepEqual(
+        events
+            .filter(event => event.type === BmpConst.BMP_EVT_TYPES.INSTANCE_UPDATE)
+            .map(event => familyKey(event.payload.data.instance))
+            .sort(),
+        declaredFamilies,
+        'Peer Up publishes every declared Loc-RIB family before route monitoring'
+    );
+    for (const { afi, safi } of families) {
+        const instance = session.bgpInstanceMap.get(
+            BmpBgpInstance.makeKey(BmpConst.BMP_PEER_TYPE.LOCAL_RIB, '0:0', afi, safi)
+        );
+        assert.equal(instance.getAddPathReceiveInfo(afi, safi, 'any').enabled, true);
+    }
+    session.processMessage(up);
+    session.processMessage(down);
+    assert.ok(
+        [...session.bgpInstanceMap.values()].every(
+            instance => instance.instanceState === BmpConst.BMP_SESSION_STATE.PEER_DOWN
+        )
+    );
+    session.processMessage(up);
+    assertEmptyTables();
+
+    report(bgpUpdateAddPath('203.0.113.0', 17));
+    const ipv4 = instances().find(item => item.afi === 1 && item.safi === 1);
+    assert.equal(ipv4.routeSummary.total, 1);
+    const ipv4Instance = session.bgpInstanceMap.get(
+        BmpBgpInstance.makeKey(BmpConst.BMP_PEER_TYPE.LOCAL_RIB, '0:0', 1, 1)
+    );
+    assert.equal(queryLocRibRoutes(session, ipv4Instance)[0].pathId, 17);
+    report(bgpWithdrawAddPath('203.0.113.0', 17));
+    session.processMessage(up);
+    assertEmptyTables();
+
+    const mpEndOfRib = pathAttr(
+        BgpConst.BGP_PATH_ATTR.MP_UNREACH_NLRI,
+        Buffer.from([0, 2, 128]),
+        BgpConst.BGP_PATH_ATTR_FLAGS.OPTIONAL
+    );
+    report(bgpPacket(BgpConst.BGP_PACKET_TYPE.UPDATE, Buffer.concat([u16(0), u16(mpEndOfRib.length), mpEndOfRib])));
+    const vpn6 = instances().find(item => item.afi === 2 && item.safi === 128);
+    assert.equal(vpn6.addrFamilyName, 'VPNV6');
+    assert.equal(vpn6.routeScopes[0].addrFamilyName, vpn6.addrFamilyName);
+    assert.equal(vpn6.routeSummary.total, 0);
+    assert.equal(vpn6.scopeState, 'ready');
+    assertEmptyTables();
+
+    const explicitVpn4 = [{ ...families[1], multiprotocol: true }];
+    session.processMessage(
+        bmpMessage(
+            BmpConst.BMP_VERSION.V3,
+            BmpConst.BMP_MSG_TYPE.PEER_UP_NOTIFICATION,
+            locRibPeerUpPayload(0, { sendAddressFamilies: explicitVpn4, recvAddressFamilies: explicitVpn4 })
+        )
+    );
+    assertEmptyTables();
+
+    // The same Loc-RIB can contain ordinary single-path and ADD-PATH families.
+    const mixedFamilies = [{ afi: 25, safi: 70 }, families[0]];
+    session.processMessage(
+        bmpMessage(
+            BmpConst.BMP_VERSION.V3,
+            BmpConst.BMP_MSG_TYPE.PEER_UP_NOTIFICATION,
+            locRibPeerUpPayload(0, { sendAddressFamilies: mixedFamilies, recvAddressFamilies: mixedFamilies })
+        )
+    );
+    report(bgpUpdateEvpnVxlan(10003));
+    report(bgpUpdateAddPath('203.0.113.0', 28));
+    const evpn = session.bgpInstanceMap.get(BmpBgpInstance.makeKey(BmpConst.BMP_PEER_TYPE.LOCAL_RIB, '0:0', 25, 70));
+    assert.equal(evpn.isAddPath, false);
+    assert.equal(ipv4Instance.isAddPath, true);
+    assert.equal(queryLocRibRoutes(session, evpn, 'active')[0].labels, 'VNI 10003');
+    assert.equal(queryLocRibRoutes(session, ipv4Instance, 'active')[0].pathId, 28);
+    assert.deepEqual(
+        instances()
+            .filter(item => item.routeSummary.active > 0)
+            .map(item => `${item.afi}/${item.safi}`)
+            .sort(),
+        ['1/1', '25/70']
+    );
+}
 
 const { session: splitLocRibPeerUpSession } = makeSession();
 splitLocRibPeerUpSession.processMessage(

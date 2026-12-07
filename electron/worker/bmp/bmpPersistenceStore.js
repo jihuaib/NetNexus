@@ -3,7 +3,9 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 const ipaddr = require('ipaddr.js');
-const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { decodeMvpnKey } = require('../../../shared/bgpMvpnKey');
+const { getEvpnAnalysisKey } = require('../../utils/bmp/bmpRouteLens');
+const { getAddrFamilyType, getBgpAddressFamilyDisplayName, formatBgpRoutePrefix } = require('../../utils/bgp/bgpUtils');
 const { getSessionStatisticsReportIdentityParts } = require('../../utils/bmp/bmpStatistics');
 const { installBmpSqlTrace } = require('./bmpSqlTrace');
 const { resetDatabaseIfVersionChanged } = require('./bmpDatabaseVersionCheck');
@@ -64,8 +66,26 @@ function formatStoredRouteAttributes(attributes) {
     return nextHop === attributes.nextHop ? attributes : { ...attributes, nextHop };
 }
 
+function storedPrefix(afi, safi, nlriDetail, prefix) {
+    if (
+        ([1, 2].includes(afi) && safi === 5) ||
+        (afi === 25 && safi === 70) ||
+        (afi === 16388 && [71, 72].includes(safi))
+    ) {
+        return formatBgpRoutePrefix({ afi, safi, nlriDetail, ip: prefix });
+    }
+    return prefix || null;
+}
+
 function storedNlriDetail(row, payload = null) {
-    if (payload?.nlriDetail && typeof payload.nlriDetail === 'object') return payload.nlriDetail;
+    if (payload?.nlriDetail && typeof payload.nlriDetail === 'object') {
+        const nlri = payload.nlriDetail;
+        if (Number(row.safi) === 5 && !nlri.mvpnKey) {
+            const mvpnKey = decodeMvpnKey(nlri.routeType, nlri.rawNlri, row.afi);
+            if (mvpnKey) return { ...nlri, mvpnKey };
+        }
+        return nlri;
+    }
     if (row.prefix === null || row.prefix === undefined) {
         return {};
     }
@@ -79,31 +99,29 @@ function storedNlriDetail(row, payload = null) {
 }
 
 function routeDisplaySql(partitions) {
-    const hasEvpn = partitions.some(partition => partition.familyKey === 'l2vpn-evpn');
-    if (!hasEvpn) {
-        return { hasEvpn, prefix: 'r.prefix', length: 'r.prefix_length', legacyKey: 'r.legacy_route_key' };
-    }
-    const evpnOnly = partitions.every(partition => partition.familyKey === 'l2vpn-evpn');
+    const derivedPartitions = partitions.filter(p =>
+        ['l2vpn-evpn', 'bgp-ls', 'bgp-ls-vpn', 'ipv4-mvpn', 'ipv6-mvpn'].includes(p.familyKey)
+    );
+    const hasEvpn = derivedPartitions.some(p => p.familyKey === 'l2vpn-evpn');
     const evpn = '(r.afi = 25 AND r.safi = 70)';
-    const evpnPrefix = `COALESCE(NULLIF(json_extract(r.route_json, '$.nlriDetail.displayPrefix'), ''),
-        NULLIF(json_extract(r.route_json, '$.nlriDetail.prefix'), ''), r.prefix)`;
-    const evpnLength = `COALESCE(json_extract(r.route_json, '$.nlriDetail.length'), r.prefix_length)`;
-    const prefix = evpnOnly ? evpnPrefix : `CASE WHEN ${evpn} THEN ${evpnPrefix} ELSE r.prefix END`;
-    const length = evpnOnly ? evpnLength : `CASE WHEN ${evpn} THEN ${evpnLength} ELSE r.prefix_length END`;
-    return {
-        hasEvpn,
-        evpnOnly,
-        evpn,
-        prefix,
-        length,
-        legacyKey: 'r.legacy_route_key'
-    };
+    const derived = derivedPartitions.length ? `r.partition_id IN (${derivedPartitions.map(p => p.partitionId)})` : '';
+    const derivedOnly = derivedPartitions.length > 0 && derivedPartitions.length === partitions.length;
+    const routePrefix = 'bmp_route_prefix(r.afi, r.safi, r.route_json, r.prefix)';
+    const prefix = derivedOnly
+        ? routePrefix
+        : derived
+          ? `CASE WHEN ${derived} THEN ${routePrefix} ELSE r.prefix END`
+          : 'r.prefix';
+    const length = hasEvpn
+        ? `CASE WHEN ${evpn} THEN COALESCE(json_extract(r.route_json, '$.nlriDetail.length'), r.prefix_length) ELSE r.prefix_length END`
+        : 'r.prefix_length';
+    return { derived, derivedOnly, hasEvpn, evpn, prefix, length, legacyKey: 'r.legacy_route_key' };
 }
 
 function routeDisplayPrefixPredicate(display, identityPredicate, pathPredicate) {
-    if (!display.hasEvpn) return identityPredicate;
-    if (display.evpnOnly) return pathPredicate;
-    return `((NOT ${display.evpn} AND (${identityPredicate})) OR (${display.evpn} AND (${pathPredicate})))`;
+    if (!display.derived) return identityPredicate;
+    if (display.derivedOnly) return pathPredicate;
+    return `((NOT (${display.derived}) AND (${identityPredicate})) OR (${display.derived} AND (${pathPredicate})))`;
 }
 
 function buildStoredRouteProjection(row, options = {}) {
@@ -117,7 +135,7 @@ function buildStoredRouteProjection(row, options = {}) {
         addrFamilyType: getAddrFamilyType(Number(row.afi), Number(row.safi)),
         afi: Number(row.afi),
         safi: Number(row.safi),
-        ip: (evpn && (nlriDetail?.displayPrefix || nlriDetail?.prefix)) || row.prefix || null,
+        ip: storedPrefix(Number(row.afi), Number(row.safi), nlriDetail, row.prefix),
         mask: finiteNumber(evpn ? (nlriDetail?.length ?? row.prefix_length) : row.prefix_length),
         rd: row.rd || null,
         rdRaw: payload.rdRaw ?? nlriDetail?.rdRaw ?? null,
@@ -125,7 +143,6 @@ function buildStoredRouteProjection(row, options = {}) {
         labels: null,
         routeType: nlriDetail?.routeType ?? null,
         rawNlri: nlriDetail?.rawNlri ?? null,
-        nlriDetail,
         parseStatus: 0,
         pathStatus: null,
         pathStatusNames: [],
@@ -138,6 +155,7 @@ function buildStoredRouteProjection(row, options = {}) {
         routeTlvs,
         routeTlvCount: routeTlvs.length,
         ...payload,
+        nlriDetail,
         ...attributes,
         attrId: row.attr_id || ''
     };
@@ -581,6 +599,10 @@ class BmpPersistenceStore {
                     this.queryStatisticsDataVersion = this.db.pragma('data_version', { simple: true });
                 })();
             }
+            this.db.function('bmp_route_prefix', { deterministic: true }, (afi, safi, routeJson, prefix) =>
+                storedPrefix(afi, safi, parseJson(routeJson)?.nlriDetail, prefix)
+            );
+            this.db.function('bmp_evpn_analysis_key', { deterministic: true }, key => key && getEvpnAnalysisKey(key));
             this.db.function('bmp_normalize_rd', { deterministic: true }, value => normalizeRouteDistinguisher(value));
         } catch (error) {
             this.db.close();
@@ -2978,12 +3000,21 @@ class BmpPersistenceStore {
                         ? `instr(lower(COALESCE(r.prefix, '')), @prefixFilterText) > 0`
                         : `instr(lower(
                     COALESCE(${display.prefix}, '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.ip'), '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.prefix'), '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.nlriDetail.prefix'), '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.nlriDetail.ipPrefix'), '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.nlriDetail.ipAddress'), '') || char(31) ||
-                    COALESCE(json_extract(r.route_json, '$.nlriDetail.formatted'), '')
+                    ${[
+                        'ip',
+                        'prefix',
+                        'nlriDetail.prefix',
+                        'nlriDetail.ipPrefix',
+                        'nlriDetail.ipAddress',
+                        'nlriDetail.formatted'
+                    ]
+                        .map(field => {
+                            const text = `COALESCE(json_extract(r.route_json, '$.${field}'), '')`;
+                            // The canonical prefix above already represents compound NLRIs.
+                            // Historical display strings can still contain gateway or RD text.
+                            return `CASE WHEN ${text} LIKE 'evpn:%' THEN '' ELSE ${text} END`;
+                        })
+                        .join(' || char(31) || ')}
                 ), @prefixFilterText) > 0`
                 );
             }
@@ -3128,6 +3159,10 @@ class BmpPersistenceStore {
         }
         const partitions = this.resolveQueryPartitions({ ...partitionQuery, sourceId: query.sourceId });
         const display = routeDisplaySql(partitions);
+        const captureKey = "substr(r.legacy_route_key, instr(r.legacy_route_key, '|') + 1)";
+        const analysisKey = display.hasEvpn
+            ? `CASE WHEN ${display.evpn} THEN bmp_evpn_analysis_key(r.legacy_route_key) ELSE ${captureKey} END`
+            : captureKey;
         const where = [];
         const params = {};
         if (query.sourceId !== undefined && query.sourceId !== null && query.sourceId !== '') {
@@ -3147,7 +3182,7 @@ class BmpPersistenceStore {
             query.routeLookupIdentity !== null &&
             query.routeLookupIdentity !== ''
         ) {
-            where.push("substr(r.legacy_route_key, instr(r.legacy_route_key, '|') + 1) = @routeLookupIdentity");
+            where.push(`${analysisKey} = @routeLookupIdentity`);
             params.routeLookupIdentity = String(query.routeLookupIdentity);
         }
         if (query.prefixExact !== undefined && query.prefixExact !== null && query.prefixExact !== '') {
@@ -3182,7 +3217,7 @@ class BmpPersistenceStore {
         );
         const prefixOrder = complexPartitions.length
             ? `CASE WHEN r.partition_id IN (${complexPartitions.map(partition => partition.partitionId).join(',')})
-                THEN substr(r.legacy_route_key, instr(r.legacy_route_key, '|') + 1) ELSE r.prefix END`
+                THEN ${analysisKey} ELSE r.prefix END`
             : 'r.prefix';
         const orderSql = `src.source_pk, r.afi, r.safi, r.rd, ${prefixOrder}, r.prefix_length, r.route_pk, r.scope_pk`;
         const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -3318,13 +3353,13 @@ class BmpPersistenceStore {
                 addrFamilyType: getAddrFamilyType(afi, safi),
                 afi,
                 safi,
-                ip: (evpn && (nlriDetail?.displayPrefix || nlriDetail?.prefix)) || row.prefix || null,
+                ip: storedPrefix(Number(row.afi), Number(row.safi), nlriDetail, row.prefix),
                 mask: finiteNumber(evpn ? (nlriDetail?.length ?? row.prefix_length) : row.prefix_length),
                 rd: row.rd || null,
                 pathId: finiteNumber(row.path_id, 0),
                 routeType: nlriDetail?.routeType ?? null,
-                nlriDetail,
                 ...(payload || {}),
+                nlriDetail,
                 ...(attributes || {}),
                 attrId: row.attr_id || '',
                 persistentRouteId: row.route_id,
@@ -3623,6 +3658,7 @@ class BmpPersistenceStore {
                 afi: Number(row.afi),
                 safi: Number(row.safi),
                 addrFamilyType: getAddrFamilyType(Number(row.afi), Number(row.safi)),
+                addrFamilyName: getBgpAddressFamilyDisplayName(row.afi, row.safi),
                 ribType: row.rib_type,
                 currentEpoch: Number(row.current_epoch || 0),
                 eorEpoch: finiteNumber(row.eor_epoch),
@@ -3670,6 +3706,7 @@ class BmpPersistenceStore {
                     afi: scope.afi,
                     safi: scope.safi,
                     addrFamilyType: scope.addrFamilyType,
+                    addrFamilyName: scope.addrFamilyName,
                     ribTypes: [scope.ribType],
                     vrfTableNames: scope.vrfName ? [scope.vrfName] : [],
                     ribEpoch: scope.currentEpoch,

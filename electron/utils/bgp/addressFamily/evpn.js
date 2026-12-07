@@ -1,3 +1,4 @@
+const { formatEvpnPrefix } = require('../../../../shared/bgpNlriPrefix');
 const BgpConst = require('../../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
 const { rdBufferToString } = require('../bgpEncoding');
@@ -532,7 +533,7 @@ function buildEvpnRoute(routeType, routeLength, routeValue, parsed) {
             ? `raw:${routeValue.subarray(0, BgpConst.BGP_RD_LEN).toString('hex')}`
             : null);
     return {
-        prefix: parsed.prefix,
+        prefix: parsed.prefix ?? formatEvpnPrefix({ routeType, rd: parsed.rd, ...parsed.fields }),
         rd: parsed.rd || null,
         rdRaw,
         length: parsed.length,
@@ -565,10 +566,8 @@ function parseEvpnEthernetAutoDiscoveryRoute(routeType, routeLength, routeValue)
     const esi = formatColonHex(esiResult.value);
     const ethernetTagId = tagResult.value;
     const labels = labelResult.label ? [labelResult.label] : [];
-    const prefix = `evpn:ad:${rd || '?'}:esi=${esi || '?'}:tag=${ethernetTagId ?? '?'}`;
 
     return buildEvpnRoute(routeType, routeLength, routeValue, {
-        prefix,
         rd,
         length: routeLength,
         errors,
@@ -629,11 +628,8 @@ function parseEvpnMacIpAdvertisementRoute(routeType, routeLength, routeValue) {
     const esi = formatColonHex(esiResult.value);
     const ethernetTagId = tagResult.value;
     const macAddress = formatMacAddress(macResult.value);
-    const ipText = ipResult.ip ? `:ip=${ipResult.ip}` : '';
-    const prefix = `evpn:mac-ip:${rd || '?'}:tag=${ethernetTagId ?? '?'}:mac=${macAddress || '?'}${ipText}`;
 
     return buildEvpnRoute(routeType, routeLength, routeValue, {
-        prefix,
         rd,
         length: routeLength,
         errors,
@@ -672,10 +668,8 @@ function parseEvpnInclusiveMulticastRoute(routeType, routeLength, routeValue) {
 
     const rd = rdResult.rd;
     const ethernetTagId = tagResult.value;
-    const prefix = `evpn:imet:${rd || '?'}:tag=${ethernetTagId ?? '?'}:origin=${originResult.ip || '?'}`;
 
     return buildEvpnRoute(routeType, routeLength, routeValue, {
-        prefix,
         rd,
         length: routeLength,
         errors,
@@ -710,10 +704,8 @@ function parseEvpnEthernetSegmentRoute(routeType, routeLength, routeValue) {
 
     const rd = rdResult.rd;
     const esi = formatColonHex(esiResult.value);
-    const prefix = `evpn:es:${rd || '?'}:esi=${esi || '?'}:origin=${originResult.ip || '?'}`;
 
     return buildEvpnRoute(routeType, routeLength, routeValue, {
-        prefix,
         rd,
         length: routeLength,
         errors,
@@ -760,12 +752,8 @@ function parseEvpnIpPrefixRoute(routeType, routeLength, routeValue) {
     const esi = formatColonHex(esiResult.value);
     const ethernetTagId = tagResult.value;
     const labels = labelResult.label ? [labelResult.label] : [];
-    const prefix = `evpn:ip-prefix:${rd || '?'}:tag=${ethernetTagId ?? '?'}:${prefixResult.prefix}/${prefixLength}:gw=${
-        gatewayResult.ip || '?'
-    }`;
 
     return buildEvpnRoute(routeType, routeLength, routeValue, {
-        prefix,
         rd,
         length: prefixLength,
         errors,

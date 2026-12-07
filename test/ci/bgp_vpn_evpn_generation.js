@@ -84,8 +84,8 @@ function testVpnRules() {
         assert.throws(() => normalizeRouteDistinguisher(invalid), /RD/);
     for (const addressFamily of [family.VPNV4, family.VPNV6]) {
         const config = { addressFamily, count: 3, nlriRules: vpnRules() };
-        const values = (rd, label, random = () => 0.5) => {
-            const context = buildAttributeRuleContext({ ...config, nlriRules: vpnRules(rd, label) }, random);
+        const values = (rd, label) => {
+            const context = buildAttributeRuleContext({ ...config, nlriRules: vpnRules(rd, label) });
             return [0, 1, 2].map(index => getGeneratedAttributeValues(context, index));
         };
         const fixed = values({ value: '65000:4294967295' }, { mode: 'fixed', value: 0xfffff });
@@ -115,15 +115,15 @@ function testVpnRules() {
             list.map(value => value.label),
             [0, 1048575, 0]
         );
-        for (const random of [() => 0, () => 1]) {
-            const expected = random() === 0 ? 1 : 65535;
-            const sampled = values(
-                { mode: 'random', base: '4294967295', min: 1, max: 65535 },
-                { mode: 'random', min: 0, max: 1048575 },
-                random
-            );
-            assert.ok(sampled.every(value => value.rd === `4294967295:${expected}`));
-            assert.ok(sampled.every(value => value.label === (expected === 1 ? 0 : 1048575)));
+        const randomRd = { mode: 'random', base: '4294967295', min: 1, max: 65535 };
+        const randomLabel = { mode: 'random', min: 0, max: 1048575 };
+        const sampled = values(randomRd, randomLabel);
+        assert.deepEqual(values(randomRd, randomLabel), sampled);
+        for (const row of sampled) {
+            const [base, assigned] = row.rd.split(':').map(Number);
+            assert.equal(base, 4294967295);
+            assert.ok(assigned >= 1 && assigned <= 65535);
+            assert.ok(row.label >= 0 && row.label <= 1048575);
         }
         for (const rd of [
             { mode: 'increment', base: '65000', start: 0xffffffff, step: 1 },
@@ -135,7 +135,7 @@ function testVpnRules() {
             { mode: 'random', base: '65000', min: 10, max: 9 },
             { mode: 'list', values: [] },
             { mode: 'list', values: ['1:0', 'bad'] },
-            { mode: 'increment', start: 1, step: 1 }
+            { mode: 'increment', base: '', start: 1, step: 1 }
         ])
             assert.throws(() => values(rd), /RD|列表/);
         for (const label of [
@@ -248,7 +248,7 @@ function testEncoders() {
                     nlriRules: vpnRules({}, { start: 0xfffff })
                 })
             ),
-        /label/
+        /label/i
     );
     assert.throws(
         () => Array.from(iterateEvpnRouteInputs({ routeType: 2, macAddress: 'ff:ff:ff:ff:ff:ff', count: 2 })),
@@ -453,7 +453,7 @@ async function testVpn(directory, addressFamily) {
         f.sent.length = 0;
         await assert.rejects(
             async () => f.generate('bad', { count: 2, nlriRules: vpnRules({}, { start: 0xfffff }) }),
-            /label/
+            /label/i
         );
         assert.equal(f.rows().length, 2);
         assert.equal(f.sent.length, 0, 'an invalid schedule must not change or announce a partial group');
@@ -788,7 +788,7 @@ function testEvpnDefaults(directory) {
                             ...config,
                             esi: '00:00:00:00:00:00:00:00:00:01'
                         }),
-                    /显式ES-Import/
+                    /显式.*ES-Import/
                 );
             }
             f.sent.length = 0;

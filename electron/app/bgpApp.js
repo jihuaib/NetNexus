@@ -49,10 +49,33 @@ class BgpApp {
     }
 
     registerHandlers(ipc) {
-        for (const [name, addressFamily] of [
+        for (const [
+            name,
+            addressFamily,
+            generateType = BgpConst.BGP_REQ_TYPES.GENERATE_VPN_EVPN_ROUTES,
+            deleteType = BgpConst.BGP_REQ_TYPES.DELETE_VPN_EVPN_ROUTES
+        ] of [
             ['Vpnv4', BgpConst.BGP_ADDR_FAMILY.VPNV4],
             ['Vpnv6', BgpConst.BGP_ADDR_FAMILY.VPNV6],
-            ['Evpn', BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN]
+            ['Evpn', BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN],
+            [
+                'Ipv6Mvpn',
+                BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN,
+                BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_MVPN_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_IPV6_MVPN_ROUTES
+            ],
+            [
+                'Ipv4SrPolicy',
+                BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
+                BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_SR_POLICY_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_IPV4_SR_POLICY_ROUTES
+            ],
+            [
+                'Ipv6SrPolicy',
+                BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
+                BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_SR_POLICY_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_IPV6_SR_POLICY_ROUTES
+            ]
         ]) {
             ipc.handle(`bgp:save${name}RouteConfig`, async (_event, config) => {
                 try {
@@ -73,7 +96,7 @@ class BgpApp {
                 try {
                     return await this.persistGeneratedRoutes(
                         { ...config, addressFamily },
-                        BgpConst.BGP_REQ_TYPES.GENERATE_VPN_EVPN_ROUTES,
+                        generateType,
                         '路由生成成功'
                     );
                 } catch (error) {
@@ -82,11 +105,7 @@ class BgpApp {
             });
             ipc.handle(`bgp:delete${name}Routes`, async (_event, config) => {
                 try {
-                    return await this.deleteGeneratedRoutes(
-                        { ...config, addressFamily },
-                        BgpConst.BGP_REQ_TYPES.DELETE_VPN_EVPN_ROUTES,
-                        '路由删除成功'
-                    );
+                    return await this.deleteGeneratedRoutes({ ...config, addressFamily }, deleteType, '路由删除成功');
                 } catch (error) {
                     return errorResponse(error.message);
                 }
@@ -460,6 +479,10 @@ class BgpApp {
 
     getRouteConfigStoreKey(addressFamily) {
         switch (addressFamily) {
+            case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
+                return 'ipv4-sr-policy-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
+                return 'ipv6-sr-policy-route-config';
             case BgpConst.BGP_ADDR_FAMILY.VPNV4:
                 return this.vpnv4RouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.VPNV6:
@@ -474,6 +497,8 @@ class BgpApp {
                 return this.ipv4LabelRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
                 return this.ipv4MvpnRouteConfigFileKey;
+            case BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN:
+                return 'ipv6-mvpn-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV4_QP:
                 return this.ipv4QpRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV6_QP:
@@ -490,10 +515,13 @@ class BgpApp {
             [BgpConst.BGP_ADDR_FAMILY.VPNV4]: 'vpnv4-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.VPNV6]: 'vpnv6-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN]: 'evpn-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY]: 'ipv4-sr-policy-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY]: 'ipv6-sr-policy-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: 'ipv6-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_QP]: 'ipv4-qp-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_QP]: 'ipv6-qp-route-workspace',
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: 'ipv4-mvpn-route-workspace'
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: 'ipv4-mvpn-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]: 'ipv6-mvpn-route-workspace'
         }[addressFamily];
     }
 
@@ -1009,8 +1037,9 @@ class BgpApp {
 
     async handleSaveIpv4MvpnRouteConfig(event, config) {
         try {
-            this.saveRouteConfiguration(BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN, config);
-            return successResponse(null, 'IPv4 MVPN Route配置文件保存成功');
+            const addressFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN;
+            this.saveRouteConfiguration(addressFamily, { ...config, addressFamily });
+            return successResponse(null, 'IPv4-MVPN路由配置文件保存成功');
         } catch (error) {
             logger.error('Error saving ipv4 mvpn route config:', error.message);
             return errorResponse(error.message);
@@ -1021,9 +1050,9 @@ class BgpApp {
         try {
             const config = this.loadRouteConfiguration(BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN);
             if (!config) {
-                return successResponse(null, 'IPv4 MVPN Route配置文件不存在');
+                return successResponse(null, 'IPv4-MVPN路由配置文件不存在');
             }
-            return successResponse(config, 'IPv4 MVPN Route配置文件加载成功');
+            return successResponse(config, 'IPv4-MVPN路由配置文件加载成功');
         } catch (error) {
             logger.error('Error loading ipv4 mvpn route config:', error.message);
             return errorResponse(error.message);
@@ -1034,9 +1063,9 @@ class BgpApp {
         try {
             logger.info(`${JSON.stringify(config)}`);
             return await this.persistGeneratedRoutes(
-                config,
+                { ...config, addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN },
                 BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_MVPN_ROUTES,
-                `MVPN路由生成成功`
+                'IPv4-MVPN路由生成成功'
             );
         } catch (error) {
             logger.error('Error generating ipv4 mvpn routes:', error.message);
@@ -1048,9 +1077,9 @@ class BgpApp {
         try {
             logger.info(`${JSON.stringify(config)}`);
             return await this.deleteGeneratedRoutes(
-                config,
+                { ...config, addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN },
                 BgpConst.BGP_REQ_TYPES.DELETE_IPV4_MVPN_ROUTES,
-                'MVPN路由删除成功'
+                'IPv4-MVPN路由删除成功'
             );
         } catch (error) {
             logger.error('Error deleting ipv4 mvpn routes:', error.message);

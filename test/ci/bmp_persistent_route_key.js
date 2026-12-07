@@ -348,6 +348,30 @@ function lookupKey(route) {
     return formatted;
 }
 
+// BMP represents the absent RD as 0:0 on installed routes and null on parsed MP_UNREACH NLRIs.
+for (const [afi, endpoint] of [
+    [1, '198.18.0.1'],
+    [2, '2001:db8:6::1']
+]) {
+    const bits = afi === 1 ? 96 : 192;
+    const nlri = {
+        distinguisher: 1,
+        color: 100,
+        endpoint,
+        prefix: `sr-policy:1:100:${endpoint}`,
+        length: bits,
+        nlriBits: bits
+    };
+    const announced = createRouteKey(makeLookupRoute(afi, 73, { ...nlri, rd: '0:0' }, 7));
+    const withdrawn = createRouteKey({ afi, safi: 73, nlri: { ...nlri, rd: null, pathId: 7 } });
+    assertSameKey(announced, withdrawn, 'SR Policy withdrawal must resolve the existing route');
+    assertDifferentKey(
+        announced,
+        createRouteKey({ afi, safi: 73, nlri: { ...nlri, pathId: 8 } }),
+        'Path IDs must stay distinct'
+    );
+}
+
 // Ordinary IP lookup formatting reuses the canonical network. It must not add
 // hashing, JSON serialization, or prefix normalization to the mutation hot path.
 {

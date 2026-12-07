@@ -47,7 +47,10 @@ const ROUTE_NLRI_FIELDS = [
     'esImportRt',
     'label2',
     'vni',
-    'vni2'
+    'vni2',
+    'distinguisher',
+    'color',
+    'endpoint'
 ];
 
 class BgpInstance {

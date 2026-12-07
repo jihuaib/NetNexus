@@ -17,7 +17,7 @@
                         <template v-if="tab.key === 'overview'">
                             <div class="route-identity">
                                 <span class="route-family">{{ familyText }}</span>
-                                <h3>{{ prefixText }}</h3>
+                                <h3 data-testid="bmp-route-detail-prefix">{{ prefixText }}</h3>
                                 <p>{{ ownerText }}</p>
                             </div>
                             <div class="summary-grid">
@@ -151,7 +151,9 @@
     const displayValue = value =>
         value === null || value === undefined || value === '' ? '-' : formatRouteDetailValue(value);
     const readableIdentity = computed(() => formatReadableRouteIdentity(props.route));
-    const prefixText = computed(() => readableIdentity.value.summary || readableIdentity.value.title);
+    const prefixText = computed(
+        () => readableModel.value.prefix || readableIdentity.value.summary || readableIdentity.value.title
+    );
     const modalTitle = computed(() => {
         if (!props.route) return props.title || 'BMP 路由详情';
         return [readableIdentity.value.title, readableIdentity.value.summary, props.stageLabel]
@@ -161,7 +163,7 @@
     const familyText = computed(() => {
         const route = record.value;
         const family =
-            route.addrFamilyType ?? route.addressFamily ?? getAddrFamilyType(Number(route.afi), Number(route.safi));
+            getAddrFamilyType(Number(route.afi), Number(route.safi)) ?? route.addrFamilyType ?? route.addressFamily;
         return ADDRESS_FAMILY_NAME[family]?.replace('UNC', '单播') || '未知地址族';
     });
     const routeStateText = computed(
@@ -265,9 +267,9 @@
             sections: [
                 {
                     key: 'attributes',
-                    title: '路由携带的 BGP 属性',
+                    title: '路由属性',
                     rows: buildGroupRows(readableModel.value.attributes),
-                    emptyText: '暂无 BGP 路径属性'
+                    emptyText: '暂无路由属性'
                 }
             ]
         },
@@ -278,7 +280,7 @@
             sections: [
                 {
                     key: 'nlri',
-                    title: '路由内容（NLRI）',
+                    title: '路由前缀（NLRI）',
                     rows: buildGroupRows(readableModel.value.nlri),
                     emptyText: '暂无 NLRI 明细'
                 },

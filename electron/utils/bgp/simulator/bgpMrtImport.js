@@ -170,7 +170,20 @@ function parseBgpAttributes(buffer, { asnSize, compact, afi, safi }) {
             entry = { type: 'med', value: value.readUInt32BE(0) };
         else if (code === 5 && regularFlags === 0x40 && value.length === 4)
             entry = { type: 'localPref', value: value.readUInt32BE(0) };
-        else if (code === 8 && regularFlags === 0xc0 && value.length % 4 === 0) {
+        else if (code === 6 && flags === 0x40 && value.length === 0) entry = { type: 'atomicAggregate', value: true };
+        else if (code === 7 && flags === 0xc0 && value.length === asnSize + 4) {
+            entry = {
+                type: 'aggregator',
+                value: { as: value.readUIntBE(0, asnSize), ip: ipv4BufferToString(value.subarray(asnSize), 32) }
+            };
+        } else if (code === 9 && flags === 0x80 && value.length === 4)
+            entry = { type: 'originatorId', value: ipv4BufferToString(value, 32) };
+        else if (code === 10 && flags === (length > 255 ? 0x90 : 0x80) && length > 0 && length % 4 === 0) {
+            const clusters = [];
+            for (let index = 0; index < length; index += 4)
+                clusters.push(ipv4BufferToString(value.subarray(index, index + 4), 32));
+            entry = { type: 'clusterList', value: clusters };
+        } else if (code === 8 && regularFlags === 0xc0 && value.length % 4 === 0) {
             const communities = [];
             for (let index = 0; index < value.length; index += 4)
                 communities.push(`${value.readUInt16BE(index)}:${value.readUInt16BE(index + 2)}`);

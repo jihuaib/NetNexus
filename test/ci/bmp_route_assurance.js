@@ -161,7 +161,7 @@ addSessionRoute(
 );
 
 // EVPN inferred inbound visibility gap.
-const evpn = 'evpn:mac-ip:65000:1:tag=100:mac=aa:bb:cc:dd:ee:ff:ip=192.0.2.10';
+const evpn = 'evpn:mac-ip:tag=100:mac=aa:bb:cc:dd:ee:ff:ip=192.0.2.10';
 addSessionRoute(
     ingress,
     BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN,

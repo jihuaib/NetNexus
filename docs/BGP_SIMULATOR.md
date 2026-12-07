@@ -14,8 +14,9 @@ BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试�
 - IPv4 / IPv6 单播路由生成、删除、分页查看、Add-Path 批量生成和 SRv6 SID 下发。
 - VPNv4 / VPNv6 邻居协商及带 RD、MPLS 标签的路由构造、发送和撤销。
 - EVPN 邻居协商及 Type 1–5 路由构造，支持 MPLS、VXLAN/VNI 和 SRv6 Service SID。
-- IPv4 MVPN 路由生成和删除。
+- IPv4 MVPN 和 IPv6 MVPN 路由生成和删除。
 - IPv4 / IPv6 QP 路由生成和删除。
+- IPv4 和 IPv6 SR Policy 候选路径生成、通告、更新和撤销，支持 MPLS Label 和 SRv6 SID。
 - RouteViews MRT 文件导入。
 - 路由详情查看。
 - BGP Open 自定义能力和路由自定义属性。
@@ -70,13 +71,38 @@ VPNv4、VPNv6 和 EVPN 均可使用 IPv4 或 IPv6 TCP 邻居。在 BGP 配置和
 
 对等体亮点：
 
-- `ADD-PATH` 可按 IPv4-UNC、IPv6-UNC、IPv4-MVPN、IPv6-MVPN、IPv4-QP、IPv6-QP 等地址族单独打开。
+- `ADD-PATH` 可按 IPv4-UNC、IPv6-UNC、IPv4 Label 地址族单独打开。
 - `SRv6 SID` 可按地址族声明 Prefix-SID 能力，便于和支持 SRv6 的对端做能力协商。
 - 自定义 Open Capability 可用于构造实验性 Capability、私有 Capability 或边界兼容性测试。
 
 ### 路由管理
 
+点击路由列表中的“详情”可打开弹窗。上半部分展示与列表相同的前缀（NLRI），并列出组成前缀的字段。例如，QP 路由 `10.50.0.1/32 · DQPN 1000/16` 同时显示目的前缀、DQPN 及其编码位数。同一前缀的多条 Add-Path 路由可通过 Path ID 区分。
+
+下半部分单列路由区分符 RD，按配置顺序展示路径属性，并列出该路由携带的附加字段，例如 Path ID、MPLS Label、VNI 和 EVPN Type 5 的网关 IP。弹窗高度固定，属性较多时可在列表内滚动，顶部前缀保持可见。重复添加的 MED、Community 等属性保留为独立条目。自定义属性显示可解析的字段，并可查看原始十六进制。
+
 重新生成本组路由时，保留的前缀直接发送 UPDATE，下一跳、路径属性或 IPv4 NLRI 编码方式变化不会先撤销整组路由。只有本次生成中移除的前缀或 Add-Path 路径才发送撤销；不同 RD、地址族或其他 NLRI 路由键仍视为不同路由。
+
+每个路由组只有一个 **NLRI** 节点。在同一面板设置 **Count**、前缀和该地址族适用的 RD、Path ID（ADD-PATH）、DQPN 等字段。**Count 是总路由条数**。第 N 条路由使用各字段规则的第 N 个值。右侧 **NLRI 预览** 显示前 6 条，切换到路径属性时也可查看，点击标题可收起。
+
+编辑配置时，右侧预览随草稿更新，下方“已生成路由列表”继续显示上次生成的列、路由和总数。即使保存草稿并重新打开页面，列表也保留原结果。点击“生成本组路由”并成功后，列表才反映这次配置修改。
+
+例如，要给三个连续的 IPv4 前缀各生成两条路径，将 Count 设为 `6`，Prefix 选择递增、步长为 `1`、每个值用 `2` 条。在本面板添加 ADD-PATH，将 Path ID 设置为从 `10` 开始递增、每 `2` 个值循环。预览中每个前缀出现两次，分别对应 Path ID `10` 和 `11`。
+
+![IPv4 路由的统一 NLRI 编辑面板、六条预览和生成结果](images/bgp/bgp-route-ipv4-nlri.png)
+
+多协议下一跳在 **Path Attributes → MP Next Hop** 中编辑。IPv4 单播选择 MP_REACH_NLRI 编码后即可添加该节点，传统 NEXT_HOP 路径属性可在 **Path Attributes → Next Hop** 中编辑。
+
+在路由组中右键 `Path Attributes`，选择“增加属性”，可以构造以下路由反射和聚合属性。生成后可在路由详情中查看配置值，在报文解析器中查看实际编码。
+
+| 属性 | 配置示例 | 报文内容 |
+| --- | --- | --- |
+| `ORIGINATOR_ID` | `192.0.2.1` | 发起路由的 BGP 路由器标识，占 4 字节。 |
+| `CLUSTER_LIST` | `192.0.2.20 192.0.2.10` | 按输入顺序携带每个集群标识，每项占 4 字节。 |
+| `ATOMIC_AGGREGATE` | 添加节点即可 | 用于标记聚合时省略了路径信息，属性值长度为 0。 |
+| `AGGREGATOR` | AS 填 `4200000001`，IPv4 地址填 `198.51.100.7` | 记录执行聚合的 AS 和路由器地址。 |
+
+双方协商 AS4 后，`AS_PATH` 和 `AGGREGATOR` 使用 4 字节 ASN。向使用 2 字节 ASN 的邻居发送上述示例时，`AGGREGATOR` 携带 AS_TRANS（23456），`AS4_AGGREGATOR` 携带原始 ASN 和路由器地址。如果 AS 路径也包含大于 65535 的 ASN，`AS_PATH` 中对应位置使用 AS_TRANS，`AS4_PATH` 保留完整路径。[RFC 6793 §4.2.2](https://datatracker.ietf.org/doc/html/rfc6793#section-4.2.2)
 
 IPv4 单播路由：
 
@@ -102,8 +128,7 @@ IPv4 单播路由支持：
 
 - AS Path：每个属性节点提供“eBGP 追加本地 AS”开关，默认开启，发送时在配置路径前添加本地 AS；留空时发送只包含本地 AS 的路径。关闭该节点的开关后按配置路径发送，空路径仍为空。同一路由中的多个 AS Path 节点可独立设置。iBGP 保持配置的路径。固定、递增、随机和值列表模式均支持此开关，适用于 IPv4、IPv6、Label、VPNv4、VPNv6、EVPN、MVPN 和 QP 路由；本地路由及 MRT 导出保存配置的原始路径，重发不会累积本地 AS。移除 AS Path 节点仍可用于构造不携带该属性的测试报文。
 - 随机 AS Path：可设置起始/结束 AS，以及最少/最多 AS 个数；每条路由会同时随机路径长度和路径中的 AS。IPv4/IPv6 单播、Label、MVPN 和 QP 路由统一支持。
-- IPv4 高级配置：ADD-PATH、SRv6 和随机 AS Path 收纳到高级配置弹层，主页面保留常用基础字段，为路由表释放更多显示空间。
-- Add-Path 批量生成：开启后按 `Add-Path数量` 为同一前缀生成多条路径，列表通过 `pathId` 区分。
+- 在 NLRI 面板添加 ADD-PATH 后，可指定每条路由的 Path ID。列表通过 `pathId` 区分同一前缀的不同路径。SRv6 和 AS Path 在 Path Attributes 下编辑。
 - SRv6 SID：可选择固定或递增 SID，并设置 End.DT4、End.DX4、End.DT46 Endpoint 行为。
 - Label Unicast：在 `IPv4 Label路由` Tab 中配置标签起始值和步长；路由使用 MP-BGP 编码。RouteViews 导入位于 `IPv4-UNC路由` Tab，两页均支持 MRT 导出。
 
@@ -135,13 +160,38 @@ IPv6 单播路由详情：
 
 ![BGP IPv6 路由详情](images/bgp/bgp-route-ipv6-detail.png)
 
+### IPv4 / IPv6 SR Policy
+
+在「BGP 配置」和「邻居配置」中启用所需的地址族，再打开对应的路由页签配置候选路径。IPv4 和 IPv6 TCP 邻居均可承载这两个地址族。两页独立保存路由组，均可配置 MPLS 或 SRv6 路径。
+
+| 路由页签 | 协商的 AFI / SAFI | Endpoint 示例 | 空端点 |
+| --- | --- | --- | --- |
+| IPv4 SR Policy | 1 / 73 | `192.0.2.1` | `0.0.0.0` |
+| IPv6 SR Policy | 2 / 73 | `2001:db8::1` | `::` |
+
+对端须在 BGP OPEN 中通告相应的 AFI 和 SAFI 73。运行 `npm run test:interop:bgp` 可验证 NetNexus 与 GoBGP `v4.12.0` 在同一会话中协商 IPv4 和 IPv6 SR Policy，并核对两种地址族的通告、属性更新和撤回。本地与 GitHub Actions 共用此命令。[运行互通测试](DEVELOPMENT.md#bgp-地址族互通测试)
+
+![IPv6 SR Policy 配置树和已生成的候选路径](images/bgp/bgp-route-ipv6-sr-policy.png)
+
+1. 选中 **NLRI**，设置总条数 **Count**，并分别设置 **Distinguisher**、**Color** 和 **Endpoint** 的起始值与取值方式。选择递增时可配置步长、每个值使用的条数和循环取值数。Distinguisher 是 32 位无符号整数，Color 范围是 `1–4294967295`，Endpoint 使用对应地址族的单播地址或空端点。默认仅 Distinguisher 每条加 1。
+2. 选中 **Path Attributes → Tunnel Encapsulation**，为 Segment List 选择 **MPLS Label** 或 **SRv6 SID**，按转发顺序添加段。例如，MPLS 路径可填 `16001 → 16002`，SRv6 路径可填 `2001:db8:a::1 → 2001:db8:b::2`。同一列表中的段须使用同一种类型。MPLS 段标签范围是 `0–1048575`。可选的 Binding SID 接受 `16–1048575` 的 MPLS 标签或 IPv6 SID。Preference 和列表的 Weight 也可在这里设置，Weight 填写时须大于 0。
+3. 在 **NLRI 预览** 核对当前路由组的字段组合，最多展示前 6 条。预览默认展开，点击标题可收起；切换节点和路由组时会保留这一选择。桌面布局中左侧配置树宽度固定，收起预览可扩大中间编辑区。确认后点击「生成本组路由」，即可在结果表和路由详情中核对段的转发顺序。编辑上方配置时，结果表保留上次生成的内容。保持 NLRI 不变，修改标签、SID 或 Preference 后重新生成，模拟器会发送 UPDATE 更新原候选路径。撤销路由组时按已生成的 NLRI 发送撤销。
+
+![IPv4 SR Policy 的 MPLS 段列表、NLRI 预览和已生成路由](images/bgp/bgp-ipv4-sr-policy.png)
+
+例如，要给两个 Color 各配相同的三个 Endpoint，将 Count 设为 `6`，Distinguisher 固定为 `1`。Color 从 `100` 开始，步长为 `100`，每个值用 `3` 条，取 `2` 个值后循环。Endpoint 从 `2001:db8::1` 开始，每条加 `1`，取 `3` 个值后循环。预览中前三条的 Color 为 `100`，后三条为 `200`，每组三条的 Endpoint 都从 `2001:db8::1` 到 `2001:db8::3`。循环取值数填 `0` 表示持续递增。若有两条生成了相同的 Distinguisher、Color 和 Endpoint，页面会提示重复。
+
+通告使用 Tunnel Encapsulation 路径属性（Type 23）中的 SR Policy 隧道（Type 15）。MPLS Label 编码为 Type A 段，SRv6 SID 编码为 Type B 段。默认附带 `NO_ADVERTISE`，适合向直连邻居下发。若要指定头端，可在路径属性中配置 IPv4 地址格式的 Route Target，如 `rt:192.0.2.10:0`，其中 IPv4 地址与目标头端的 BGP Identifier 匹配。MP Next Hop 可使用连接本地地址，也可显式指定 IPv4 或 IPv6 地址。[RFC 9830](https://www.rfc-editor.org/rfc/rfc9830.html)
+
+![Tunnel Encapsulation 面板中的候选路径参数和有序 SID 列表](images/bgp/bgp-ipv6-sr-policy-tunnel.png)
+
 ### VPNv4 / VPNv6 / EVPN 路由
 
 进入对应路由页，在路由组编辑器中设置 NLRI 和属性，然后生成路由。已建立并协商对应地址族的邻居会收到 `MP_REACH_NLRI`；删除单条、撤销路由组或删除全部时发送 `MP_UNREACH_NLRI`。路由组配置和已生成路由分别保存，可在重启后恢复。
 
-- VPNv4 / VPNv6：在 NLRI 下选择必选的 RD 或 MPLS Label 节点，分别配置固定值、递增、随机或值列表；这两个节点不能删除或重复添加。RD 支持 `65000:1` 或 `192.0.2.1:1`；递增和随机模式分别设置 ASN/IPv4 管理员及后半部分数值。标签范围为 `0–1048575`。前缀、掩码、数量和 IP 步长在 NLRI 路由范围中配置；不同 RD 可使用相同前缀。
-- EVPN：支持 Type 1（Ethernet A-D）、Type 2（MAC/IP）、Type 3（IMET）、Type 4（Ethernet Segment）和 Type 5（IP Prefix）。RD 在 NLRI 下配置，支持固定、递增、随机和值列表，不能删除或重复添加。编辑器按类型显示 ESI、Ethernet Tag、MAC、IP、网关和源路由器地址等字段。
-- EVPN 封装：选择 MPLS、VXLAN 或 SRv6。MPLS Label、VXLAN VNI（`0–16777215`）分别作为必选 NLRI 节点，支持四种生成方式；Type 2 可添加可选的第二个标签/VNI。切换封装或 Route Type 后仅保留适用节点。VXLAN 自动附加对应 Encapsulation 扩展团体，Type 3 自动附加 Ingress Replication PMSI Tunnel 属性。
+- VPNv4 / VPNv6：在 NLRI 面板分别设置必填的 RD 和 MPLS Label，支持固定值、递增、随机或值列表。RD 支持 `65000:1` 或 `192.0.2.1:1`；递增和随机模式分别设置 ASN/IPv4 管理员及后半部分数值。标签范围为 `0–1048575`。选中 NLRI 可一起填写前缀、掩码、Count 和 IP 步长。不同 RD 可使用同一前缀，结果表用 RD 列区分。
+- EVPN：支持 Type 1（Ethernet A-D）、Type 2（MAC/IP）、Type 3（IMET）、Type 4（Ethernet Segment）和 Type 5（IP Prefix）。RD 在 NLRI 下配置，支持固定、递增、随机和值列表，不能删除或重复添加。Type 1、2、4、5 的 ESI 和 Type 5 的 Gateway IP 在同一 NLRI 面板编辑。
+- EVPN 封装：选择 MPLS、VXLAN 或 SRv6。Type 1、2、5 的 MPLS Label 或 VXLAN VNI（`0–16777215`）在 NLRI 面板编辑，支持四种生成方式。Type 2 还可添加第二个标签或 VNI，Type 3 的转发标签随 PMSI Tunnel 属性携带。切换封装或 Route Type 后仅保留适用节点。VXLAN 自动附加对应 Encapsulation 扩展团体，Type 3 自动附加 Ingress Replication PMSI Tunnel 属性。
 - SRv6：Type 1/2 使用 L2 Service SID，Type 3 使用 L2 SID / End.DT2M，Type 5 使用 L3 Service SID；带 IP 的 Type 2 可追加 L3 SID。SID 支持固定、递增和值列表，必选节点不能删除。按 [RFC 9252](https://www.rfc-editor.org/rfc/rfc9252.html#section-6) 编码 Prefix-SID 属性，二层和三层 SID 聚合在同一个属性中。Type 4 不携带转发标签、VNI 或 SID。
 - SRv6 当前使用完整 SID，转置长度和偏移均为 `0`，Argument Length 为 `0`；SID 结构之外的尾位须为零。Type 1 per-ES（Ethernet Tag `4294967295`）使用 Local Bias：SID `::` / End.DT2M、IPv4 格式 RD（后半部分非零）及非零 ESI。非零 ESI Filtering ARG 和 SID 转置暂不支持；结构约束遵循 [RFC 9819](https://www.rfc-editor.org/rfc/rfc9819.html)。
 - Type 1 per-ES 的 MPLS Label / VXLAN VNI 固定为 `0`，RD 使用 IPv4 管理员且后半部分非零，ESI 不能全零。Type 4 使用 IPv4 格式 RD（如 `192.0.2.1:1`）和 ES-Import RT。ESI Type 1/2/3 可自动推导 ES-Import；其他 ESI 类型需填写 6 字节值（如 `02:00:00:00:00:01`）。Type 5 的 ESI 和 Gateway IP 不能同时非零。
@@ -151,9 +201,13 @@ VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址；IPv4 下一跳转换�
 
 应用启动和 BGP 服务启动时会检查本地路由数据库版本。版本不一致时，自动删除 `bgp/bgp.sqlite3` 及其 WAL、SHM、journal 文件，并在 BGP 服务打开数据库时创建当前版本的空数据库；已生成的路由、属性和路由组数据会清空，可使用保存的路由组配置重新生成。版本一致时保留数据；无法读取版本或同版本数据库结构损坏时报告错误。
 
-### IPv4 MVPN 路由
+### IPv4 和 IPv6 MVPN 路由
 
-![BGP MVPN 路由信息](images/bgp/bgp-route-mvpn.png)
+**IPv4-MVPN路由** 和 **IPv6-MVPN路由** 分别管理各自地址族的路由组，均支持 Type 1–7。在 **IPv6-MVPN路由** 中，Source IP 和 Group IP 使用 IPv6 地址，例如 `2001:db8::1` 和 `ff3e::100`。要向邻居通告这些路由，在实例和邻居上启用 IPv6-MVPN（AFI 2，SAFI 5）。
+
+![BGP IPv4 MVPN 路由信息](images/bgp/bgp-route-mvpn.png)
+
+![BGP IPv6 MVPN 路由配置和已生成路由](images/bgp/bgp-route-ipv6-mvpn.png)
 
 按钮说明：
 
@@ -165,7 +219,7 @@ VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址；IPv4 下一跳转换�
 
 IPv4 MVPN 路由详情：
 
-![BGP MVPN 路由详情](images/bgp/bgp-route-mvpn-detail.png)
+![BGP IPv4 MVPN 路由详情](images/bgp/bgp-route-mvpn-detail.png)
 
 IPv4 QP 路由：
 
@@ -188,13 +242,13 @@ IPv4 QP 路由详情：
 
 ![BGP IPv4 QP 路由详情](images/bgp/bgp-route-ipv4-qp-detail.png)
 
-IPv4 / IPv6 QP 的 NLRI“路由范围”中可分别设置 Prefix、Mask、Count 和“IP 生成方式”。选择“递增 IP”时，IP 步长默认是 1；选择“固定 IP”时，IP 步长为 0 且不可编辑。DQPN 节点独立支持固定、递增、随机和值列表模式。
+IPv4 / IPv6 QP 在 **NLRI** 面板设置 Prefix、Mask、Count 和 DQPN。Prefix 选择“递增”时默认每条前进一个子网，选择“固定”时每条使用同一前缀。DQPN 可独立选择固定、递增、随机或值列表。选中 **Path Attributes → MP Next Hop（BSID）** 可配置 QP 下一跳。
 
-要固定 IP 并递增 DQPN，先填写 Prefix、Mask 和 Count，将“IP 生成方式”设为“固定 IP”，再在 DQPN 节点选择“递增”并设置起始值和步长。生成的每条路由使用相同的 IP 前缀，DQPN 按步长递增。
+要固定 IP 并递增 DQPN，先填写 Prefix、Mask 和 Count，将 Prefix 的取值方式设为“固定”，然后将 DQPN 设为“递增”并设置起始值和步长。生成的每条路由使用相同的 IP 前缀，DQPN 按步长递增。
 
-IPv6 QP 支持“区间递增”：将“IP 生成方式”设为“区间递增”，在“递增起始位”中选择 `64`、`80`、`92`、`96` 或 `112`（默认 `112`），设置 Prefix、Count 和正整数 IP 步长。位编号从 IPv6 地址最高位 `bit 0` 开始；选择 `112` 时，固定 Prefix 的 `bit 0–111`，仅递增低 16 位 `bit 112–127`。从填写的完整地址开始递增，不会清零低位。Mask 自动设置并锁定为 `128`，每条下发路由均为 `/128` 主机路由。
+IPv6 QP 支持“区间递增”：将 Prefix 的取值方式设为“区间递增”，在“递增起始位”中选择 `64`、`80`、`92`、`96` 或 `112`（默认 `112`），设置 Prefix、Count 和正整数 IP 步长。位编号从 IPv6 地址最高位 `bit 0` 开始；选择 `112` 时，固定 Prefix 的 `bit 0–111`，仅递增低 16 位 `bit 112–127`。从填写的完整地址开始递增，不会清零低位。Mask 自动设置并锁定为 `128`，每条下发路由均为 `/128` 主机路由。
 
-例如 Prefix 填写 `2001:db8::1234:0`，递增起始位选择 `112`，IP 步长为 `1`，DQPN 节点设为“固定值” `1`，Count 填写 `65536`，即可生成 `2001:db8::1234:0/128` 至 `2001:db8::1234:ffff/128` 的 65,536 条路由。DQPN 保持 `1`，DIP 依次增长且不重复。若起始地址为 `2001:db8::1234:fffe`，步长为 `1`，最多可生成两条；若从低位全零开始、步长为 `2`，最多可生成 32,768 条。Count 超出指定低位区间剩余容量时，页面会提示错误，不会进位改变固定高位。DQPN 仍可独立配置其他生成规则。
+例如 Prefix 填写 `2001:db8::1234:0`，递增起始位选择 `112`，IP 步长为 `1`，DQPN 设为“固定” `1`，Count 填写 `65536`，即可生成 `2001:db8::1234:0/128` 至 `2001:db8::1234:ffff/128` 的 65,536 条路由。DQPN 保持 `1`，DIP 依次增长且不重复。若起始地址为 `2001:db8::1234:fffe`，步长为 `1`，最多可生成两条；若从低位全零开始、步长为 `2`，最多可生成 32,768 条。Count 超出指定低位区间剩余容量时，页面会提示错误，不会进位改变固定高位。DQPN 仍可独立配置其他生成规则。
 
 Count 控制本次生成和下发的路由数量。模拟器不会自动增加 Count 压测至 SDK 资源耗尽；BGP 发送成功也不能用于判断对端 SDK 资源是否分配成功，资源上限需结合对端测试结果确认。
 
@@ -223,7 +277,7 @@ IPv6 QP 路由详情：
 - VPNv4。
 - VPNv6。
 - EVPN。
-- IPv4 MVPN。
+- IPv4 MVPN 和 IPv6 MVPN。
 - IPv4 QP。
 - IPv6 QP。
 
@@ -277,4 +331,4 @@ A: 操作包含路由生成与校验、SQLite 持久化，以及向已建立的�
 A: 本地路由先在一个事务中批量删除，再向已建立的邻居分批发送撤销报文，每批最多处理 2000 条，并等待发送背压解除后继续。完成提示包含撤销发送所需时间，邻居接收速度会影响耗时。没有已建立的邻居时仅清理本地路由。数据库删除失败会整体回滚，不会发送撤销报文。
 
 **Q: 是否支持所有 BGP 地址族？**  
-A: 地址族范围以当前页面列出的 IPv4/IPv6 单播、VPNv4、VPNv6、EVPN Type 1–5、IPv4 MVPN、IPv4/IPv6 QP 为准。
+A: 地址族范围以当前页面列出的 IPv4/IPv6 单播、VPNv4、VPNv6、EVPN Type 1–5、IPv4/IPv6 MVPN、IPv4/IPv6 QP 为准。

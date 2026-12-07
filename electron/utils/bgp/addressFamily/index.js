@@ -26,6 +26,7 @@ const {
     getSrv6ServiceDataSubSubTlvTypeName,
     getSrv6EndpointBehaviorName
 } = require('./evpn');
+const { parseSrPolicyNlri } = require('./srPolicy');
 const { parseQpNlri, parseQpNextHop } = require('./qp');
 const { parseMvpnNlri, parseMvpnNextHop } = require('./mvpn');
 
@@ -133,6 +134,13 @@ function parseNlriEntry(buffer, position, afi, safi, isWithdrawn = false) {
 
     if (isBgpLsNlri(afi, safi)) {
         return parseBgpLsNlri(buffer, position, safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN);
+    }
+
+    if (
+        [BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_AFI_TYPE.AFI_IPV6].includes(afi) &&
+        safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+    ) {
+        return parseSrPolicyNlri(buffer, position, afi);
     }
 
     if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {

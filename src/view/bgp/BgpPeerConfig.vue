@@ -295,7 +295,7 @@
                     <div class="bgp-peer-info-content">
                         <nn-tabs v-model:active-key="activePeerInfoTabKey" class="bgp-peer-info-tabs">
                             <nn-tab-pane
-                                v-for="family in vpnEvpnPeerTabs"
+                                v-for="family in additionalFamilyPeerTabs"
                                 :key="family.family"
                                 :tab="`${family.label}邻居`"
                             >
@@ -307,7 +307,7 @@
                                     </nn-tag>
                                 </div>
                                 <nn-table
-                                    :data-testid="`bgp-${family.label.toLowerCase()}-peer-table`"
+                                    :data-testid="`bgp-${family.label.toLowerCase().replaceAll(' ', '-')}-peer-table`"
                                     :columns="PeerInfoColumns"
                                     :data-source="family.peers"
                                     :row-key="
@@ -875,7 +875,9 @@
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
-        { label: 'IPv6-QP', value: BGP_ADDR_FAMILY.IPV6_QP }
+        { label: 'IPv6-QP', value: BGP_ADDR_FAMILY.IPV6_QP },
+        { label: 'IPv4 SR Policy', value: BGP_ADDR_FAMILY.IPV4_SR_POLICY },
+        { label: 'IPv6 SR Policy', value: BGP_ADDR_FAMILY.IPV6_SR_POLICY }
     ];
 
     const addressFamilyOptionsIpv6 = [
@@ -888,7 +890,9 @@
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
-        { label: 'IPv6-QP', value: BGP_ADDR_FAMILY.IPV6_QP }
+        { label: 'IPv6-QP', value: BGP_ADDR_FAMILY.IPV6_QP },
+        { label: 'IPv4 SR Policy', value: BGP_ADDR_FAMILY.IPV4_SR_POLICY },
+        { label: 'IPv6 SR Policy', value: BGP_ADDR_FAMILY.IPV6_SR_POLICY }
     ];
 
     // Peer configuration data
@@ -1161,7 +1165,11 @@
     const vpnv4PeerList = ref([]);
     const vpnv6PeerList = ref([]);
     const evpnPeerList = ref([]);
+    const ipv4SrPolicyPeerList = ref([]);
+    const ipv6SrPolicyPeerList = ref([]);
     const peerListByFamily = {
+        [BGP_ADDR_FAMILY.IPV4_SR_POLICY]: ipv4SrPolicyPeerList,
+        [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: ipv6SrPolicyPeerList,
         [BGP_ADDR_FAMILY.IPV4_UNC]: ipv4UncPeerList,
         [BGP_ADDR_FAMILY.IPV6_UNC]: ipv6UncPeerList,
         [BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST]: ipv4LabelPeerList,
@@ -1173,23 +1181,14 @@
         [BGP_ADDR_FAMILY.VPNV6]: vpnv6PeerList,
         [BGP_ADDR_FAMILY.L2VPN_EVPN]: evpnPeerList
     };
-    const vpnEvpnPeerTabs = computed(() => [
+    const additionalFamilyPeerTabs = computed(() => [
         { family: BGP_ADDR_FAMILY.VPNV4, label: 'VPNv4', peers: vpnv4PeerList.value },
         { family: BGP_ADDR_FAMILY.VPNV6, label: 'VPNv6', peers: vpnv6PeerList.value },
-        { family: BGP_ADDR_FAMILY.L2VPN_EVPN, label: 'EVPN', peers: evpnPeerList.value }
+        { family: BGP_ADDR_FAMILY.L2VPN_EVPN, label: 'EVPN', peers: evpnPeerList.value },
+        { family: BGP_ADDR_FAMILY.IPV4_SR_POLICY, label: 'IPv4 SR Policy', peers: ipv4SrPolicyPeerList.value },
+        { family: BGP_ADDR_FAMILY.IPV6_SR_POLICY, label: 'IPv6 SR Policy', peers: ipv6SrPolicyPeerList.value }
     ]);
-    const peerLists = [
-        ipv4UncPeerList,
-        ipv6UncPeerList,
-        ipv4LabelPeerList,
-        ipv4MvpnPeerList,
-        ipv6MvpnPeerList,
-        ipv4QpPeerList,
-        ipv6QpPeerList,
-        vpnv4PeerList,
-        vpnv6PeerList,
-        evpnPeerList
-    ];
+    const peerLists = Object.values(peerListByFamily);
     const rawPacketVisible = ref(false);
     const rawPacketTarget = ref(null);
     const rawPacketPeer = computed(() =>

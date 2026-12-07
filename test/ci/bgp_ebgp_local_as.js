@@ -169,6 +169,40 @@ async function testOutboundPrepend() {
     }
 }
 
+async function testLegacyPeerWithAggregator() {
+    const f = fixture(family.IPV4_UNC, 'auto', 2, 70000);
+    f.session.localCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
+    f.session.peerCapFlags = 0;
+    try {
+        for (const [path, prepend, as2, as4] of [
+            ['', true, [23456], [70000]],
+            ['', false, [], null],
+            ['64512', false, [64512], null],
+            ['64512 80000', false, [64512, 23456], [64512, 80000]],
+            ['64512 80000', true, [23456, 64512, 23456], [70000, 64512, 80000]]
+        ]) {
+            f.sent.length = 0;
+            await f.generate(1, undefined, {
+                attributeRules: [
+                    { type: 'origin', value: 0 },
+                    { type: 'asPath', value: path, prependLocalAs: prepend },
+                    { type: 'nextHop', mode: 'auto' },
+                    { type: 'aggregator', as: 70000, ip: '192.0.2.7' }
+                ]
+            });
+            const [packet] = f.packets();
+            assert.deepStrictEqual(asPaths(packet), [as2]);
+            const attribute = code => packet.pathAttributes.find(attr => attr.typeCode === code);
+            assert.deepStrictEqual(attribute(type.AS4_PATH)?.segments[0].asNumbers ?? null, as4);
+            if (as4) assert.equal(attribute(type.AS4_PATH).flags, 0xc0);
+            assert.equal(attribute(type.AGGREGATOR).value.toString('hex'), '5ba0c0000207');
+            assert.equal(attribute(type.AS4_AGGREGATOR).value.toString('hex'), '00011170c0000207');
+        }
+    } finally {
+        f.store.close();
+    }
+}
+
 async function testPersistenceAndCustomBytes() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'netnexus-ebgp-local-as-'));
     let f;
@@ -259,6 +293,7 @@ async function testNodeIndependenceAndRegeneration() {
 
 async function main() {
     await testOutboundPrepend();
+    await testLegacyPeerWithAggregator();
     await testPersistenceAndCustomBytes();
     await testNodeIndependenceAndRegeneration();
     console.log(

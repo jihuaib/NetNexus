@@ -61,7 +61,7 @@ function fixture(dbPath, negotiated = true) {
                 addressFamily: family,
                 prefix: '10.60.0.1',
                 mask: 32,
-                count: 3,
+                count: 6,
                 attributeRules: [],
                 nlriRules: [
                     { type: 'addPath', count: 2 },
@@ -161,6 +161,50 @@ async function main() {
             'Path ID zero keeps the legacy Label key'
         );
         assert.equal(f.rows()[1].routeKey, BgpRoute.makeLabelUnicastKey(1, '10.60.0.1', 32));
+        f.sent.length = 0;
+        const independent = {
+            prefix: '10.65.0.1',
+            count: 5,
+            nlriPatterns: { prefix: { mode: 'increment', step: 1, repeat: 2 } },
+            nlriRules: [
+                { type: 'addPath', mode: 'list', values: [17, 42] },
+                { type: 'label', mode: 'increment', start: 0xffffe, step: 1, repeat: 2, cycle: 2 }
+            ]
+        };
+        await f.generate('independent-fields', independent);
+        const expected = [
+            ['10.65.0.1', 17, 0xffffe],
+            ['10.65.0.1', 42, 0xffffe],
+            ['10.65.0.2', 17, 0xfffff],
+            ['10.65.0.2', 42, 0xfffff],
+            ['10.65.0.3', 17, 0xffffe]
+        ];
+        const saved = () => f.store.getRouteGroupRoutes('independent-fields');
+        const previous = saved();
+        assert.deepEqual(
+            previous.map(row => [row.ip, row.pathId, row.label]),
+            expected
+        );
+        assert.deepEqual(
+            reaches(f).map(row => [row.prefix, row.pathId, row.labels[0].label]),
+            expected
+        );
+        f.sent.length = 0;
+        await assert.rejects(
+            async () =>
+                f.generate('independent-fields', {
+                    ...independent,
+                    nlriRules: [{ type: 'addPath', mode: 'list', values: [17, 17] }, independent.nlriRules[1]]
+                }),
+            /NLRI 重复/
+        );
+        assert.deepEqual(saved(), previous, 'a duplicate replacement retains the complete prior snapshot');
+        assert.equal(f.sent.length, 0);
+        await f.worker.withdrawRouteGroup('remove-independent', { groupId: 'independent-fields' });
+        assert.deepEqual(
+            paths(withdrawals(f)),
+            expected.map(([prefix, id]) => [prefix, id])
+        );
         const before = f.store.getRouteGroupRoutes('label-group');
         f.sent.length = 0;
         await assert.rejects(
@@ -231,7 +275,7 @@ async function main() {
         assert.equal(f.store.listRouteGroups().length, 0);
         f.sent.length = 0;
         await f.generate('large', {
-            count: 1500,
+            count: 4500,
             prefix: '10.70.0.0',
             nlriRules: [
                 { type: 'addPath', count: 3 },
@@ -252,7 +296,7 @@ async function main() {
         assert.equal(f.session.isAddPathSendEnabled(1, 1), true);
         assert.equal(f.peer.shouldSendAddPath(), false, 'Unicast negotiation must not enable Label ADD-PATH');
         await f.generate('fallback', {
-            count: 2,
+            count: 6,
             nlriRules: [
                 { type: 'addPath', count: 3 },
                 { type: 'label', mode: 'increment', start: 16000, step: 1 }
@@ -356,7 +400,7 @@ async function main() {
             'direct store inputs derive distinct Label path keys'
         );
         console.log(
-            'IPv4 Label ADD-PATH negotiation, Count × paths, MP wire identifiers, ownership, SQLite replay, replacement/withdrawal, packetization, fallback selection, and legacy compatibility tests passed'
+            'IPv4 Label ADD-PATH negotiation, total Count, MP wire identifiers, ownership, SQLite replay, replacement/withdrawal, packetization, fallback selection, and legacy compatibility tests passed'
         );
     } finally {
         f?.store.close();

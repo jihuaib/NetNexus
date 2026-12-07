@@ -347,6 +347,10 @@ const fixtures = [
             'AS_PATH: 65000 65001',
             'NEXT_HOP: 192.0.2.254',
             'LOCAL_PREF: 200',
+            'ATOMIC_AGGREGATE',
+            'AGGREGATOR: AS 65000, 192.0.2.2',
+            'ORIGINATOR_ID: 192.0.2.3',
+            'CLUSTER_LIST: 192.0.2.4, 192.0.2.5',
             'COMMUNITY: 65000:100 65535:65281',
             'EXTENDED_COMMUNITIES: RT 65000:100',
             'PMSI_TUNNEL: Ingress Replication',
@@ -395,7 +399,13 @@ const fixtures = [
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.NEXT_HOP).nextHop, '192.0.2.254');
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.MED).med, 100);
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.LOCAL_PREF).localPref, 200);
+            assert.strictEqual(attrsByType.get(BgpConst.BGP_PATH_ATTR.ATOMIC_AGGREGATE).atomicAggregate, true);
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.AGGREGATOR).aggregatorAs, 65000);
+            assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.ORIGINATOR_ID).originatorId, '192.0.2.3');
+            assert.deepEqual(attrsByType.get(BgpConst.BGP_PATH_ATTR.CLUSTER_LIST).clusterList, [
+                '192.0.2.4',
+                '192.0.2.5'
+            ]);
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.COMMUNITY).communities[0].formatted, '65000:100');
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.EXTENDED_COMMUNITIES).extCommunities.length, 1);
             assert.equal(attrsByType.get(BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI).mpReach.nlri[0].prefix, '2001:db8:1::');
@@ -533,6 +543,74 @@ fixtures.forEach(fixture => {
     fixture.validate(result);
     assertSummary(result.parsedObject, fixture);
 });
+
+// Standalone packet inspection must bound AS_PATH reads before the adjacent AGGREGATOR.
+for (const [asBytes, asn] of [
+    [u16(65000), 65000],
+    [u32(4200000000), 4200000000]
+]) {
+    const packet = updatePacket(
+        [],
+        [
+            pathAttr(BgpConst.BGP_PATH_ATTR.AS_PATH, Buffer.concat([Buffer.from([2, 1]), asBytes])),
+            pathAttr(BgpConst.BGP_PATH_ATTR.AGGREGATOR, Buffer.concat([asBytes, ipBytes('192.0.2.1')]), 0xc0)
+        ]
+    );
+    const [path, attr] = parsePacketObject(packet).pathAttributes;
+    assert.deepEqual(path.segments[0].asNumbers, [asn]);
+    assert.equal(attr.aggregatorAs, asn);
+    assert.equal(attr.aggregatorIp, '192.0.2.1');
+    const tree = parseTree(packet);
+    const pathNode = findNode(tree, node => node.name === 'AS_PATH');
+    const pathAsNode = findNode(pathNode, node => node.name === 'AS1');
+    assert.equal(pathAsNode.value, asn);
+    assert.equal(pathAsNode.length, asBytes.length);
+    assert.equal(pathAsNode.offset + pathAsNode.length, pathNode.offset + pathNode.length);
+    const treeNode = findNode(tree, node => node.name === 'Aggregator');
+    const [asNode, ipNode] = treeNode.children;
+    assert.equal(asNode.value, asn);
+    assert.equal(asNode.length, asBytes.length);
+    assert.equal(ipNode.value, '192.0.2.1');
+    assert.equal(ipNode.offset, asNode.offset + asNode.length);
+}
+
+// AS4_PATH always uses four-octet ASNs, including when its value would fit a legacy AS_PATH.
+const shortAs4Path = updatePacket(
+    [],
+    [pathAttr(17, Buffer.concat([Buffer.from([2, 1]), u16(23456)]), 0xc0), pathAttr(3, ipBytes('192.0.2.1'))]
+);
+assert.equal(parsePacketObject(shortAs4Path).valid, false);
+const as4Tree = parseTree(shortAs4Path);
+const malformedSegment = findNode(as4Tree, node => node.name === 'Malformed Segment');
+assert.equal(malformedSegment.length, 4);
+assert.equal(findNode(as4Tree, node => node.name === 'Next Hop').value, '192.0.2.1');
+
+for (const [typeCode, length] of [
+    [6, 1],
+    [7, 5],
+    [7, 7],
+    [7, 9],
+    [9, 3],
+    [9, 5],
+    [10, 0],
+    [10, 5]
+]) {
+    const packet = updatePacket([], [pathAttr(typeCode, Buffer.alloc(length)), pathAttr(3, ipBytes('192.0.2.254'))]);
+    const parsed = parsePacketObject(packet);
+    assert.equal(parsed.valid, false);
+    assert.equal(parsed.pathAttributes[0].valid, false);
+    assert.equal(parsed.pathAttributes[1].nextHop, '192.0.2.254');
+    const tree = parseTree(packet);
+    const malformed = findNode(tree, node => node.name === 'Malformed Attribute Value');
+    assert.equal(malformed.length, length);
+    assert.equal(findNode(tree, node => node.name === 'Next Hop').value, '192.0.2.254');
+}
+
+const truncatedAttribute = updatePacket([], [Buffer.from([0x80, 9, 4, 192, 0])], ipv4Prefix(24, '203.0.113.0'));
+assert.equal(parsePacketObject(truncatedAttribute).valid, false);
+const truncatedTree = parseTree(truncatedAttribute);
+assert.equal(findNode(truncatedTree, node => node.name === 'Malformed Attribute Value').length, 2);
+assert.equal(findNode(truncatedTree, node => node.name === 'Prefix').value, '203.0.113.0');
 
 const statelessAddPathContext = {
     getAddPathReceiveInfo() {

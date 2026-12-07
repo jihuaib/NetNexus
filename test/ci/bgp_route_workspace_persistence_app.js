@@ -30,9 +30,12 @@ const families = [
     ['Vpnv6', 'Vpnv6', BgpConst.BGP_ADDR_FAMILY.VPNV6],
     ['Evpn', 'Evpn', BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN],
     ['Ipv6UNC', 'Ipv6', BgpConst.BGP_ADDR_FAMILY.IPV6_UNC],
+    ['Ipv4SrPolicy', 'Ipv4SrPolicy', BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY],
+    ['Ipv6SrPolicy', 'Ipv6SrPolicy', BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY],
     ['Ipv4Qp', 'Ipv4Qp', BgpConst.BGP_ADDR_FAMILY.IPV4_QP],
     ['Ipv6Qp', 'Ipv6Qp', BgpConst.BGP_ADDR_FAMILY.IPV6_QP],
-    ['Ipv4Mvpn', 'Ipv4Mvpn', BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]
+    ['Ipv4Mvpn', 'Ipv4Mvpn', BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN],
+    ['Ipv6Mvpn', 'Ipv6Mvpn', BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]
 ];
 function makeApp() {
     const handlers = new Map();

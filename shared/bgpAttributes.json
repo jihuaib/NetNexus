@@ -99,7 +99,7 @@
                 "label": "Count",
                 "type": "input",
                 "testId": "bgp-ipv4-route-count-input",
-                "help": "生成的前缀数；添加 ADD-PATH 节点后，总路由数为 Count × 每前缀路径数。"
+                "help": "本组生成的路由总数。前缀和 Path ID 分别按字段规则逐条取值。"
             },
             {
                 "key": "ipStep",
@@ -374,7 +374,7 @@
             "type": "mpNextHop",
             "valueType": "ipAddress",
             "label": "MP Next Hop",
-            "description": "MP_REACH_NLRI 内部的独立下一跳，支持 IPv4 或 IPv6。删除节点后下一跳长度为 0；自动模式使用连接本地地址，不读取 NEXT_HOP 路径属性。",
+            "description": "MP_REACH_NLRI 的下一跳，支持 IPv4 或 IPv6。自动模式使用连接本地地址。省略节点时，SR Policy 使用连接本地地址，普通单播路由的下一跳长度为 0。",
             "defaultNode": false,
             "modes": ["auto", "fixed", "increment", "random", "list"],
             "default": {
@@ -438,8 +438,18 @@
             },
             "repeatable": false,
             "section": "nlri",
-            "treeGroup": "mpNlri",
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 12],
+            "editorSection": "attributes",
+            "requiresMpReach": true,
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 18, 19],
+            "familyDefaults": {
+                "7": {
+                    "value": "2001:db8::1",
+                    "start": "2001:db8::1",
+                    "min": "2001:db8::1",
+                    "max": "2001:db8::ffff",
+                    "values": ["2001:db8::1", "2001:db8::2"]
+                }
+            },
             "contextDefaults": [
                 {
                     "when": {
@@ -602,6 +612,116 @@
                 "width": 100
             },
             "repeatable": true
+        },
+        {
+            "type": "atomicAggregate",
+            "valueType": "atomicAggregate",
+            "label": "Atomic Aggregate",
+            "description": "标记聚合路由的 AS 路径信息可能不完整。添加此节点即携带该属性。",
+            "modes": ["fixed"],
+            "default": {
+                "mode": "fixed"
+            },
+            "fields": {
+                "fixed": []
+            },
+            "repeatable": true,
+            "summary": {
+                "fixed": "已携带"
+            },
+            "resultColumn": {
+                "key": "atomicAggregate",
+                "title": "Atomic Aggregate",
+                "width": 145
+            }
+        },
+        {
+            "type": "aggregator",
+            "valueType": "aggregator",
+            "label": "Aggregator",
+            "description": "指定执行路由聚合的 AS 和 BGP 路由器标识。",
+            "modes": ["fixed"],
+            "default": {
+                "mode": "fixed",
+                "as": 64512,
+                "ip": "192.0.2.1"
+            },
+            "fields": {
+                "fixed": [
+                    {
+                        "key": "as",
+                        "label": "聚合 AS（ASN）",
+                        "type": "input"
+                    },
+                    {
+                        "key": "ip",
+                        "label": "聚合路由器 ID（IPv4）",
+                        "type": "input"
+                    }
+                ]
+            },
+            "repeatable": true,
+            "summary": {
+                "fixed": "AS {as} · {ip}"
+            },
+            "resultColumn": {
+                "key": "aggregator",
+                "title": "Aggregator",
+                "width": 205
+            }
+        },
+        {
+            "type": "originatorId",
+            "valueType": "originatorId",
+            "label": "Originator ID",
+            "description": "填写反射路由在本 AS 内的始发路由器标识。",
+            "modes": ["fixed"],
+            "default": {
+                "mode": "fixed",
+                "value": "192.0.2.1"
+            },
+            "fields": {
+                "fixed": [
+                    {
+                        "key": "value",
+                        "label": "始发路由器 ID（IPv4）",
+                        "type": "input"
+                    }
+                ]
+            },
+            "repeatable": true,
+            "resultColumn": {
+                "key": "originatorId",
+                "title": "Originator ID",
+                "width": 150
+            }
+        },
+        {
+            "type": "clusterList",
+            "valueType": "clusterList",
+            "label": "Cluster List",
+            "description": "按报文顺序填写路由经过的反射器集群标识，最近的集群排在最前。",
+            "modes": ["fixed"],
+            "default": {
+                "mode": "fixed",
+                "value": "192.0.2.2 192.0.2.1"
+            },
+            "fields": {
+                "fixed": [
+                    {
+                        "key": "value",
+                        "label": "Cluster ID 列表",
+                        "type": "textarea",
+                        "help": "每项使用 IPv4 地址，以空格或换行分隔。"
+                    }
+                ]
+            },
+            "repeatable": true,
+            "resultColumn": {
+                "key": "clusterList",
+                "title": "Cluster List",
+                "width": 220
+            }
         },
         {
             "type": "communities",
@@ -1939,32 +2059,69 @@
         {
             "type": "addPath",
             "section": "nlri",
-            "valueType": "pathCount",
+            "valueType": "uint32",
             "label": "ADD-PATH",
-            "description": "每个前缀生成指定数量的路径，Path ID 为 0 到路径数减 1；总路由数为 Count × 路径数。",
+            "description": "每条 NLRI 按规则生成一个 Path ID。Count 决定本组路由总数。",
             "defaultNode": false,
             "addressFamilies": [1, 2, 12],
             "repeatable": false,
-            "modes": [],
+            "modes": ["fixed", "increment", "random", "list"],
             "default": {
-                "count": 2
+                "mode": "increment",
+                "value": 0,
+                "start": 0,
+                "step": 1,
+                "min": 0,
+                "max": 4294967295,
+                "values": ["0", "1"],
+                "repeat": 1,
+                "cycle": 0
             },
             "validation": {
-                "min": 1,
-                "max": 4294967296
+                "min": 0,
+                "max": 4294967295
             },
             "fields": {
-                "common": [
+                "fixed": [
                     {
-                        "key": "count",
-                        "label": "每前缀路径数",
-                        "type": "input",
-                        "help": "Path ID 从 0 依次递增，每个前缀使用相同的 ID 集合。"
+                        "key": "value",
+                        "label": "Path ID",
+                        "type": "input"
+                    }
+                ],
+                "increment": [
+                    {
+                        "key": "start",
+                        "label": "起始值",
+                        "type": "input"
+                    },
+                    {
+                        "key": "step",
+                        "label": "步长",
+                        "type": "input"
+                    }
+                ],
+                "random": [
+                    {
+                        "key": "min",
+                        "label": "最小值",
+                        "type": "input"
+                    },
+                    {
+                        "key": "max",
+                        "label": "最大值",
+                        "type": "input"
+                    }
+                ],
+                "list": [
+                    {
+                        "key": "values",
+                        "label": "值列表",
+                        "type": "textarea",
+                        "array": true,
+                        "help": "每行一个值；按顺序循环用于每条路由。"
                     }
                 ]
-            },
-            "summary": {
-                "default": "每前缀 {count} 条路径"
             },
             "resultColumn": {
                 "title": "Path ID",
@@ -2222,8 +2379,8 @@
         {
             "type": "bsid",
             "valueType": "ipv6",
-            "label": "BSID",
-            "description": "QP MP_REACH_NLRI 的 IPv6 下一跳；删除节点后下一跳长度为 0。自动模式使用连接本地地址，IPv4 地址编码为 IPv4-mapped IPv6。",
+            "label": "MP Next Hop（BSID）",
+            "description": "QP MP_REACH_NLRI 的 IPv6 下一跳。删除节点后下一跳长度为 0。自动模式使用连接本地地址，IPv4 地址编码为 IPv4-mapped IPv6。",
             "defaultNode": false,
             "modes": ["auto", "fixed", "increment", "random", "list"],
             "default": {
@@ -2287,7 +2444,8 @@
             },
             "repeatable": false,
             "section": "nlri",
-            "treeGroup": "mpNlri",
+            "editorSection": "attributes",
+            "requiresMpReach": true,
             "addressFamilies": [8, 9],
             "modeHelp": {
                 "auto": "使用连接本地地址；IPv4 地址编码为 IPv4-mapped IPv6。"

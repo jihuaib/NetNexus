@@ -8,7 +8,7 @@ NetNexus 应用构建与 CI 固定使用 Node.js `16.20.2`，桌面运行时锁�
 
 根据要验证的功能，还可能需要：
 
-- Docker：运行 FRR BGP/BMP 互操作测试。
+- Go `1.25.0` 或以上版本用于构建 BGP/BMP 互通测试对端。路由页面测试还需要 Playwright Chromium。
 - CMake 和 C/C++ 工具链：首次构建当前平台的 libyang 运行时。
 - Ubuntu 24.04+ 的 x64 或 arm64 原生环境：构建对应架构的 Linux 安装包和 TCP 认证 helper。
 - Linux kernel 6.7+ 且 `CONFIG_TCP_AO=y`：运行 BMP 或 RPKI-RTR TCP-AO。
@@ -236,7 +236,8 @@ BMP 在 `CliHandlers.registerParameterProviders` 中注册 `bmp.clients`、`bmp.
 | `npm run dist:linux:arm64` | 在 arm64 Linux 主机生成 `.deb`。 |
 | `npm run lint` | 检查渲染层和主进程代码。 |
 | `npm test` | 运行主 CI 测试集合。 |
-| `npm run test:e2e:frr` | 使用 Docker 和真实 FRR 验证 BGP/BMP 互操作。 |
+| `npm run test:interop:bgp` | 依次验证 BMP 采集、路由页面及 IPv4/IPv6 SR Policy 互通。 |
+| `npm run gobgp:bmp:lab -- start` | 为本地 BMP 采集器启动可持续运行的 GoBGP 路由器和邻居。 |
 | `npm run mock:netconf` | 启动本地 NETCONF-over-SSH 测试设备。 |
 | `npm run mock:bmp` | 向本机 BMP 服务发送模拟数据。 |
 | `npm run mock:bmp:scale` | 大规模 BMP 压测数据：默认 100 个邻居 × 10,000 条（IPv4/IPv6 单播、VPNv4、VPNv6 四个地址组平分）+ Loc-RIB 每个地址组 100,000 条，共 140 万条；`--dry-run` 只统计报文量，`--help` 查看 `--peers/--routes/--loc-rib-routes/--families/--withdraw-percent` 等参数。 |
@@ -298,34 +299,58 @@ npm run dev
 
 依次点击“测试连接 → 保存 → 连接”，进入“模型列表”读取设备列表并下载 `netnexus-mock-device` 与 `netnexus-mock-types`。完整 RPC 操作和可直接粘贴的配置 XML 见 [NETCONF / YANG 工作台](NETCONF_YANG.md#使用本地-netconf-mock-完整联调)。Mock 只监听回环地址，固定 SSH Host Key 和默认凭据均仅用于本地测试。
 
-## 本地 FRR BMP 联调
+## BGP 地址族互通测试
 
-FRR 是 BMP Client，会主动连接 NetNexus BMP Server。运行前需要启动 Docker：
+在仓库根目录使用 Node.js `16.20.2`，并确保 `go version` 显示 Go `1.25.0` 或更高版本。首次运行用 `npm ci` 安装项目依赖，再用 `npx playwright install chromium` 安装浏览器。在需要安装系统库的 Linux 环境中使用 `npx playwright install --with-deps chromium`。准备完成后执行：
 
 ```bash
-# 终端 1：启动两台 FRR、建立双栈 BGP 并注入路由
-npm run frr:bmp:lab -- start --port 1790 --routes 1024
+npm run test:interop:bgp
+```
 
-# 终端 2：启动 NetNexus
+入口自动发现 `test/integration/bgp/` 目录下的 `.js` 脚本，按文件名字典序逐个执行。新地址族只需在该目录添加独立脚本，用退出码表示结果。某个脚本失败后其余脚本继续运行，任一失败都会使最终命令返回非零退出码。
+
+GitHub Actions 的 **BGP Interoperability** 工作流在拉取请求和推送到 `main` 或 `master` 时运行同一条命令，也可在 Actions 页面手动运行。
+
+互通对端固定使用 GoBGP `v4.12.0`，通过本机回环地址建立 TCP 会话。首次构建需要联网下载 Go 模块，后续运行复用 Go 缓存。
+
+| 脚本 | 验证内容 |
+| --- | --- |
+| `bmp.js` | GoBGP 与邻居建立 IPv4 和 IPv6 会话，向 NetNexus 上报 12 个地址族。核对 pre-policy、post-policy 和 Loc-RIB 的路由、统计、撤回和邻居断开事件。 |
+| `route-pages.js` | 用 Chromium 操作路由页面，对照 GoBGP 收到的 IPv4 单播、IPv6 单播及带标签 IPv4 单播，默认每族 5000 条。同时运行 MVPN 页面回归。 |
+| `sr-policy.js` | 对 IPv4 和 IPv6 SR Policy 核对 MPLS Label、SRv6 SID 和 Binding SID，检查相同 NLRI 修改段列表时只收到更新，并确认逐条和整组撤回后的路由表。 |
+
+GoBGP 原生解码 Type A 和 Type B 段。对于 SRv6 Binding SID，GoBGP `v4.12.0` 将子 TLV 20 作为未知字段保存在路由表中，脚本逐字节核对其中的标志、保留位和 16 字节 SID。这项测试验证 BGP 控制面的收发。[RFC 9830 §2.4.3](https://www.rfc-editor.org/rfc/rfc9830.html#section-2.4.3)
+
+## 本地 GoBGP BMP 联调
+
+GoBGP 作为 BMP Client，主动连接 NetNexus BMP Server。使用与互通测试相同的 Go 工具链运行：
+
+```bash
+# 启动后台实验环境，建立 IPv4 和 IPv6 BGP 会话并注入路由
+npm run gobgp:bmp:lab -- start --port 1790 --routes 1024
+
+# 启动 NetNexus
 npm run dev
 ```
 
-进入“BMP → BMP配置”，将服务端端口设为 `1790` 并启动服务器。FRR 会持续重试连接；连接成功后，可以从 Client 列表打开独立监控窗口。
+进入“BMP → BMP配置”，将服务端端口设为 `1790` 并启动服务器。GoBGP 会自动连接采集器，连接成功后可以从 Client 列表打开独立监控窗口。采集器默认使用 `127.0.0.1`，可通过 `--collector-host` 指定地址。
 
-`--routes` 表示五个可伸缩地址族中每个地址族的路由数。IPv4/IPv6 Multicast 各固定生成一条 default；默认值 `1024` 会产生 5122 条源路由，以及 15366 条 pre-policy、post-policy、Loc-RIB 三视图路由。
+`--routes` 指定每个可伸缩地址族的路由数，适用于 IPv4/IPv6 单播、VPNv4/VPNv6、EVPN、IPv4/IPv6 SR Policy、IPv4/IPv6 FlowSpec 和 BGP-LS。IPv4 和 IPv6 组播各固定上报一条默认路由。默认每族 `1024` 条，共 10242 条源路由，在 pre-policy、post-policy 和 Loc-RIB 三个视图中合计 30726 条。
+
+SR Policy 按条目交替生成 MPLS Label 和 SRv6 SID 段列表。FlowSpec 规则按目的前缀匹配 TCP 目的端口 443，携带每秒 1,000,000 字节的限速动作。BGP-LS 循环上报节点、链路、IPv4 前缀和 IPv6 前缀，使用 `--routes 4` 即可查看全部四种 NLRI。
 
 ```bash
 # 查看环境状态
-npm run frr:bmp:lab -- status
+npm run gobgp:bmp:lab -- status
 
 # 使用新端口或路由量重建
-npm run frr:bmp:lab -- start --port 1790 --routes 2048 --replace
+npm run gobgp:bmp:lab -- start --port 1790 --routes 2048 --replace
 
-# 删除当前工作区创建的 FRR 容器和网络
-npm run frr:bmp:lab -- stop
+# 停止当前工作区的手工实验环境
+npm run gobgp:bmp:lab -- stop
 ```
 
-`status` 和 `stop` 只匹配当前工作区专属的 Docker label，不会清理自动 E2E 或其他 FRR 容器。
+在启动实验环境的仓库目录中执行 `status` 和 `stop`。命令支持 `--json`，便于脚本读取状态。
 
 ## 更新日志维护
 

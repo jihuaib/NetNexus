@@ -1,11 +1,49 @@
 const ipaddr = require('ipaddr.js');
 const { test, expect } = require('../../scripts/e2e-support/electron-test');
 const { BgpE2eController, getBrowserMockScript } = require('../../scripts/e2e-support');
-const { FRR_BGP_ADDRESS_FAMILIES, FRR_BGP_LOCAL_AS, FrrBgpLab } = require('../../scripts/e2e-support/frr-bgp-lab');
+const { startGoBgpTool } = require('../../scripts/e2e-support/gobgp-tool');
 const BgpConst = require('../../electron/const/bgpConst');
 const attributeRegistry = require('../../shared/bgpAttributes.json');
 
-const LARGE_ROUTE_COUNT = Number(process.env.FRR_BGP_LARGE_ROUTES || 5000);
+const ADDRESS_FAMILIES = [
+    {
+        name: 'IPv4 Unicast',
+        addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST,
+        pageRoute: '/#/bgp/route-ipv4',
+        pageTestId: 'bgp-route-ipv4-page',
+        tableTestId: 'bgp-ipv4-route-table',
+        fullPacketNlri: 809,
+        fullPacketLength: 4096
+    },
+    {
+        name: 'IPv6 Unicast',
+        addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV6_UNC,
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST,
+        pageRoute: '/#/bgp/route-ipv6',
+        pageTestId: 'bgp-route-ipv6-page',
+        tableTestId: 'bgp-ipv6-route-table',
+        fullPacketNlri: 236,
+        fullPacketLength: 4081
+    },
+    {
+        name: 'IPv4 Labeled-Unicast',
+        addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST,
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST,
+        pageRoute: '/#/bgp/route-ipv4-label',
+        pageTestId: 'bgp-route-ipv4-label-page',
+        tableTestId: 'bgp-ipv4-label-route-table',
+        fullPacketNlri: 504,
+        fullPacketLength: 4089
+    }
+];
+
+const LOCAL_AS = 65000;
+const PEER_IP = '127.0.0.1';
+const LARGE_ROUTE_COUNT = Number(process.env.GOBGP_BGP_LARGE_ROUTES || 5000);
 const INCREMENTAL_ROUTE_COUNT = 5;
 const PAGE_SIZE = 25;
 const OPEN_CAPABILITIES = [
@@ -40,17 +78,11 @@ function normalizeLabel(value) {
     return Number.isFinite(number) ? number : null;
 }
 
-function normalizePageRoute(_family, route) {
+function normalizePageRoute(family, route) {
     return {
         prefix: normalizePrefix(`${route.ip}/${route.mask}`),
-        asPath: normalizeAsPath(route.asPath)
-    };
-}
-
-function normalizeFrrRoute(_family, route) {
-    return {
-        prefix: normalizePrefix(route.prefix),
-        asPath: normalizeAsPath(route.path)
+        asPath: normalizeAsPath(route.asPath),
+        ...(family.safi === BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST ? { labels: [normalizeLabel(route.label)] } : {})
     };
 }
 
@@ -157,22 +189,8 @@ async function fetchAllPageRoutes(page, family) {
     );
 }
 
-async function startBgp(page, controller, lab, family) {
-    if (family.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST) {
-        // The independent Label page displays its default NLRI/attribute nodes.
-        // Backend route generation leaves that renderer schema unchanged.
-        const groupId = 'frr-label-renderer';
-        const saved = await page.evaluate(config => window.bgpApi.saveIpv4UNCRouteConfig(config), {
-            addressFamily: family.addressFamily,
-            routeWorkspace: {
-                version: 6,
-                activeGroupId: groupId,
-                groups: [{ id: groupId, name: 'FRR Label renderer', config: { addressFamily: family.addressFamily } }]
-            }
-        });
-        expect(saved.status, saved.msg).toBe('success');
-    }
-    controller.setAdvertisedNextHop(lab.neighborAddress);
+async function startBgp(page, controller, family) {
+    controller.setAdvertisedNextHop('192.0.2.10');
     const result = await page.evaluate(
         ({ localAs, addressFamilies }) =>
             window.bgpApi.startBgp({
@@ -180,7 +198,7 @@ async function startBgp(page, controller, lab, family) {
                 routerId: '192.0.2.10',
                 addressFamily: addressFamilies
             }),
-        { localAs: FRR_BGP_LOCAL_AS, addressFamilies: configuredAddressFamilies(family) }
+        { localAs: LOCAL_AS, addressFamilies: configuredAddressFamilies(family) }
     );
     expect(result.status, result.msg).toBe('success');
 
@@ -196,17 +214,27 @@ async function startBgp(page, controller, lab, family) {
                 openCapCustom: ''
             }),
         {
-            peerIp: lab.netNexusPeerIp,
-            peerAs: FRR_BGP_LOCAL_AS,
+            peerIp: PEER_IP,
+            peerAs: LOCAL_AS,
             addressFamilies: configuredAddressFamilies(family),
             openCap: OPEN_CAPABILITIES
         }
     );
     expect(peerResult.status, peerResult.msg).toBe('success');
+}
 
-    await lab.start();
-    await lab.waitForEstablished();
-    await controller.waitForPeerState(lab.netNexusPeerIp, 'Established', 60000, family.addressFamily);
+async function waitForRouteCount(peer, count) {
+    let routes;
+    await expect
+        .poll(
+            async () => {
+                routes = await peer.request('routes');
+                return routes.length;
+            },
+            { timeout: 90000, message: 'GoBGP local RIB route count' }
+        )
+        .toBe(count);
+    return routes;
 }
 
 function rendererAttributeColumns(family) {
@@ -222,7 +250,7 @@ function rendererAttributeColumns(family) {
     }
     return types.map(type => {
         const definition = attributeRegistry.attributes.find(entry => entry.type === type);
-        if (!definition?.resultColumn) throw new Error(`Missing FRR renderer column schema for ${type}`);
+        if (!definition?.resultColumn) throw new Error(`Missing renderer column schema for ${type}`);
         return definition;
     });
 }
@@ -277,12 +305,11 @@ async function readRendererRows(table) {
 }
 
 async function assertRendererPage(page, family, routes) {
-    const labeled = family.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
-    await page.goto(labeled ? '/#/bgp/route-ipv4-label' : family.pageRoute);
-    await expect(page.getByTestId(labeled ? 'bgp-route-ipv4-label-page' : family.pageTestId)).toBeVisible();
+    await page.goto(family.pageRoute);
+    await expect(page.getByTestId(family.pageTestId)).toBeVisible();
 
     await expect(page.getByText(`共 ${routes.length} 条，每页 ${PAGE_SIZE} 条`)).toBeVisible({ timeout: 30000 });
-    const table = page.getByTestId(labeled ? 'bgp-ipv4-label-route-table' : family.tableTestId);
+    const table = page.getByTestId(family.tableTestId);
     await expect(table.locator('.nn-table-thead .nn-table-cell')).toHaveText([
         '前缀',
         ...rendererAttributeColumns(family).map(definition => definition.resultColumn.title),
@@ -309,12 +336,15 @@ async function assertRendererPage(page, family, routes) {
     }
 }
 
-function assertRouteParity(family, pageRoutes, frrRoutes) {
-    expect(frrRoutes).toHaveLength(pageRoutes.length);
-    expect(
-        sortedRoutes(frrRoutes.map(route => normalizeFrrRoute(family, route))),
-        `FRR sample: ${JSON.stringify(frrRoutes.slice(0, 2))}`
-    ).toEqual(sortedRoutes(pageRoutes.map(route => normalizePageRoute(family, route))));
+function assertRouteParity(family, pageRoutes, peerRoutes) {
+    const received = peerRoutes.map(route => ({
+        prefix: normalizePrefix(route.prefix),
+        asPath: normalizeAsPath(route.asPath),
+        ...(route.labels ? { labels: route.labels } : {})
+    }));
+    expect(sortedRoutes(received), family.name + ' GoBGP local RIB').toEqual(
+        sortedRoutes(pageRoutes.map(route => normalizePageRoute(family, route)))
+    );
 }
 
 function familyUpdatePackets(controller, family) {
@@ -335,24 +365,17 @@ function assertLabeledWireParity(family, pageRoutes, updates) {
     expect(wireLabels).toEqual(pageLabels);
 }
 
-async function assertFrrLabeledSamples(lab, family, pageRoutes) {
-    if (family.safi !== BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST) return;
-    const samples = [pageRoutes[0], pageRoutes[pageRoutes.length - 1]];
-    for (const route of samples) {
-        const prefix = normalizePrefix(`${route.ip}/${route.mask}`);
-        const detail = await lab.getRouteDetail(prefix);
-        expect(detail.paths?.[0]?.remoteLabel, `FRR label for ${prefix}`).toBe(normalizeLabel(route.label));
-    }
-}
-
-test.describe('BGP to FRR route/page parity', () => {
-    test.skip(process.env.FRR_BGP_E2E !== '1', 'Set FRR_BGP_E2E=1 to run Docker-backed FRR interoperability tests');
+test.describe('BGP to GoBGP route/page parity', () => {
+    test.skip(
+        process.env.GOBGP_BGP_E2E !== '1',
+        'Set GOBGP_BGP_E2E=1 to run the GoBGP renderer interoperability tests'
+    );
 
     let controller;
-    let lab;
+    let peer;
 
     test.beforeEach(async ({ page }) => {
-        controller = new BgpE2eController({ listenHost: '0.0.0.0' });
+        controller = new BgpE2eController();
         const bgpPort = await BgpE2eController.getFreePort();
         controller.setBgpPort(bgpPort);
 
@@ -370,41 +393,53 @@ test.describe('BGP to FRR route/page parity', () => {
             const diagnostics = {
                 controllerTimeline: controller?.timeline || [],
                 capturedBgpPackets: controller?.getCapturedBgpPackets() || [],
-                frr: lab ? await lab.getDiagnostics().catch(error => error.message) : ''
+                goBgpState: peer ? await peer.request('state').catch(error => error.message) : undefined
             };
-            await testInfo.attach('bgp-frr-diagnostics.json', {
+            await testInfo.attach('bgp-gobgp-diagnostics.json', {
                 body: Buffer.from(JSON.stringify(diagnostics, null, 2)),
                 contentType: 'application/json'
             });
         }
-        if (controller) await controller.cleanup();
-        if (lab) await lab.cleanup();
-        controller = null;
-        lab = null;
+        try {
+            if (peer) await peer.close();
+        } finally {
+            if (controller) await controller.cleanup();
+            controller = null;
+            peer = null;
+        }
     });
 
-    for (const family of FRR_BGP_ADDRESS_FAMILIES) {
-        test(`${family.name}: fills 4096-byte UPDATEs and matches FRR with every renderer page`, async ({ page }) => {
+    async function connectPeer(page, family) {
+        await startBgp(page, controller, family);
+        peer = await startGoBgpTool('route-peer', [
+            '-port',
+            String(controller.bgpPort),
+            '-asn',
+            String(LOCAL_AS),
+            '-afi',
+            String(family.afi),
+            '-safi',
+            String(family.safi)
+        ]);
+        await expect.poll(() => peer.request('state'), { timeout: 60000 }).toBe('SESSION_STATE_ESTABLISHED');
+        await controller.waitForPeerState(PEER_IP, 'Established', 60000, family.addressFamily);
+    }
+
+    for (const family of ADDRESS_FAMILIES) {
+        test(`${family.name}: fills 4096-byte UPDATEs and matches GoBGP with every renderer page`, async ({ page }) => {
             test.setTimeout(180000);
-            lab = new FrrBgpLab({
-                bgpPort: controller.bgpPort,
-                family,
-                nameSuffix: `${family.key}-batch`
-            });
-            await lab.prepare();
-            await startBgp(page, controller, lab, family);
+            await connectPeer(page, family);
             controller.clearCapturedBgpPackets();
             await generateRoutes(page, family, largeRouteConfig(family));
 
-            const frrRoutes = await lab.waitForRouteCount(LARGE_ROUTE_COUNT, 90000);
+            const peerRoutes = await waitForRouteCount(peer, LARGE_ROUTE_COUNT);
             const pageSnapshot = await fetchAllPageRoutes(page, family);
             expect(pageSnapshot.total).toBe(LARGE_ROUTE_COUNT);
-            assertRouteParity(family, pageSnapshot.routes, frrRoutes);
+            assertRouteParity(family, pageSnapshot.routes, peerRoutes);
             await assertRendererPage(page, family, pageSnapshot.routes);
 
             const updates = familyUpdatePackets(controller, family);
             assertLabeledWireParity(family, pageSnapshot.routes, updates);
-            await assertFrrLabeledSamples(lab, family, pageSnapshot.routes);
             const expectedCounts = expectedPacketCounts(LARGE_ROUTE_COUNT, family.fullPacketNlri);
             expect(updates.map(packet => packet.nlriCount)).toEqual(expectedCounts);
             for (const packet of updates) {
@@ -415,34 +450,28 @@ test.describe('BGP to FRR route/page parity', () => {
                     expect(packet.length).toBe(family.fullPacketLength);
                 }
             }
-            expect(updates[updates.length - 1].nlriCount).toBeLessThan(family.fullPacketNlri);
         });
 
-        test(`${family.name}: sends count=1 changes without batching and stays equal to FRR/page`, async ({ page }) => {
+        test(`${family.name}: sends count=1 changes without batching and stays equal to GoBGP/page`, async ({
+            page
+        }) => {
             test.setTimeout(180000);
-            lab = new FrrBgpLab({
-                bgpPort: controller.bgpPort,
-                family,
-                nameSuffix: `${family.key}-incremental`
-            });
-            await lab.prepare();
-            await startBgp(page, controller, lab, family);
+            await connectPeer(page, family);
             controller.clearCapturedBgpPackets();
 
             for (let index = 0; index < INCREMENTAL_ROUTE_COUNT; index += 1) {
                 await generateRoutes(page, family, incrementalRouteConfig(family, index));
-                await lab.waitForRouteCount(index + 1);
+                await waitForRouteCount(peer, index + 1);
             }
 
             const pageSnapshot = await fetchAllPageRoutes(page, family);
-            const frrRoutes = await lab.waitForRouteCount(INCREMENTAL_ROUTE_COUNT);
+            const peerRoutes = await waitForRouteCount(peer, INCREMENTAL_ROUTE_COUNT);
             expect(pageSnapshot.total).toBe(INCREMENTAL_ROUTE_COUNT);
-            assertRouteParity(family, pageSnapshot.routes, frrRoutes);
+            assertRouteParity(family, pageSnapshot.routes, peerRoutes);
             await assertRendererPage(page, family, pageSnapshot.routes);
 
             const updates = familyUpdatePackets(controller, family);
             assertLabeledWireParity(family, pageSnapshot.routes, updates);
-            await assertFrrLabeledSamples(lab, family, pageSnapshot.routes);
             expect(updates).toHaveLength(INCREMENTAL_ROUTE_COUNT);
             expect(updates.map(packet => packet.nlriCount)).toEqual(
                 Array.from({ length: INCREMENTAL_ROUTE_COUNT }, () => 1)

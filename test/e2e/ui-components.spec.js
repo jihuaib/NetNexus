@@ -14,7 +14,8 @@ const fullHeightPageRoutes = [
     '/#/bgp/bgp-peer-config',
     '/#/bgp/route-ipv4',
     '/#/bgp/route-ipv6',
-    '/#/bgp/route-mvpn',
+    '/#/bgp/route-ipv4-mvpn',
+    '/#/bgp/route-ipv6-mvpn',
     '/#/bgp/route-ipv4-qp',
     '/#/bgp/route-ipv6-qp',
     '/#/bmp/bmp-config',
@@ -2651,7 +2652,7 @@ test.describe('Custom UI component interactions', () => {
         expect(rangePickerWarnings).toEqual([]);
     });
 
-    test('opens and closes an existing BGP route detail drawer', async ({ page }) => {
+    test('opens the BGP route detail modal with the listed prefix and themed attributes', async ({ page }) => {
         await page.goto('/#/bgp/route-ipv6');
         await expect(page.getByText('IPv6-UNC路由配置', { exact: true })).toBeVisible();
 
@@ -2662,48 +2663,28 @@ test.describe('Custom UI component interactions', () => {
         await expect(routeList.getByText('2001:db8::/64', { exact: true }).first()).toBeVisible();
         await routeList.getByRole('button', { name: '详情', exact: true }).first().click();
 
-        const routeDrawer = page.getByRole('dialog', { name: 'BGP路由详情' });
-        await expect(routeDrawer).toBeVisible();
-        await expect(routeDrawer).toContainText('"ip": "2001:db8::"');
+        const modal = page.getByRole('dialog', { name: 'BGP路由详情' });
+        const prefix = modal.getByTestId('bgp-route-detail-prefix');
+        await expect(prefix).toHaveText('2001:db8::/64');
+        const attributes = modal.getByRole('region', { name: '路由属性' });
+        await expect(attributes).toBeVisible();
 
-        const drawerStyle = await routeDrawer.evaluate(element => {
+        const colors = await prefix.evaluate(element => {
             const probe = document.createElement('span');
-            document.body.appendChild(probe);
-            const readToken = (property, token) => {
-                probe.style[property] = `var(${token})`;
-                return getComputedStyle(probe)[property];
-            };
-            const header = element.querySelector('.nn-drawer-header');
-            const body = element.querySelector('.nn-drawer-body');
-            const code = element.querySelector('.json-detail');
-            const snapshot = {
-                panelBackground: getComputedStyle(element).backgroundColor,
-                headerBackground: getComputedStyle(header).backgroundColor,
-                bodyBackground: getComputedStyle(body).backgroundColor,
-                codeBackground: getComputedStyle(code).backgroundColor,
-                codeColor: getComputedStyle(code).color,
-                codeBorder: getComputedStyle(code).borderColor,
-                elevated: readToken('backgroundColor', '--nn-color-bg-elevated'),
-                themedCodeBackground: readToken('backgroundColor', '--nn-color-bg-code'),
-                consoleBackground: readToken('backgroundColor', '--nn-color-bg-console'),
-                text: readToken('color', '--nn-color-text'),
-                borderLight: readToken('borderColor', '--nn-color-border-light')
-            };
+            probe.style.backgroundColor = 'var(--nn-color-bg-muted)';
+            probe.style.color = 'var(--nn-color-text)';
+            element.appendChild(probe);
+            const themed = getComputedStyle(probe);
+            const actual = getComputedStyle(element);
+            const result = [actual.backgroundColor === themed.backgroundColor, actual.color === themed.color];
             probe.remove();
-            return snapshot;
+            return result;
         });
-        expect(drawerStyle.panelBackground).toBe(drawerStyle.elevated);
-        expect(drawerStyle.headerBackground).toBe(drawerStyle.elevated);
-        expect(drawerStyle.bodyBackground).toBe(drawerStyle.elevated);
-        expect(drawerStyle.codeBackground).toBe(drawerStyle.themedCodeBackground);
-        expect(drawerStyle.codeBackground).not.toBe(drawerStyle.consoleBackground);
-        expect(drawerStyle.codeColor).toBe(drawerStyle.text);
-        expect(drawerStyle.codeBorder).toBe(drawerStyle.borderLight);
+        expect(colors).toEqual([true, true]);
 
-        await page.locator('.nn-drawer-mask').click({ position: { x: 4, y: 4 } });
-        await expect(routeDrawer).toBeVisible();
-
-        await routeDrawer.getByRole('button', { name: '关闭' }).click();
-        await expect(routeDrawer).toBeHidden();
+        await page.locator('.nn-modal-wrap').click({ position: { x: 4, y: 4 } });
+        await expect(modal).toBeVisible();
+        await modal.getByRole('button', { name: '关闭' }).click();
+        await expect(modal).toBeHidden();
     });
 });

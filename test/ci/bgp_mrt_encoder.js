@@ -161,6 +161,7 @@ assert.deepEqual(decodePeerIndex(ipv6Peer.peerIndexTable()).peers, [
 const ordered = [
     { type: 'nextHop', value: '203.0.113.10' },
     { type: 'asPath', value: '70000 65001' },
+    { type: 'aggregator', value: { as: 70000, ip: '192.0.2.10' } },
     { type: 'med', value: 10 },
     { type: 'communities', value: ['65000:1', '65000:1', '65000:65535'] },
     { type: 'extendedCommunities', value: ['rt:65000:100', 'soo:70000:20', 'hex:0102030405060708'] },
@@ -192,10 +193,11 @@ assert.deepEqual(
 assert.equal(rib.nlri.toString('hex'), '0a141e', 'the NLRI includes only prefix octets, without the Path ID');
 assert.deepEqual(
     rib.attrs.map(attr => attr.type),
-    [3, 2, 4, 8, 16, 99, 1, 4, 8, 40]
+    [3, 2, 7, 4, 8, 16, 99, 1, 4, 8, 40]
 );
 assert.equal(ofType(rib, 3)[0].value.toString('hex'), 'cb00710a');
 assert.deepEqual(asPath(ofType(rib, 2)[0].value), [{ type: 2, asns: [70000, 65001] }]);
+assert.equal(ofType(rib, 7)[0].value.toString('hex'), '00011170c000020a');
 assert.deepEqual(
     ofType(rib, 4).map(attr => attr.value.readUInt32BE()),
     [10, 90]

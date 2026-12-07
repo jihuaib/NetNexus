@@ -28,6 +28,10 @@ const ordered = [
     { type: 'asPath', value: '' },
     { type: 'localPref', value: 1001 },
     { type: 'nextHop', mode: 'fixed', value: '198.51.100.11' },
+    { type: 'originatorId', value: '192.0.2.50' },
+    { type: 'clusterList', value: '192.0.2.20 192.0.2.10' },
+    { type: 'atomicAggregate' },
+    { type: 'aggregator', as: 4200000001, ip: '198.51.100.7' },
     { type: 'communities', value: '65000:1' },
     { type: 'communities', value: '65000:2' },
     { type: 'extendedCommunities', value: 'rt:65000:11' },
@@ -37,7 +41,7 @@ const ordered = [
     { type: 'srv6', value: '2001:db8:10::1' },
     { type: 'srv6', value: '2001:db8:10::2' }
 ];
-const expectedTypes = [4, 1, 2, 4, 3, 1, 2, 5, 3, 8, 8, 16, 16, 99, 99, 40, 40, 14];
+const expectedTypes = [4, 1, 2, 4, 3, 1, 2, 5, 3, 9, 10, 6, 7, 8, 8, 16, 16, 99, 99, 40, 40, 14];
 
 function fixture(dbPath) {
     const worker = new BgpWorker();
@@ -55,6 +59,7 @@ function fixture(dbPath) {
         peerIp: '192.0.2.1',
         peerType: BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP,
         localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS | BgpConst.BGP_CAP_FLAGS.ADD_PATH,
+        peerCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS | BgpConst.BGP_CAP_FLAGS.ADD_PATH,
         isAddPathSendEnabled: () => true,
         buildBgpMessageHeader(length, packetType) {
             const header = Buffer.alloc(BgpConst.BGP_HEAD_LEN, 0xff);
@@ -120,6 +125,11 @@ function assertOrdered(packet) {
         [[65000, 64512, 64513], [65000]]
     );
     assert.strictEqual(all(packet, type.LOCAL_PREF)[0].localPref, 1001, 'explicit eBGP Local Pref must be sent');
+    assert.strictEqual(all(packet, type.ORIGINATOR_ID)[0].originatorId, '192.0.2.50');
+    assert.deepStrictEqual(all(packet, type.CLUSTER_LIST)[0].clusterList, ['192.0.2.20', '192.0.2.10']);
+    assert.strictEqual(all(packet, type.ATOMIC_AGGREGATE)[0].length, 0);
+    assert.strictEqual(all(packet, type.AGGREGATOR)[0].aggregatorAs, 4200000001);
+    assert.strictEqual(all(packet, type.AGGREGATOR)[0].aggregatorIp, '198.51.100.7');
     assert.deepStrictEqual(
         all(packet, 99).map(attribute => attribute.value.toString('hex')),
         ['aa', 'bb']
@@ -193,7 +203,7 @@ function assertOrdered(packet) {
     f.sent.length = 0;
     f.generate('five-prefixes-two-paths', {
         prefix: '10.93.0.1',
-        count: 5,
+        count: 10,
         attributeRules: [{ type: 'med', mode: 'increment', start: 10, step: 1 }],
         nlriRules: [
             { type: 'addPath', count: 2 },
@@ -214,7 +224,7 @@ function assertOrdered(packet) {
     );
     f.generate('last-two-prefixes', {
         prefix: '255.255.255.254',
-        count: 2,
+        count: 4,
         attributeRules: [],
         nlriRules: [{ type: 'addPath', count: 2 }]
     });
@@ -222,11 +232,11 @@ function assertOrdered(packet) {
         () =>
             f.generate('overflow-prefix', {
                 prefix: '255.255.255.254',
-                count: 3,
+                count: 5,
                 attributeRules: [],
                 nlriRules: [{ type: 'addPath', count: 2 }]
             }),
-        /前缀递增超出/
+        /(?:前缀|Prefix)递增超出/
     );
     f.generate('explicit-routes-already-total', {
         routes: [
@@ -261,6 +271,7 @@ function assertOrdered(packet) {
     const regenerate = (id, med) =>
         f.generate(id, {
             prefix: '10.97.0.1',
+            count: 2,
             attributeRules: [{ type: 'med', value: med }],
             nlriRules: [{ type: 'addPath', count: 2 }]
         });
@@ -283,7 +294,7 @@ function assertOrdered(packet) {
     const f = fixture();
     try {
         f.generate('values-per-path', {
-            count: 2,
+            count: 4,
             attributeRules: [
                 { type: 'communities', mode: 'increment', start: 1, step: 1, valueCount: 3 },
                 { type: 'communities', mode: 'random', min: 7, max: 7, valueCount: 2 },
@@ -346,13 +357,13 @@ for (const [count, index, expected] of [
 for (const count of [0, -1, 0x100000001, 2.5]) {
     assert.throws(
         () => buildAttributeRuleContext({ nlriRules: [{ type: 'addPath', count }], count: 1 }),
-        /ADD-PATH数量/
+        /ADD-PATH\s*数量/
     );
 }
 assert.throws(
     () =>
         buildAttributeRuleContext({
-            count: 2,
+            count: 4,
             nlriRules: [{ type: 'addPath', count: 2 }],
             attributeRules: [{ type: 'med', mode: 'increment', start: 0xfffffffd, step: 1 }]
         }),

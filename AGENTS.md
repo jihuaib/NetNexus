@@ -7,7 +7,7 @@ NetNexus is a Vue 3/Electron network toolkit.
 - `src/`: renderer views, components, router, Vuex store, and UI assets.
 - `electron/`: main process, preload APIs, application controllers, protocol workers, parsers, and utilities.
 - `shared/`: protocol definitions shared across processes.
-- `test/ci/`, `test/e2e/`, `test/integration/`: regression scripts, Playwright tests, and FRR interoperability tests.
+- `test/ci/`, `test/e2e/`, `test/integration/`: regression scripts, Playwright tests, and GoBGP interoperability tests.
 - `scripts/`: native builds, packaging, mocks, and benchmarks; `resources/`: bundled native runtimes.
 - `docs/`: VitePress documentation and screenshots; `electron/assets/`: packaging assets. Generated builds go to `dist/` and `release/`.
 
@@ -28,7 +28,7 @@ Follow `.editorconfig`, `.prettierrc`, and `.eslintrc.js`: four spaces, LF, 120-
 
 ## Testing Guidelines
 
-`npm test` runs standalone assertion scripts through Electron, including utility-process tests. Name regressions `test/ci/<feature_name>.js`. Playwright specs use `test/e2e/<feature-name>.spec.js`; run `npm run test:e2e` for packaged Electron or `npm run test:e2e:browser` for browser mode. Docker is required for `npm run test:e2e:frr`. No numeric coverage threshold is configured; cover changed behavior and relevant failure paths.
+`npm test` runs standalone assertion scripts through Electron, including utility-process tests. Name regressions `test/ci/<feature_name>.js`. Playwright specs use `test/e2e/<feature-name>.spec.js`; run `npm run test:e2e` for packaged Electron or `npm run test:e2e:browser` for browser mode. `npm run test:interop:bgp` runs BGP/BMP interoperability scripts with Go 1.25+ and Playwright Chromium. No numeric coverage threshold is configured; cover changed behavior and relevant failure paths.
 
 ## Commit & Pull Request Guidelines
 

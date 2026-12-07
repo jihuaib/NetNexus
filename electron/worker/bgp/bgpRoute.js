@@ -3,6 +3,8 @@ const BgpConst = require('../../const/bgpConst');
 const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { ATTRIBUTE_DEFAULTS, attributeRegistry } = require('../../utils/bgp/bgpAttributeRegistry');
 
+const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
+
 const DEFAULT_PUBLIC_RD = '0:0';
 const DEFAULT_PATH_ID = 0;
 const MAX_PATH_ID = 0xffffffff;
@@ -149,6 +151,19 @@ class BgpRoute {
             routeInfo.groupIp = this.groupIp;
             routeInfo.sourceAs = this.sourceAs;
             if (this.leafRouteKey !== undefined) routeInfo.leafRouteKey = this.leafRouteKey;
+            // Legacy routes can derive these fields from a peer at announcement time.
+            const peerDependent =
+                (this.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.INTER_AS_I_PMSI_AD &&
+                    !this.sourceAs &&
+                    routeAttr.attributePolicy !== 'configured') ||
+                (this.routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.S_PMSI_AD && !this.originatingRouterIp);
+            if (!peerDependent) {
+                try {
+                    routeInfo.rawNlri = encodeMvpnNlri(this).subarray(2).toString('hex');
+                } catch {
+                    // Incomplete saved routes can still display the individual NLRI fields.
+                }
+            }
         }
 
         if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
@@ -180,6 +195,15 @@ class BgpRoute {
             ]) {
                 if (this[field] !== undefined) routeInfo[field] = this[field];
             }
+        }
+
+        if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
+            Object.assign(routeInfo, {
+                distinguisher: this.distinguisher,
+                color: this.color,
+                endpoint: this.endpoint,
+                ...routeAttr.pathAttributes?.find(entry => entry.type === 'srPolicy')?.value
+            });
         }
 
         if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {

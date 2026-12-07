@@ -1,4 +1,4 @@
-const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { getAddrFamilyType, getBgpAddressFamilyDisplayName } = require('../../utils/bgp/bgpUtils');
 const { toSerializableTlvs } = require('../../utils/bmp/bmpUtils');
 const BgpConst = require('../../const/bgpConst');
 
@@ -149,13 +149,16 @@ class BmpBgpInstance {
     }
 
     getInstanceInfo() {
-        let addrFamilyTypes = [];
-        this.enabledAddressFamilies.forEach(addrFamily => {
-            addrFamilyTypes.push(getAddrFamilyType(addrFamily.afi, addrFamily.safi));
+        const describeFamily = family => ({
+            ...family,
+            addrFamilyName: getBgpAddressFamilyDisplayName(family.afi, family.safi)
         });
 
         return {
+            afi: this.afi,
+            safi: this.safi,
             addrFamilyType: getAddrFamilyType(this.afi, this.safi),
+            addrFamilyName: getBgpAddressFamilyDisplayName(this.afi, this.safi),
             instanceType: this.instanceType,
             instanceFlags: this.instanceFlags,
             rawInstanceFlags: this.rawInstanceFlags,
@@ -171,10 +174,10 @@ class BmpBgpInstance {
             localPort: this.localPort,
             remotePort: this.remotePort,
             instanceState: this.instanceState,
-            recvAddressFamilies: this.recvAddressFamilies,
-            sendAddressFamilies: this.sendAddressFamilies,
-            enabledAddressFamilies: this.enabledAddressFamilies,
-            enabledAddrFamilyTypes: addrFamilyTypes,
+            recvAddressFamilies: this.recvAddressFamilies.map(describeFamily),
+            sendAddressFamilies: this.sendAddressFamilies.map(describeFamily),
+            enabledAddressFamilies: this.enabledAddressFamilies.map(describeFamily),
+            enabledAddrFamilyTypes: this.enabledAddressFamilies.map(({ afi, safi }) => getAddrFamilyType(afi, safi)),
             ribTypes: this.ribTypes,
             recvAddPathMap: Object.fromEntries(this.recvAddPathMap),
             sendAddPathMap: Object.fromEntries(this.sendAddPathMap),
