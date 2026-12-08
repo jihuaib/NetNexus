@@ -1,4 +1,5 @@
 const { test, expect } = require('../../scripts/e2e-support/electron-test');
+const { selectTabsItem } = require('../../scripts/e2e-support/page-test-helper');
 const { BgpE2eController, getBrowserMockScript } = require('../../scripts/e2e-support');
 const BgpConst = require('../../electron/const/bgpConst');
 
@@ -28,6 +29,7 @@ test.describe('BGP raw packet sending', () => {
         test(`${name} sends raw bytes only while Established and disables an open dialog on disconnect`, async ({
             page
         }) => {
+            await page.setViewportSize({ width: 984, height: 689 });
             await page.goto('/#/bgp/bgp-config');
             await expect(page.getByTestId('bgp-config-page')).toBeVisible();
             const started = await page.evaluate(() =>
@@ -65,7 +67,7 @@ test.describe('BGP raw packet sending', () => {
 
             await page.locator('.fixed-tabs').getByRole('tab', { name: '邻居配置', exact: true }).click();
             await expect(page.getByTestId('bgp-peer-page')).toBeVisible();
-            if (family === 2) await page.getByRole('tab', { name: 'IPv6-UNC邻居', exact: true }).click();
+            if (family === 2) await selectTabsItem(page, page.locator('.bgp-peer-info-tabs'), 'IPv6-UNC邻居');
             const table = page.getByTestId(`bgp-ipv${family === 1 ? 4 : 6}-unc-peer-table`);
             await expect(table).toContainText('Idle');
             const openButton = table.getByTestId('bgp-raw-packet-open');

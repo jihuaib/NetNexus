@@ -91,6 +91,7 @@ test.describe('BGP MRT import feedback', () => {
     test('closes and refreshes two imported ADD-PATH routes while preserving added and updated counts', async ({
         page
     }) => {
+        await page.setViewportSize({ width: 984, height: 689 });
         const dialog = await openImport(page);
         const initialReads = routeReads;
         await dialog.getByRole('button', { name: '开始导入', exact: true }).click();

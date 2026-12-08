@@ -778,7 +778,7 @@
     .bgp-route-page {
         height: 100%;
         min-height: 0;
-        overflow: hidden;
+        overflow: hidden auto;
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -793,7 +793,8 @@
 
     .bgp-route-list-card {
         flex: 1 1 0;
-        min-height: 0;
+        /* Leave room for route rows between the sticky header and pagination. */
+        min-height: 240px;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -935,10 +936,6 @@
     }
 
     @media (max-width: 720px) {
-        .bgp-route-page {
-            overflow-y: auto;
-        }
-
         .bgp-route-card :deep(.nn-card-head-wrapper) {
             flex-wrap: wrap;
             gap: 8px;

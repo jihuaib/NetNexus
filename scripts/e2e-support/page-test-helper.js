@@ -48,6 +48,38 @@ async function expectAnyTextVisible(page, text, options = {}) {
         .toBe(true);
 }
 
+async function selectTabsItem(page, tabs, name) {
+    const targetTab = tabs.getByRole('tab', { name, exact: true, includeHidden: true });
+    await expect(targetTab).toHaveCount(1);
+
+    if ((await targetTab.getAttribute('aria-hidden')) !== 'true') {
+        await targetTab.click();
+        return;
+    }
+
+    const overflowTriggers = tabs.locator('.nn-tabs-overflow-button:visible');
+    const triggerCount = await overflowTriggers.count();
+    for (let index = 0; index < triggerCount; index += 1) {
+        const trigger = overflowTriggers.nth(index);
+        const menuId = await trigger.getAttribute('aria-controls');
+        if (!menuId) continue;
+
+        await trigger.click();
+        const menu = page.locator(`[id=${JSON.stringify(menuId)}]`);
+        await expect(menu).toBeVisible();
+        const menuItem = menu.getByRole('menuitem', { name, exact: true });
+        if ((await menuItem.count()) > 0) {
+            await menuItem.click();
+            return;
+        }
+
+        await trigger.click();
+        await expect(menu).toBeHidden();
+    }
+
+    throw new Error(`Unable to select tab "${name}" from the visible tabs or overflow menus`);
+}
+
 function formatEvents(events) {
     return events
         .map(event => event.event + (event.command ? ' ' + event.command : '') + (event.line ? ' ' + event.line : ''))
@@ -80,6 +112,7 @@ async function verifyPage(test, page, pageCase) {
 }
 
 module.exports = {
+    selectTabsItem,
     formatEvents,
     recordStep,
     setupFeaturePagesE2e,

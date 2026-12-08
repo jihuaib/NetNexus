@@ -204,8 +204,8 @@ async function addTreeRule(page, type) {
     await page.getByTestId(`${ipv4TestPrefix(page)}-tree-${section}-${groupId}`).click({ button: 'right' });
     const menu = page.getByTestId(`${ipv4TestPrefix(page)}-${section === 'nlri' ? 'nlri' : 'attribute'}-context-menu`);
     await expect(menu).toBeVisible();
-    await menu.getByTestId(`${ipv4TestPrefix(page)}-add-attribute-button`).hover();
-    await page.getByTestId(`${ipv4TestPrefix(page)}-add-attribute-${type}`).click();
+    await menu.getByTestId(`${ipv4TestPrefix(page)}-add-attribute-button`).click();
+    await menu.getByRole('menuitem', { name: definition.label, exact: true }).press('Enter');
 }
 
 async function removeTreeRule(page, node, section = 'attribute') {
