@@ -785,16 +785,17 @@
     }
 
     .bgp-route-card {
-        flex: 0 0 auto;
+        flex: 0 1 auto;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         overflow: hidden;
     }
 
     .bgp-route-list-card {
-        flex: 1 1 0;
         /* Leave room for route rows between the sticky header and pagination. */
-        min-height: 240px;
+        flex: 1 0 240px;
+        min-height: 0;
         display: flex;
         flex-direction: column;
         overflow: hidden;
@@ -947,10 +948,6 @@
 
         .workspace-save-state {
             display: none;
-        }
-
-        .bgp-route-list-card {
-            flex: 0 0 360px;
         }
     }
     .mvpn-route-tabs,

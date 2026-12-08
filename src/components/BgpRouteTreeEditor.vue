@@ -855,6 +855,7 @@
         --route-tree-width: 330px;
         display: grid;
         grid-template-rows: minmax(0, 1fr);
+        min-height: 0;
         min-width: 0;
         height: min(560px, calc(100vh - 350px));
         --preview-width: minmax(0, 1fr);
@@ -1133,11 +1134,10 @@
     }
     @media (max-width: 1000px) {
         .bgp-route-tree-workspace {
-            --preview-height: 190px;
+            --preview-height: min(35%, 190px);
             grid-template-columns: var(--route-tree-width) minmax(0, 1fr);
-            grid-template-rows: minmax(260px, 1fr) var(--preview-height);
+            grid-template-rows: minmax(0, 1fr) var(--preview-height);
             grid-template-areas: 'tree editor' 'preview preview';
-            height: clamp(450px, calc(100vh - 275px), 640px);
         }
         .bgp-route-tree-workspace.preview-collapsed {
             --preview-height: 36px;
@@ -1146,12 +1146,9 @@
     @media (max-width: 720px) {
         .bgp-route-tree-workspace {
             grid-template-columns: minmax(0, 1fr);
-            grid-template-rows: 140px auto var(--preview-height);
+            --preview-height: min(26%, 150px);
+            grid-template-rows: min(25%, 140px) minmax(0, 1fr) var(--preview-height);
             grid-template-areas: 'tree' 'editor' 'preview';
-            height: auto;
-        }
-        .route-node-editor {
-            height: clamp(260px, 42vh, 400px);
         }
         .route-tree-panel {
             border-right: 0;

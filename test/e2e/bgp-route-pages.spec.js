@@ -1672,6 +1672,35 @@ test.describe('BGP route pages', () => {
         await expect(page.getByTestId('bgp-ipv4-withdraw-group-button')).toHaveCount(0);
     });
 
+    test('keeps the route list in view when resizing with the NLRI preview open or closed', async ({ page }) => {
+        await openIpv4RoutePage(page);
+        await openIpv4Section(page);
+        await page.getByTestId('bgp-ipv4-route-count-input').fill('20');
+        const preview = page.getByTestId('bgp-ipv4-nlri-preview');
+        await expect(preview.locator('tbody tr')).toHaveCount(6);
+        const toggle = page.getByTestId('bgp-ipv4-toggle-nlri-preview');
+        const routePage = page.getByTestId('bgp-route-ipv4-page');
+        const list = routePage.locator('.bgp-route-list-card');
+        for (const size of [
+            { width: 1280, height: 720 },
+            { width: 984, height: 689 },
+            { width: 390, height: 680 }
+        ]) {
+            await page.setViewportSize(size);
+            for (const expanded of [true, false]) {
+                await expect(toggle).toHaveAttribute('aria-expanded', String(expanded));
+                await expect(list).toBeInViewport({ ratio: 1 });
+                expect(await routePage.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+                if (expanded) {
+                    const lastRow = preview.locator('tbody tr').last();
+                    await lastRow.scrollIntoViewIfNeeded();
+                    await expect(lastRow).toBeInViewport();
+                }
+                await toggle.click();
+            }
+        }
+    });
+
     test('keeps the configuration card, footer and route table fixed across attribute modes and long SRv6 fields', async ({
         page
     }) => {
@@ -1688,9 +1717,7 @@ test.describe('BGP route pages', () => {
                     const card = document.querySelector('.bgp-route-card').getBoundingClientRect();
                     const table = document.querySelector('.bgp-route-list-card').getBoundingClientRect();
                     const footer = document.querySelector('.node-editor-footer').getBoundingClientRect();
-                    // Narrow pages scroll when a tree node or select receives focus.
-                    // Compare their content coordinates so scrolling cannot look like a layout shift.
-                    const offset = container.scrollTop - container.getBoundingClientRect().top;
+                    const offset = -container.getBoundingClientRect().top;
                     return {
                         card: card.height,
                         table: table.top + offset,
