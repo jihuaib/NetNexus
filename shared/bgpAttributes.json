@@ -212,12 +212,13 @@
             "type": "asPath",
             "valueType": "asPath",
             "label": "AS Path",
-            "description": "发送给 eBGP 邻居时默认在 AS Path 前追加本地 AS，可关闭此节点开关；iBGP 保持配置的路径。支持固定、递增、随机或值列表，可重复添加或移除。",
+            "description": "每个节点可选择路径段类型。发送给 eBGP 邻居时默认在路径前追加本地 AS，iBGP 保持配置的路径。",
             "defaultNode": true,
             "modes": ["fixed", "increment", "random", "list"],
             "default": {
                 "mode": "fixed",
                 "value": "",
+                "segmentType": 2,
                 "prependLocalAs": true,
                 "start": 65001,
                 "step": 1,
@@ -285,6 +286,18 @@
                     }
                 ],
                 "common": [
+                    {
+                        "key": "segmentType",
+                        "label": "路径段类型",
+                        "type": "select",
+                        "options": [
+                            { "label": "AS_SEQUENCE", "value": 2 },
+                            { "label": "AS_SET", "value": 1 },
+                            { "label": "AS_CONFED_SEQUENCE", "value": 3 },
+                            { "label": "AS_CONFED_SET", "value": 4 }
+                        ],
+                        "help": "选择有序序列、无序集合、联盟序列或联盟集合。eBGP 追加的本地 AS 始终放在 AS_SEQUENCE 中。"
+                    },
                     {
                         "key": "prependLocalAs",
                         "label": "eBGP 追加本地 AS",
@@ -728,7 +741,21 @@
             "type": "communities",
             "valueType": "community",
             "label": "Community",
-            "description": "标准 Community；单个属性可包含多个值。固定值支持空格或换行分隔，递增和随机模式可设置每条路由的值数量。",
+            "description": "直接填写 ASN:数值 或公认团体名称，例如 65000:100 NO_EXPORT。名称不区分大小写，连字符和下划线均可使用。",
+            "entryFormats": [
+                {
+                    "label": "标准团体",
+                    "syntax": "ASN:数值",
+                    "help": "两部分的范围均为 0–65535。",
+                    "examples": ["65000:100", "65000:200"]
+                },
+                {
+                    "label": "原始十六进制",
+                    "syntax": "hex:8位十六进制",
+                    "help": "输入完整的 4 字节团体值。",
+                    "examples": ["hex:ffffff01"]
+                }
+            ],
             "defaultNode": true,
             "modes": ["fixed", "increment", "random", "list"],
             "default": {
@@ -752,19 +779,16 @@
                         "key": "value",
                         "label": "属性值",
                         "type": "textarea",
-                        "help": "同一属性的多个值用空格或换行分隔，例如 65000:100 65000:200。"
+                        "placeholder": "65000:100 NO_EXPORT",
+                        "help": "多个条目用空格或换行分隔，可混填数值和公认团体名称，写法见下表。"
                     }
                 ],
                 "increment": [
                     {
-                        "key": "base",
-                        "label": "ASN",
-                        "type": "input"
-                    },
-                    {
-                        "key": "start",
+                        "key": "startEntry",
                         "label": "起始值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写完整条目，例如 65000:100。递增时只改变冒号后的数值。"
                     },
                     {
                         "key": "step",
@@ -781,19 +805,16 @@
                 ],
                 "random": [
                     {
-                        "key": "base",
-                        "label": "ASN",
-                        "type": "input"
-                    },
-                    {
-                        "key": "min",
+                        "key": "minEntry",
                         "label": "最小值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写完整条目，例如 65000:100。上下限的 ASN 须一致。"
                     },
                     {
-                        "key": "max",
+                        "key": "maxEntry",
                         "label": "最大值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写与最小值配对的条目，例如 65000:200。"
                     },
                     {
                         "key": "valueCount",
@@ -808,7 +829,7 @@
                         "label": "值列表",
                         "type": "textarea",
                         "array": true,
-                        "help": "每行一组 Community，组内多个值用空格分隔；按行循环用于每条路由。"
+                        "help": "每行一组，按行循环生成路由。同一行可组合多个条目，例如 65000:100 NO_EXPORT。"
                     }
                 ]
             },
@@ -822,6 +843,10 @@
                 "min": 1,
                 "max": 16383
             },
+            "summary": {
+                "increment": "{startEntry} · 步长 {step}",
+                "random": "{minEntry} – {maxEntry}"
+            },
             "modeHelp": {
                 "increment": "每条路由取 {valueCount} 个值，按起始值和步长连续生成，随后继续用于下一条路由。",
                 "random": "每条路由生成 {valueCount} 个值，每个值独立在上下限内取样。"
@@ -831,7 +856,93 @@
             "type": "extendedCommunities",
             "valueType": "extendedCommunity",
             "label": "Extended Community",
-            "description": "通用 8 字节扩展 Community，支持 RT、SoO 及原始十六进制条目。单个属性可包含多个值，保留输入顺序；递增和随机模式可设置每条路由的值数量。",
+            "description": "直接输入扩展团体条目，多个条目按输入顺序编码。",
+            "entryFormats": [
+                {
+                    "label": "路由目标（RT）",
+                    "syntax": "rt:管理员:数值",
+                    "help": "管理员可填 ASN 或 IPv4 地址。",
+                    "examples": ["rt:65001:1", "rt:192.0.2.1:1"]
+                },
+                {
+                    "label": "站点来源（SoO）",
+                    "syntax": "soo:管理员:数值",
+                    "help": "管理员可填 ASN 或 IPv4 地址。",
+                    "examples": ["soo:65001:2", "soo:192.0.2.1:20"]
+                },
+                {
+                    "label": "Color",
+                    "syntax": "color:CO:颜色值",
+                    "help": "CO 可填 0、1、2、3，省略时默认为 0。",
+                    "examples": ["color:100", "color:1:100", "color:3:100"]
+                },
+                {
+                    "label": "链路带宽",
+                    "syntax": "bandwidth:ASN:字节/秒",
+                    "help": "非传递，ASN 范围为 0–65535。125000000 字节/秒相当于 1 Gbit/s。",
+                    "examples": ["bandwidth:65000:125000000"]
+                },
+                {
+                    "label": "可传递链路带宽",
+                    "syntax": "bandwidth-transitive:ASN:字节/秒",
+                    "help": "使用可传递类型，带宽值采用单精度浮点数。",
+                    "examples": ["bandwidth-transitive:65000:125000000"]
+                },
+                {
+                    "label": "流量限速",
+                    "syntax": "traffic-rate:ID:字节/秒",
+                    "help": "ID 范围为 0–65535，速率为 0 表示丢弃。",
+                    "examples": ["traffic-rate:65000:1000"]
+                },
+                {
+                    "label": "报文限速",
+                    "syntax": "traffic-rate-packets:ID:包/秒",
+                    "help": "按每秒报文数限速，ID 范围为 0–65535。",
+                    "examples": ["traffic-rate-packets:65000:100"]
+                },
+                {
+                    "label": "流量标记",
+                    "syntax": "traffic-marking:DSCP",
+                    "help": "DSCP 范围为 0–63。",
+                    "examples": ["traffic-marking:46"]
+                },
+                {
+                    "label": "重定向",
+                    "syntax": "redirect:管理员:数值",
+                    "help": "按 RT 重定向，管理员可填 ASN 或 IPv4 地址。",
+                    "examples": ["redirect:65000:1", "redirect:192.0.2.1:10"]
+                },
+                {
+                    "label": "EVPN MAC 移动",
+                    "syntax": "mac-mobility:Flags:序列号",
+                    "help": "Flags 范围为 0–255，置 1 表示 Sticky。序列号为 32 位无符号整数。",
+                    "examples": ["mac-mobility:1:100"]
+                },
+                {
+                    "label": "EVPN 路由器 MAC",
+                    "syntax": "router-mac:MAC地址",
+                    "help": "填写 6 字节 MAC 地址，字节间用冒号分隔。",
+                    "examples": ["router-mac:00:11:22:33:44:55"]
+                },
+                {
+                    "label": "隧道封装",
+                    "syntax": "encap:隧道类型",
+                    "help": "VXLAN 为 8，MPLS 为 10，IPv6 Tunnel 为 14。",
+                    "examples": ["encap:8"]
+                },
+                {
+                    "label": "起源验证状态",
+                    "syntax": "ovs:状态码",
+                    "help": "Valid 为 0，NotFound 为 1，Invalid 为 2。",
+                    "examples": ["ovs:0"]
+                },
+                {
+                    "label": "原始十六进制",
+                    "syntax": "hex:16位十六进制",
+                    "help": "依次填写 1 字节 Type、1 字节 Sub-Type 和 6 字节 Value。",
+                    "examples": ["hex:030b400000000064"]
+                }
+            ],
             "defaultNode": true,
             "modes": ["fixed", "increment", "random", "list"],
             "default": {
@@ -852,35 +963,16 @@
                         "key": "value",
                         "label": "属性值",
                         "type": "textarea",
-                        "help": "同一属性的多个条目用空格或换行分隔，例如 rt:65000:100 soo:65000:200 hex:0002fde800000064；IPv4 格式为 rt:192.0.2.1:20。"
+                        "placeholder": "rt:65001:1 color:1:100",
+                        "help": "多个条目用空格或换行分隔，写法和示例见下表。"
                     }
                 ],
                 "increment": [
                     {
-                        "key": "subtype",
-                        "label": "子类型",
-                        "type": "select",
-                        "options": [
-                            {
-                                "label": "Route Target (RT)",
-                                "value": "rt"
-                            },
-                            {
-                                "label": "Site of Origin (SoO)",
-                                "value": "soo"
-                            }
-                        ]
-                    },
-                    {
-                        "key": "base",
-                        "label": "ASN / IPv4",
-                        "type": "input",
-                        "help": "ASN为0–4294967295，或填写IPv4地址；2字节ASN的数值部分为32位，其他格式为16位。"
-                    },
-                    {
-                        "key": "start",
+                        "key": "startEntry",
                         "label": "起始值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写完整条目，例如 rt:65001:1 或 bandwidth:65000:1000。只递增末尾数值，带宽和速率请填整数。"
                     },
                     {
                         "key": "step",
@@ -897,35 +989,16 @@
                 ],
                 "random": [
                     {
-                        "key": "subtype",
-                        "label": "子类型",
-                        "type": "select",
-                        "options": [
-                            {
-                                "label": "Route Target (RT)",
-                                "value": "rt"
-                            },
-                            {
-                                "label": "Site of Origin (SoO)",
-                                "value": "soo"
-                            }
-                        ]
-                    },
-                    {
-                        "key": "base",
-                        "label": "ASN / IPv4",
-                        "type": "input",
-                        "help": "ASN为0–4294967295，或填写IPv4地址；2字节ASN的数值部分为32位，其他格式为16位。"
-                    },
-                    {
-                        "key": "min",
+                        "key": "minEntry",
                         "label": "最小值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写完整条目，例如 color:1:100。上下限的类型和固定字段须一致，带宽和速率请填整数。"
                     },
                     {
-                        "key": "max",
+                        "key": "maxEntry",
                         "label": "最大值",
-                        "type": "input"
+                        "type": "input",
+                        "help": "填写与最小值配对的条目，例如 color:1:200。"
                     },
                     {
                         "key": "valueCount",
@@ -940,7 +1013,7 @@
                         "label": "值列表",
                         "type": "textarea",
                         "array": true,
-                        "help": "每行一组完整扩展 Community，组内多个条目用空格分隔；按行循环用于每条路由。"
+                        "help": "每行一组，按行循环生成路由。同一行可组合多个条目，例如 rt:65001:1 color:1:100。"
                     }
                 ]
             },
@@ -957,6 +1030,10 @@
             "modeHelp": {
                 "increment": "每条路由取 {valueCount} 个值，按起始值和步长连续生成，随后继续用于下一条路由。",
                 "random": "每条路由生成 {valueCount} 个值，每个值独立在上下限内取样。"
+            },
+            "summary": {
+                "increment": "{startEntry} · 步长 {step}",
+                "random": "{minEntry} – {maxEntry}"
             }
         },
         {
@@ -2136,12 +2213,13 @@
             "label": "SRv6",
             "description": "按配置编码 SRv6 Prefix-SID 和 SID 结构参数；可重复添加或移除。",
             "defaultNode": false,
-            "addressFamilies": [1, 2],
             "modes": ["fixed", "increment", "list"],
             "familyDefaults": {
-                "2": {
-                    "endpointBehavior": 18
-                }
+                "2": { "endpointBehavior": 18 },
+                "5": { "endpointBehavior": 18 },
+                "7": { "endpointBehavior": 18 },
+                "9": { "endpointBehavior": 18 },
+                "18": { "endpointBehavior": 18 }
             },
             "default": {
                 "mode": "fixed",
@@ -2257,6 +2335,28 @@
                 "width": 220
             },
             "repeatable": true
+        },
+        {
+            "type": "srPolicy",
+            "valueType": "srPolicy",
+            "label": "Tunnel Encapsulation",
+            "description": "使用 SR Policy 隧道（Type 15）生成 Tunnel Encapsulation 属性（Type 23）。",
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15],
+            "defaultNode": false,
+            "repeatable": false,
+            "modes": ["fixed"],
+            "default": {
+                "mode": "fixed",
+                "value": { "segmentType": "mpls", "segments": [16000] }
+            },
+            "familyDefaults": {
+                "2": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
+                "5": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
+                "7": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
+                "9": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } }
+            },
+            "summary": { "fixed": "SR Policy · {value.segments.length} 个段" },
+            "resultColumn": { "title": "Tunnel Encapsulation", "key": "srPolicy", "width": 260 }
         },
         {
             "type": "custom",

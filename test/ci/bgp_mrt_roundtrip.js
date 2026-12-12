@@ -298,6 +298,27 @@ async function main() {
 
         const standard = writeFixture('without-add-path', 1, [row('198.18.0.0', {}, richAttr)], { addPath: false });
         await roundtrip('standard-roundtrip', standard, 1, Number.MAX_SAFE_INTEGER, 1);
+        const segmentTypes = [1, 2, 3, 4];
+        const allSegments = writeFixture('as-path-types', 1, [
+            row(
+                '198.18.1.0',
+                {},
+                {
+                    attributePolicy: 'configured',
+                    configuredAttributes: ['asPath'],
+                    pathAttributes: segmentTypes.map(segmentType => ({
+                        type: 'asPath',
+                        value: '65000 70000',
+                        segmentType
+                    }))
+                }
+            )
+        ]);
+        const asPathResult = await roundtrip('as-path-types-roundtrip', allSegments, 1, Number.MAX_SAFE_INTEGER, 1);
+        assert.deepEqual(
+            asPathResult.rows[0].routeAttr.pathAttributes.map(entry => entry.segmentType ?? 2),
+            segmentTypes
+        );
         const ipv6 = writeFixture('ipv6-rich', 2, [
             row('2001:db8:1::', { mpNextHop: '2001:db8::1' }, richAttr),
             row('2001:db8:1::', { pathId: 1, mpNextHop: '2001:db8::1' }, richAttr),

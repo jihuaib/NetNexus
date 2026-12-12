@@ -124,18 +124,22 @@ class BgpRoute {
         }
         if (this.nlriEncoding !== undefined) routeInfo.nlriEncoding = this.nlriEncoding;
         if (this.mpNextHop !== undefined) routeInfo.mpNextHop = this.mpNextHop;
-        if (routeAttr.attributePolicy === 'configured') routeInfo.pathAttributes = routeAttr.pathAttributes || [];
+        if (routeAttr.attributePolicy === 'configured') {
+            routeInfo.pathAttributes = routeAttr.pathAttributes || [];
+            const tunnel = routeInfo.pathAttributes.find(entry => entry.type === 'srPolicy');
+            if (tunnel) Object.assign(routeInfo, tunnel.value);
+        }
+        if (routeAttr.srv6Sid) {
+            routeInfo.srv6Sid = routeAttr.srv6Sid;
+            routeInfo.srv6EndpointBehavior = routeAttr.srv6EndpointBehavior ?? null;
+            if (routeAttr.srv6SidStructure) routeInfo.srv6SidStructure = { ...routeAttr.srv6SidStructure };
+        }
 
         if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST) {
             routeInfo.ip = this.ip;
             routeInfo.mask = this.mask;
             routeInfo.rd = BgpRoute.normalizeRd(this.rd);
             routeInfo.pathId = BgpRoute.normalizePathId(this.pathId);
-            if (routeAttr.srv6Sid) {
-                routeInfo.srv6Sid = routeAttr.srv6Sid;
-                routeInfo.srv6EndpointBehavior = routeAttr.srv6EndpointBehavior ?? null;
-                if (routeAttr.srv6SidStructure) routeInfo.srv6SidStructure = { ...routeAttr.srv6SidStructure };
-            }
         }
 
         if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST) {
@@ -215,8 +219,7 @@ class BgpRoute {
             Object.assign(routeInfo, {
                 distinguisher: this.distinguisher,
                 color: this.color,
-                endpoint: this.endpoint,
-                ...routeAttr.pathAttributes?.find(entry => entry.type === 'srPolicy')?.value
+                endpoint: this.endpoint
             });
         }
 

@@ -246,27 +246,6 @@
                                 </nn-form-item>
                             </nn-col>
                         </nn-row>
-                        <nn-row>
-                            <nn-col :span="24">
-                                <nn-form-item label="SRv6 SID" name="ipv6Srv6Config">
-                                    <nn-form-item-rest>
-                                        <nn-space size="middle">
-                                            <nn-checkbox
-                                                v-for="addressFamily in SRV6_PREFIX_SID_ADDRESS_FAMILIES"
-                                                :key="`ipv6-srv6-${addressFamily}`"
-                                                v-model:checked="
-                                                    ipv6PeerConfigData.addressFamilyConfig[addressFamily]
-                                                        .sendSrv6PrefixSid
-                                                "
-                                                :disabled="!canSelectIpv6PeerSrv6Family(addressFamily)"
-                                            >
-                                                {{ getAddressFamilyLabel(addressFamily) }}
-                                            </nn-checkbox>
-                                        </nn-space>
-                                    </nn-form-item-rest>
-                                </nn-form-item>
-                            </nn-col>
-                        </nn-row>
 
                         <nn-row>
                             <nn-col :span="24">
@@ -801,14 +780,10 @@
     const labelCol = { style: { width: '100px' } };
     const wrapperCol = { span: 40 };
 
-    const SRV6_PREFIX_SID_ADDRESS_FAMILIES = [BGP_ADDR_FAMILY.IPV4_UNC, BGP_ADDR_FAMILY.IPV6_UNC];
     const ADD_PATH_ADDRESS_FAMILIES = [
         BGP_ADDR_FAMILY.IPV4_UNC,
         BGP_ADDR_FAMILY.IPV6_UNC,
         BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST
-    ];
-    const ADDRESS_FAMILY_CONFIG_ADDRESS_FAMILIES = [
-        ...new Set([...SRV6_PREFIX_SID_ADDRESS_FAMILIES, ...ADD_PATH_ADDRESS_FAMILIES])
     ];
     const ADDRESS_FAMILY_LABEL_MAP = {
         [BGP_ADDR_FAMILY.IPV4_UNC]: 'IPv4-UNC',
@@ -819,24 +794,15 @@
     const getAddressFamilyLabel = addressFamily =>
         ADDRESS_FAMILY_LABEL_MAP[Number(addressFamily)] || `${addressFamily}`;
 
-    const createDefaultAddressFamilyConfig = () =>
-        ADDRESS_FAMILY_CONFIG_ADDRESS_FAMILIES.reduce((config, addressFamily) => {
-            config[addressFamily] = {
-                sendSrv6PrefixSid: false,
-                sendAddPath: false
-            };
-            return config;
-        }, {});
-
-    const normalizeAddressFamilyConfig = config => {
-        const normalized = createDefaultAddressFamilyConfig();
-        ADDRESS_FAMILY_CONFIG_ADDRESS_FAMILIES.forEach(addressFamily => {
-            const familyConfig = config?.[addressFamily] || config?.[String(addressFamily)] || {};
-            normalized[addressFamily].sendSrv6PrefixSid =
-                SRV6_PREFIX_SID_ADDRESS_FAMILIES.includes(addressFamily) && familyConfig.sendSrv6PrefixSid === true;
-            normalized[addressFamily].sendAddPath = familyConfig.sendAddPath === true;
-        });
-        return normalized;
+    const createAddressFamilyConfig = (selectedFamilies, openCaps, config) => {
+        const enabled = (openCaps || []).includes(BGP_OPEN_CAP_CODE.ADD_PATH);
+        const selected = new Set((selectedFamilies || []).map(Number));
+        return Object.fromEntries(
+            ADD_PATH_ADDRESS_FAMILIES.map(family => [
+                family,
+                { sendAddPath: enabled && selected.has(family) && config?.[family]?.sendAddPath === true }
+            ])
+        );
     };
 
     // Configuration options
@@ -907,7 +873,7 @@
         holdTime: DEFAULT_VALUES.HOLD_TIME,
         openCap: DEFAULT_VALUES.DEFAULT_OPEN_CAP,
         addressFamily: DEFAULT_VALUES.DEFAULT_ADDRESS_FAMILY,
-        addressFamilyConfig: createDefaultAddressFamilyConfig(),
+        addressFamilyConfig: createAddressFamilyConfig(),
         role: '',
         openCapCustom: ''
     });
@@ -918,7 +884,7 @@
         holdTimeIpv6: DEFAULT_VALUES.HOLD_TIME_IPV6,
         openCapIpv6: DEFAULT_VALUES.DEFAULT_OPEN_CAP_IPV6,
         addressFamilyIpv6: DEFAULT_VALUES.DEFAULT_ADDRESS_FAMILY_IPV6,
-        addressFamilyConfig: createDefaultAddressFamilyConfig(),
+        addressFamilyConfig: createAddressFamilyConfig(),
         roleIpv6: '',
         openCapCustomIpv6: ''
     });
@@ -935,8 +901,6 @@
         ipv4PeerAddPathEnabled.value && hasSelectedAddressFamily(ipv4PeerConfigData.value.addressFamily, addressFamily);
     const canSelectIpv6PeerAddPathFamily = addressFamily =>
         ipv6PeerAddPathEnabled.value &&
-        hasSelectedAddressFamily(ipv6PeerConfigData.value.addressFamilyIpv6, addressFamily);
-    const canSelectIpv6PeerSrv6Family = addressFamily =>
         hasSelectedAddressFamily(ipv6PeerConfigData.value.addressFamilyIpv6, addressFamily);
     const getAddPathNegotiationText = record => {
         if (!ADD_PATH_ADDRESS_FAMILIES.includes(record.addressFamily)) {
@@ -992,49 +956,10 @@
         ipv6PeerConfigData.value.openCapCustomIpv6 = data;
     };
 
-    const ensureAddressFamilyConfig = (addressFamilyConfig, addressFamily) => {
-        if (!addressFamilyConfig[addressFamily]) {
-            addressFamilyConfig[addressFamily] = {
-                sendSrv6PrefixSid: false,
-                sendAddPath: false
-            };
-        }
-        return addressFamilyConfig[addressFamily];
-    };
-
-    const clearAddPathAddressFamilyConfig = addressFamilyConfig => {
-        ADD_PATH_ADDRESS_FAMILIES.forEach(addressFamily => {
-            ensureAddressFamilyConfig(addressFamilyConfig, addressFamily).sendAddPath = false;
+    const clearUnselectedAddPath = (addressFamilyConfig, selectedFamilies = []) => {
+        ADD_PATH_ADDRESS_FAMILIES.forEach(family => {
+            if (!hasSelectedAddressFamily(selectedFamilies, family)) addressFamilyConfig[family].sendAddPath = false;
         });
-    };
-
-    const clearSrv6AddressFamilyConfig = addressFamilyConfig => {
-        SRV6_PREFIX_SID_ADDRESS_FAMILIES.forEach(addressFamily => {
-            ensureAddressFamilyConfig(addressFamilyConfig, addressFamily).sendSrv6PrefixSid = false;
-        });
-    };
-
-    const clearUnselectedAddressFamilyConfig = (selectedFamilies, addressFamilyConfig) => {
-        const selectedSet = new Set((selectedFamilies || []).map(family => Number(family)));
-        ADDRESS_FAMILY_CONFIG_ADDRESS_FAMILIES.forEach(addressFamily => {
-            const familyConfig = ensureAddressFamilyConfig(addressFamilyConfig, addressFamily);
-            if (!selectedSet.has(Number(addressFamily))) {
-                familyConfig.sendSrv6PrefixSid = false;
-                familyConfig.sendAddPath = false;
-            }
-        });
-    };
-
-    const sanitizeAddressFamilyConfig = (selectedFamilies, openCaps, addressFamilyConfig, allowSrv6PrefixSid) => {
-        const normalized = normalizeAddressFamilyConfig(addressFamilyConfig);
-        clearUnselectedAddressFamilyConfig(selectedFamilies, normalized);
-        if (!(openCaps || []).includes(BGP_OPEN_CAP_CODE.ADD_PATH)) {
-            clearAddPathAddressFamilyConfig(normalized);
-        }
-        if (!allowSrv6PrefixSid) {
-            clearSrv6AddressFamilyConfig(normalized);
-        }
-        return normalized;
     };
 
     // Watch for role changes
@@ -1050,7 +975,7 @@
             }
 
             if (!newValue.includes(BGP_OPEN_CAP_CODE.ADD_PATH)) {
-                clearAddPathAddressFamilyConfig(ipv4PeerConfigData.value.addressFamilyConfig);
+                clearUnselectedAddPath(ipv4PeerConfigData.value.addressFamilyConfig);
             }
         },
         { deep: true }
@@ -1059,8 +984,7 @@
     watch(
         () => ipv4PeerConfigData.value.addressFamily,
         newValue => {
-            clearUnselectedAddressFamilyConfig(newValue, ipv4PeerConfigData.value.addressFamilyConfig);
-            clearSrv6AddressFamilyConfig(ipv4PeerConfigData.value.addressFamilyConfig);
+            clearUnselectedAddPath(ipv4PeerConfigData.value.addressFamilyConfig, newValue);
         },
         { deep: true }
     );
@@ -1068,7 +992,7 @@
     watch(
         () => ipv6PeerConfigData.value.addressFamilyIpv6,
         newValue => {
-            clearUnselectedAddressFamilyConfig(newValue, ipv6PeerConfigData.value.addressFamilyConfig);
+            clearUnselectedAddPath(ipv6PeerConfigData.value.addressFamilyConfig, newValue);
         },
         { deep: true }
     );
@@ -1085,7 +1009,7 @@
             }
 
             if (!newValue.includes(BGP_OPEN_CAP_CODE.ADD_PATH)) {
-                clearAddPathAddressFamilyConfig(ipv6PeerConfigData.value.addressFamilyConfig);
+                clearUnselectedAddPath(ipv6PeerConfigData.value.addressFamilyConfig);
             }
         },
         { deep: true }
@@ -1101,11 +1025,10 @@
 
         try {
             const payload = JSON.parse(JSON.stringify(ipv4PeerConfigData.value));
-            payload.addressFamilyConfig = sanitizeAddressFamilyConfig(
+            payload.addressFamilyConfig = createAddressFamilyConfig(
                 payload.addressFamily,
                 payload.openCap,
-                payload.addressFamilyConfig,
-                false
+                payload.addressFamilyConfig
             );
             const saveResult = await window.bgpApi.saveIpv4PeerConfig(payload);
             if (saveResult.status !== 'success') {
@@ -1134,11 +1057,10 @@
 
         try {
             const payload = JSON.parse(JSON.stringify(ipv6PeerConfigData.value));
-            payload.addressFamilyConfig = sanitizeAddressFamilyConfig(
+            payload.addressFamilyConfig = createAddressFamilyConfig(
                 payload.addressFamilyIpv6,
                 payload.openCapIpv6,
-                payload.addressFamilyConfig,
-                true
+                payload.addressFamilyConfig
             );
             const saveResult = await window.bgpApi.saveIpv6PeerConfig(payload);
             if (saveResult.status !== 'success') {
@@ -1274,17 +1196,6 @@
             customRender: ({ record }) => getAddPathNegotiationText(record)
         },
         {
-            title: 'SRv6 SID',
-            dataIndex: 'sendSrv6PrefixSid',
-            ellipsis: true,
-            customRender: ({ text, record }) => {
-                if (!SRV6_PREFIX_SID_ADDRESS_FAMILIES.includes(record.addressFamily)) {
-                    return '-';
-                }
-                return text ? '发送' : '不发送';
-            }
-        },
-        {
             title: '操作',
             key: 'action',
             width: 210
@@ -1367,11 +1278,10 @@
                 : [];
             ipv4PeerConfigData.value.role = savedIpv4PeerConfig.data.role || '';
             ipv4PeerConfigData.value.openCapCustom = savedIpv4PeerConfig.data.openCapCustom || '';
-            ipv4PeerConfigData.value.addressFamilyConfig = sanitizeAddressFamilyConfig(
+            ipv4PeerConfigData.value.addressFamilyConfig = createAddressFamilyConfig(
                 ipv4PeerConfigData.value.addressFamily,
                 ipv4PeerConfigData.value.openCap,
-                savedIpv4PeerConfig.data.addressFamilyConfig,
-                false
+                savedIpv4PeerConfig.data.addressFamilyConfig
             );
         }
 
@@ -1389,11 +1299,10 @@
                 : [];
             ipv6PeerConfigData.value.roleIpv6 = savedIpv6PeerConfig.data.roleIpv6 || '';
             ipv6PeerConfigData.value.openCapCustomIpv6 = savedIpv6PeerConfig.data.openCapCustomIpv6 || '';
-            ipv6PeerConfigData.value.addressFamilyConfig = sanitizeAddressFamilyConfig(
+            ipv6PeerConfigData.value.addressFamilyConfig = createAddressFamilyConfig(
                 ipv6PeerConfigData.value.addressFamilyIpv6,
                 ipv6PeerConfigData.value.openCapIpv6,
-                savedIpv6PeerConfig.data.addressFamilyConfig,
-                true
+                savedIpv6PeerConfig.data.addressFamilyConfig
             );
         }
     };

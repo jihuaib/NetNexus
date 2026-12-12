@@ -259,7 +259,7 @@ function makeFixture(addressFamily, peerType = BgpConst.BGP_PEER_TYPE.PEER_TYPE_
         sendRoute: buffer => sent.push(Buffer.from(buffer)),
         ...options.session
     };
-    const peer = new BgpPeer(session, instance, options.peerOptions);
+    const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     instance.peerMap.set(session.peerIp, peer);
     return { worker, instance, responses, errors, sent, peer };
@@ -474,7 +474,6 @@ const addPathParseContext = {
     })
 };
 const srv6Options = {
-    peerOptions: { sendSrv6PrefixSid: true },
     session: {
         localIp: '2001:db8::fe',
         peerIp: '2001:db8::1',

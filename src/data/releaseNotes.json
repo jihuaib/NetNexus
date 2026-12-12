@@ -1,4 +1,15 @@
 {
+    "5.0.9": {
+        "summary": "临时版本。",
+        "sections": [
+            {
+                "title": "临时版本",
+                "items": [
+                    "临时版本。"
+                ]
+            }
+        ]
+    },
     "5.0.8": {
         "summary": "新增日志文件大小与保留数量配置，完善协议及 SQL 日志隔离，优化 BGP 路由组批量操作与 QP 递增规则，并支持按 BMP Initiation TLV 识别 BGP 实例。",
         "sections": [

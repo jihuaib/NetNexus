@@ -64,11 +64,14 @@ for (const [routeType, keys, extraFields] of [
         sections.map(section => section.id),
         ['nlri', 'attributes']
     );
-    assert.deepEqual(nlri.fields.map(field => field.key).sort(), [...keys, 'count', ...extraFields].sort());
+    assert.deepEqual(
+        nlri.fields.map(field => field.key).sort(),
+        [...keys, 'count', 'encapsulationType', ...extraFields].sort()
+    );
     assert.deepEqual(nlri.childFields, []);
     assert.deepEqual(
         path.childFields.map(field => field.key),
-        routeType === 4 ? ['esImportRt', 'encapsulationType'] : ['encapsulationType']
+        routeType === 4 ? ['esImportRt'] : []
     );
     assert.equal(attributes.getRuleEditorSection(ruleFor(config, 'rd'), config), 'nlri');
     for (const type of ['label', 'vni'])

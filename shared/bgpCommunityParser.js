@@ -14,12 +14,20 @@ const WELL_KNOWN_COMMUNITIES = {
     4294901767: ['NO_LLGR', '不使用长期优雅重启保留该路由'],
     4294901768: ['ACCEPT_OWN_NEXTHOP', '允许按策略接受下一跳为本机的路由'],
     4294901769: ['STANDBY_PE', '标识组播 VPN 的备用 PE 路由'],
+    4294901770: ['DOWNGRADE', '请求邻居降低发往该前缀的流量优先级'],
     4294902426: ['BLACKHOLE', '请求对匹配前缀的流量执行丢弃处理'],
     4294967041: ['NO_EXPORT', '不向本 AS 或本 AS 联邦之外发布'],
     4294967042: ['NO_ADVERTISE', '不向任何 BGP 邻居发布'],
     4294967043: ['NO_EXPORT_SUBCONFED', '不向其他 AS 发布，包括同一联邦中的其他成员 AS'],
     4294967044: ['NOPEER', '不向双边对等互联邻居发布']
 };
+const communityByName = new Map(
+    Object.entries(WELL_KNOWN_COMMUNITIES).map(([value, [name]]) => [name.toUpperCase(), Number(value)])
+);
+
+function getWellKnownCommunities() {
+    return Array.from(communityByName.values(), parseStandardCommunity);
+}
 
 // https://www.iana.org/assignments/bgp-tunnel-encapsulation/
 // Match the names already used by the packet parser's tunnel attributes.
@@ -84,6 +92,10 @@ function unsigned(bytes, offset, length) {
     return value;
 }
 
+function readRate(bytes) {
+    return new DataView(Uint8Array.from(bytes.slice(4)).buffer).getFloat32(0, false);
+}
+
 function hexString(bytes) {
     return bytes.map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -97,10 +109,8 @@ function parseStandardCommunity(input) {
     if (typeof value === 'string') {
         const text = value.trim();
         const alias = text.toUpperCase().replace(/-/g, '_');
-        const named = Object.entries(WELL_KNOWN_COMMUNITIES).find(
-            ([, [name]]) => name.toUpperCase() === (alias === 'NO_PEER' ? 'NOPEER' : alias)
-        );
-        if (named) value = Number(named[0]);
+        const named = communityByName.get(alias === 'NO_PEER' ? 'NOPEER' : alias);
+        if (named !== undefined) value = named;
         else if (/^\d+:\d+$/.test(text)) {
             const parts = text.split(':').map(Number);
             if (!parts.every(part => Number.isInteger(part) && part <= 0xffff)) {
@@ -147,23 +157,65 @@ function parseExtendedCommunity(input) {
     const set = (kind, name, description, fields, formatted) =>
         Object.assign(result, { recognized: true, kind, name, description, fields, formatted });
 
-    // RFC 4360 / RFC 5668: the type determines administrator widths. A
-    // matching subtype in the EVPN or opaque namespace is a different value.
-    if ([0, 1, 2].includes(type) && [2, 3].includes(subType)) {
-        const globalAdministrator = type === 1 ? bytes.slice(2, 6).join('.') : unsigned(bytes, 2, type === 0 ? 2 : 4);
-        const localAdministrator = unsigned(bytes, type === 0 ? 4 : 6, type === 0 ? 4 : 2);
+    // RFC 8955 section 7.4 reuses the RFC 4360 / 5668 administrator
+    // layouts for RT Redirect, in a separate type/subtype namespace.
+    const redirect = [0x80, 0x81, 0x82].includes(type) && subType === 0x08;
+    if (redirect || ([0, 1, 2].includes(type) && [2, 3].includes(subType))) {
+        const layout = type & 0x7f;
+        const globalAdministrator =
+            layout === 1 ? bytes.slice(2, 6).join('.') : unsigned(bytes, 2, layout === 0 ? 2 : 4);
+        const localAdministrator = unsigned(bytes, layout === 0 ? 4 : 6, layout === 0 ? 4 : 2);
+        const fields = { globalAdministrator, localAdministrator, administratorType: ['AS2', 'IPv4', 'AS4'][layout] };
+        if (redirect)
+            return set(
+                'redirect',
+                'RT Redirect',
+                '将匹配的流量重定向到导入该路由目标的 VRF',
+                fields,
+                `Redirect RT ${globalAdministrator}:${localAdministrator}`
+            );
         const isRt = subType === 2;
         return set(
             isRt ? 'rt' : 'soo',
             isRt ? 'Route Target' : 'Site of Origin',
             isRt ? '标识 VPN 路由的导入与导出目标' : '标识路由来源站点，帮助防止 VPN 路由环路',
-            { globalAdministrator, localAdministrator, administratorType: ['AS2', 'IPv4', 'AS4'][type] },
+            fields,
             `${isRt ? 'RT' : 'SOO'} ${globalAdministrator}:${localAdministrator}`
+        );
+    }
+    // RFC 8955 sections 7.1 and 7.2. The ID is informational. A negative
+    // rate on the wire is interpreted as zero, unlike Link Bandwidth.
+    if (type === 0x80 && [0x06, 0x0c].includes(subType)) {
+        const packets = subType === 0x0c;
+        const trafficRateId = unsigned(bytes, 2, 2);
+        const rawRate = readRate(bytes);
+        const rate = Number.isFinite(rawRate) ? Math.max(0, rawRate) : String(rawRate);
+        set(
+            packets ? 'trafficRatePackets' : 'trafficRate',
+            packets ? 'Traffic Rate (Packets)' : 'Traffic Rate (Bytes)',
+            packets ? '限制匹配流量每秒通过的报文数' : '限制匹配流量每秒通过的字节数',
+            { trafficRateId, [packets ? 'ratePacketsPerSecond' : 'rateBytesPerSecond']: rate },
+            `Traffic Rate ID ${trafficRateId} · ${rate} ${packets ? 'packets/s' : 'bytes/s'}`
+        );
+        if (!Number.isFinite(rawRate)) {
+            result.valid = false;
+            result.errors = ['Traffic Rate must be a finite value'];
+        } else if (rawRate < 0) result.warnings = ['Negative Traffic Rate interpreted as zero'];
+        return result;
+    }
+    if (type === 0x80 && subType === 0x09) {
+        const dscp = bytes[7] & 0x3f;
+        return set(
+            'trafficMarking',
+            'Traffic Marking',
+            '将匹配报文的 DSCP 改为指定值',
+            { dscp },
+            `Traffic Marking DSCP ${dscp}`
         );
     }
     // RFC 10005 section 2: both 0004 and 4004 carry IEEE 754 bytes/second.
     if ([0x00, 0x40].includes(type) && subType === 0x04) {
-        const bandwidth = new DataView(Uint8Array.from(bytes.slice(4)).buffer).getFloat32(0, false);
+        const bandwidth = readRate(bytes);
         const validBandwidth = Number.isFinite(bandwidth) && bandwidth >= 0;
         const fields = {
             globalAdministrator: unsigned(bytes, 2, 2),
@@ -187,7 +239,14 @@ function parseExtendedCommunity(input) {
     if (type === 0x03 && subType === 0x0b) {
         const flags = unsigned(bytes, 2, 2);
         const color = unsigned(bytes, 4, 4);
-        return set('color', 'Color', '标识隧道或策略的管理员配置颜色', { flags, color }, `Color ${color}`);
+        const colorOnly = flags >>> 14;
+        return set(
+            'color',
+            'Color',
+            '标识隧道或策略的管理员配置颜色',
+            { flags, colorOnly, color },
+            `Color ${color} (Flags=0x${rawHex.slice(4, 8)}, CO=${colorOnly})`
+        );
     }
     if ([0x03, 0x43].includes(type) && subType === 0x0c) {
         const tunnelType = unsigned(bytes, 6, 2);
@@ -297,4 +356,4 @@ function parseExtendedCommunity(input) {
     return result;
 }
 
-module.exports = { parseStandardCommunity, parseExtendedCommunity, getBgpTunnelTypeName };
+module.exports = { parseStandardCommunity, parseExtendedCommunity, getBgpTunnelTypeName, getWellKnownCommunities };

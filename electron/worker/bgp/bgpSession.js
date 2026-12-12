@@ -45,7 +45,6 @@ class BgpSession {
         this.openCapCustom = '';
         // Peer Type
         this.peerType = BgpConst.BGP_PEER_TYPE.PEER_TYPE_INVALID;
-        this.addressFamilyOptions = new Map();
         this.localAddPathMap = new Map();
         this.peerAddPathMap = new Map();
         this.peerExtendedNextHopFamilies = new Set();
@@ -104,20 +103,9 @@ class BgpSession {
         this.localAddrFamilyFlags = 0;
         this.advertisedAddrFamilyFlags = 0;
         this.localRole = BgpConst.BGP_ROLE_TYPE.ROLE_INVALID;
-        this.addressFamilyOptions.clear();
         this.localAddPathMap.clear();
         this.peerAddPathMap.clear();
         this.peerExtendedNextHopFamilies.clear();
-    }
-
-    setAddressFamilyOptions(addressFamily, options = {}) {
-        this.addressFamilyOptions.set(Number(addressFamily), {
-            sendSrv6PrefixSid: options.sendSrv6PrefixSid === true
-        });
-    }
-
-    getAddressFamilyOptions(addressFamily) {
-        return this.addressFamilyOptions.get(Number(addressFamily)) || {};
     }
 
     isExtendedNextHopEnabled(afi, safi, nextHopAfi) {

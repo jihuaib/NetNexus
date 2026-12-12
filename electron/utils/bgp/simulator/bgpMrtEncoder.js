@@ -114,15 +114,11 @@ function createMrtEncoder({
             localIp: peerAddress.toString(),
             routerId: address(routerId, 'ipv4', 'Router ID').toString(),
             localAs: asn,
-            // The synthetic context encodes the saved RIB rather than a peer's
-            // outbound policy. Always retain stored SRv6 and four-byte ASNs.
-            peerIp: '::',
             peerType: BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP,
             localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS,
             processCustomPkt: value => Buffer.from(String(value).replace(/\s+/g, '').replace(/0x/g, ''), 'hex')
         },
-        instance,
-        { sendSrv6PrefixSid: true }
+        instance
     );
 
     return {

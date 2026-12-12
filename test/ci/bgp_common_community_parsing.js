@@ -41,7 +41,7 @@ function pathAttribute(packet, type) {
 
 // Literal wire fixtures keep these assertions independent from the simulator's
 // encoder. Standard values are from the IANA well-known communities registry;
-// extended values follow RFC 4360/5668, 7432, 8097, 8214, 8317, 9012 and 9135.
+// extended values follow RFC 4360/5668, 7432, 8097, 8214, 8317, 8955, 9012, 9135 and 9830.
 const standardCases = [
     { hex: 'fde80064', formatted: '65000:100' },
     { hex: 'ffffff01', formatted: '65535:65281', name: 'NO_EXPORT' },
@@ -74,7 +74,14 @@ const extendedCases = [
     { hex: '030c000000000008', name: /Encapsulation/iu },
     { hex: '0604000605dc0000', name: /Layer 2 Attributes/iu },
     { hex: '0605010000000000', name: /E-Tree/iu },
-    { hex: '0605000000007d00', name: /E-Tree/iu }
+    { hex: '0605000000007d00', name: /E-Tree/iu },
+    { hex: '8006fde8447a0000', formatted: 'Traffic Rate ID 65000 · 1000 bytes/s' },
+    { hex: '800cfde842c80000', formatted: 'Traffic Rate ID 65000 · 100 packets/s' },
+    { hex: '800900000000002e', formatted: 'Traffic Marking DSCP 46' },
+    { hex: '8008fde800010000', formatted: 'Redirect RT 65000:65536' },
+    { hex: '8108c00002010064', formatted: 'Redirect RT 192.0.2.1:100' },
+    { hex: '8208000111700064', formatted: 'Redirect RT 70000:100' },
+    { hex: '030b800100000064', formatted: 'Color 100 (Flags=0x8001, CO=2)' }
 ];
 
 const packet = update([
@@ -176,6 +183,15 @@ assert.equal(assertWireField(8, 'Sequence Number', 4, 4, '0000002a').value, 42);
 assert.equal(assertWireField(9, 'MPLS Label', 5, 3, '003e80').value, 1000);
 assert.equal(assertWireField(10, 'ES-Import Route Target', 2, 6, 'aabbccddeeff').value, 'aa:bb:cc:dd:ee:ff');
 assert.equal(assertWireField(11, "Router's MAC", 2, 6, '001122334455').value, '00:11:22:33:44:55');
+assert.equal(assertWireField(17, 'Traffic Rate ID', 2, 2, 'fde8').value, 65000);
+assert.equal(assertWireField(17, 'Traffic Rate (bytes/s)', 4, 4, '447a0000').value, 1000);
+assert.equal(assertWireField(18, 'Traffic Rate (packets/s)', 4, 4, '42c80000').value, 100);
+assert.equal(assertWireField(19, 'DSCP', 7, 1, '2e').value, 46);
+assert.equal(assertWireField(20, 'Local Administrator', 4, 4, '00010000').value, 65536);
+assert.equal(assertWireField(21, 'Global Administrator', 2, 4, 'c0000201').value, '192.0.2.1');
+assert.equal(assertWireField(22, 'Global Administrator', 2, 4, '00011170').value, 70000);
+assert.equal(assertWireField(23, 'Flags', 2, 2, '8001').value, 0x8001);
+assert.equal(assertWireField(23, 'Color-Only Type (CO)', 2, 1, '80').value, 2);
 
 // The subtype is scoped by its full type octet. In particular, EVPN 06/02 and
 // 06/03 carry MAC addresses, not the RT and SoO administrator encodings.

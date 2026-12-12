@@ -14,6 +14,7 @@ const bundled = esbuild.buildSync({
 const loaded = new Module(sourcePath, module);
 loaded._compile(bundled.outputFiles[0].text, sourcePath);
 const {
+    ROUTE_PROFILES,
     getRouteProfile,
     createRouteGroup,
     restoreRouteWorkspace,
@@ -35,6 +36,40 @@ const {
     buildAttributeRuleContext,
     getGeneratedAttributeValues
 } = require('../../electron/utils/bgp/simulator/bgpAttributeRules');
+const { collectBgpGeneratedRoutes } = require('../../electron/utils/bgp/simulator/bgpRouteGenerator');
+
+for (const profile of Object.values(ROUTE_PROFILES)) {
+    const nativePolicy = profile.key.endsWith('-sr-policy');
+    const sid = { id: 'sid', type: 'srv6', mode: 'fixed', value: '2001:db8::10' };
+    const tunnel = {
+        id: 'tunnel',
+        type: 'srPolicy',
+        mode: 'fixed',
+        value: { segmentType: 'mpls', segments: [16001, 16002], weight: '3' }
+    };
+    const group = createRouteGroup(profile, '属性', {
+        count: '1',
+        attributeRules: nativePolicy ? [sid] : [sid, tunnel]
+    });
+    const saved = serializeRouteWorkspace(profile, [group], group.id);
+    const { config } = restoreRouteWorkspace(profile, saved).groups[0];
+    assert.deepEqual(validateRouteConfig(config), {}, profile.key);
+    const payload = compileRouteTreePayload(config);
+    assert.deepEqual(payload.attributeRules, group.config.attributeRules, profile.key);
+    const [record] = collectBgpGeneratedRoutes(payload);
+    assert.equal(record.srv6Sid, sid.value, profile.key);
+    assert.equal(record.pathAttributes.filter(attr => attr.type === 'srPolicy').length, 1);
+    const columns = getGeneratedRouteColumns(config, [], [record], 1);
+    assert.equal(columns.find(column => column.key === 'srv6Sid').customRender({ record }), sid.value);
+    const tunnelColumn = columns.find(column => column.key === 'srPolicy');
+    if (nativePolicy) {
+        assert.equal(tunnelColumn, undefined);
+        assert.deepEqual(record.segments, config.segments);
+    } else {
+        assert.equal(tunnelColumn.customRender({ record }), '16001 → 16002');
+        assert.equal(record.weight, 3);
+    }
+}
 
 const ipv4Profile = getRouteProfile('ipv4');
 const labelProfile = getRouteProfile('ipv4-label');

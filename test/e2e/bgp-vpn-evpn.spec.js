@@ -112,7 +112,7 @@ async function selectEvpnType(page, type) {
     await selectOption(page, 'bgp-evpn-route-routeType-select', `Type ${type} · ${evpnTypeNames[type - 1]}`);
 }
 async function selectEvpnEncapsulation(page, encapsulation) {
-    await page.getByTestId('bgp-evpn-tree-field-encapsulationType').click();
+    await selectEvpnRoot(page);
     await selectOption(page, 'bgp-evpn-route-encapsulationType-select', encapsulation);
 }
 async function addRuleNode(page, profile, type) {
@@ -470,6 +470,8 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await configureRuleNode(page, 'evpn', 'vni', '固定值', { value: '10000' });
         for (let type = 1; type <= 5; type++) {
             await selectEvpnType(page, type);
+            await expect(page.getByTestId('bgp-evpn-route-encapsulationType-select')).toContainText('VXLAN');
+            await expect(page.getByTestId('bgp-evpn-tree-field-encapsulationType')).toHaveCount(0);
             await expect(field(page, 'evpn', 'rd')).toHaveCount(0);
             await expect(field(page, 'evpn', 'count')).toHaveValue('2');
             const steppedField =
@@ -652,6 +654,7 @@ test.describe('BGP VPNv4 VPNv6 EVPN construction', () => {
         await configureRuleNode(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
         await saveAndReloadEvpn(page);
         await expectEvpnForwardingNodes(page, ['srv6L2', 'srv6L3']);
+        await expect(page.getByTestId('bgp-evpn-route-encapsulationType-select')).toContainText('SRv6');
         await expectRuleNodeValues(page, 'evpn', 'srv6L2', '固定值', { value: '2001:db8:10::100' });
         await expectRuleNodeValues(page, 'evpn', 'srv6L3', '固定值', { value: '2001:db8:30::100' });
         await generate(page, 'evpn');

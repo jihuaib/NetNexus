@@ -31,10 +31,13 @@ const {
 const {
     createAttributeRule,
     previewAttributeRule,
+    previewColorFlags,
+    previewCommunityLabels,
     validateAttributeRule,
     describeAttributeRule,
     ATTRIBUTE_CATALOG,
     getAttributeRuleFields,
+    communityEditorValues,
     getDefaultAttributeRules,
     getDefaultNlriRules,
     normalizeAttributeRules,
@@ -51,6 +54,24 @@ const { getVisibleRouteSections } = loadFrontend('ipv4RouteSchema.js');
 const { validateRouteConfig } = loadFrontend('bgpRouteWorkspace.js');
 
 const defaultGroup = createIpv4RouteGroup();
+const defaultPath = createAttributeRule('asPath');
+assert.equal(defaultPath.segmentType, 2);
+assert.equal(normalizeAttributeRules([{ type: 'asPath', value: '65000' }])[0].segmentType, 2);
+for (const mode of ['fixed', 'increment', 'random', 'list']) {
+    const rule = { ...defaultPath, mode, segmentType: 1, value: '65000 65001' };
+    const field = getAttributeRuleFields(rule).find(item => item.key === 'segmentType');
+    assert.deepEqual(
+        field.options.map(item => item.value),
+        [2, 1, 3, 4]
+    );
+    assert.equal(validateAttributeRule(rule, { count: 1 }), '');
+    assert.match(previewAttributeRule(rule), /^AS_SET · /);
+    assert.match(describeAttributeRule(rule), /^AS_SET · /);
+    assert.match(validateAttributeRule({ ...rule, segmentType: 5 }), /段类型/);
+    const [column] = getAttributeResultColumns({ attributeRules: [rule] });
+    const record = { pathAttributes: [{ type: 'asPath', segmentType: 4, value: '65002' }] };
+    assert.equal(column.customRender({ record }), 'AS_CONFED_SET · 65002');
+}
 assert.deepEqual(
     defaultGroup.config.attributeRules.map(rule => rule.type),
     getDefaultAttributeRules(1).map(rule => rule.type)
@@ -351,6 +372,54 @@ for (let index = 0; index < 3; index++)
         String(getGeneratedAttributeValues(ascendingContext, index).attr.med)
     );
 
+const standard = createAttributeRule('communities');
+const standardFormats = ATTRIBUTE_CATALOG.find(entry => entry.type === 'communities').entryFormats;
+const knownFormats = standardFormats.filter(format => format.label === '公认团体');
+assert.equal(knownFormats.length, 16);
+for (const { syntax, examples } of knownFormats) {
+    const rule = { ...standard, value: syntax.toLowerCase().replace(/_/g, '-') };
+    assert.equal(previewAttributeRule(rule), examples[0]);
+    assert.deepEqual(previewCommunityLabels(rule.type, examples[0]), [syntax]);
+    const context = buildAttributeRuleContext({ count: 1, attributeRules: [rule] });
+    assert.deepEqual(getGeneratedAttributeValues(context, 0).attr.communities, examples);
+}
+const legacyCommunity = { ...standard, base: '64512', start: 8, min: 10, max: 20 };
+const legacyFields = communityEditorValues(legacyCommunity);
+assert.deepEqual(
+    [legacyFields.startEntry, legacyFields.minEntry, legacyFields.maxEntry],
+    ['64512:8', '64512:10', '64512:20']
+);
+for (const [input, expected] of [
+    [
+        { value: 'NO_EXPORT 65000:7\nblackhole no-advertise hex:ffffff01' },
+        '65535:65281 65000:7 65535:666 65535:65282 65535:65281'
+    ],
+    [{ mode: 'list', values: ['NO_PEER', 'graceful-shutdown DOWNGRADE'] }, '65535:0 65535:10'],
+    [{ mode: 'increment', startEntry: '65123:8', step: -2, valueCount: 2 }, '65123:4 65123:2'],
+    [{ mode: 'random', minEntry: 'NO_EXPORT', maxEntry: '65535:65281' }, '65535:65281']
+]) {
+    const rule = { ...legacyCommunity, ...input };
+    assert.equal(previewAttributeRule(rule, 1), expected);
+    const context = buildAttributeRuleContext({ count: 2, attributeRules: [rule] });
+    assert.equal(getGeneratedAttributeValues(context, 1).attr.communities.join(' '), expected);
+}
+for (const patch of [
+    { value: 'no-such-name' },
+    { value: 'hex:ffffff' },
+    { value: 'hex:0000000000000000' },
+    { value: '65536:100' },
+    { value: 'rt:65000:1' },
+    { mode: 'list', values: ['NO_EXPORT', '65000:65536'] },
+    { mode: 'increment', startEntry: '' },
+    { mode: 'increment', startEntry: '100' },
+    { mode: 'increment', startEntry: '65535:65535', step: 1 },
+    { mode: 'random', minEntry: '65000:100', maxEntry: '65001:200' },
+    { mode: 'random', minEntry: '65000:2', maxEntry: '65000:1' }
+]) {
+    const rule = { ...standard, ...patch };
+    assert.notEqual(validateAttributeRule(rule, { count: 2 }), '');
+    assert.throws(() => buildAttributeRuleContext({ count: 2, attributeRules: [rule] }));
+}
 assert.ok(!ATTRIBUTE_CATALOG.some(definition => definition.type === 'rt'), 'RT has no separate catalog entry');
 const ext = createAttributeRule('extendedCommunities');
 assert.equal(getRuleSection(ext), 'attributes');
@@ -369,6 +438,76 @@ assert.equal(previewAttributeRule(extList, 0), 'rt:65000:1 soo:65000:2');
 assert.equal(previewAttributeRule(extList, 1), 'hex:ffffffffffffffff');
 
 const previewTokens = (rule, index = 0, config = {}) => previewAttributeRule(rule, index, config).trim().split(/\s+/);
+assert.deepEqual(previewColorFlags('rt:65001:1 color:100 color:1:100 color:2:100 color:3:200 hex:030b400000000064'), [
+    'CO Flag = 0 · Flags = 0x0000',
+    'CO Flag = 1 · Flags = 0x4000',
+    'CO Flag = 2 · Flags = 0x8000',
+    'CO Flag = 3 · Flags = 0xc000'
+]);
+for (const value of ['color:4:100', 'color:-1:100', 'color:0x4000:100'])
+    assert.match(validateAttributeRule({ ...ext, value }), /CO/);
+assert.deepEqual(previewColorFlags('rt:65001:1'), []);
+for (const [startEntry, expected] of [
+    ['color:3:100', 'color:3:102'],
+    ['bandwidth:65000:125000000', 'bandwidth:65000:125000002'],
+    ['router-mac:00:11:22:33:44:ff', 'router-mac:00:11:22:33:45:01']
+]) {
+    const rule = { ...ext, mode: 'increment', startEntry, step: 1 };
+    assert.equal(previewAttributeRule(rule, 2), expected);
+}
+for (const [subtype, max] of [
+    ['color', 0xffffffff],
+    ['encap', 65535],
+    ['ovs', 2]
+]) {
+    for (const mode of ['increment', 'random']) {
+        const prefix = subtype === 'color' ? 'color:2' : subtype;
+        const rule = {
+            ...ext,
+            mode,
+            startEntry: `${prefix}:${max - 1}`,
+            step: 1,
+            minEntry: `${prefix}:${max}`,
+            maxEntry: `${prefix}:${max}`,
+            valueCount: 2
+        };
+        const fields = getAttributeRuleFields(rule);
+        assert.ok(!fields.some(field => ['base', 'colorOnly', 'subtype'].includes(field.key)));
+        const actual = buildAttributeRuleContext({ count: 1, attributeRules: [rule] });
+        const expected = [`${prefix}:${mode === 'increment' ? max - 1 : max}`, `${prefix}:${max}`];
+        assert.deepEqual(previewTokens(rule), expected);
+        assert.deepEqual(getGeneratedAttributeValues(actual, 0).attr.extendedCommunities, expected);
+        const invalid = { ...rule, startEntry: `${prefix}:${max}`, maxEntry: `${prefix}:${max + 1}` };
+        assert.notEqual(validateAttributeRule(invalid, { count: 1 }), '');
+        assert.throws(() => buildAttributeRuleContext({ count: 1, attributeRules: [invalid] }));
+    }
+}
+assert.equal(communityEditorValues(extIncrement).startEntry, 'soo:192.0.2.1:10');
+for (const invalid of [
+    { mode: 'increment', step: 1 },
+    { mode: 'increment', start: null, step: 1 },
+    { mode: 'random', min: 0 },
+    { mode: 'random', min: null, max: 100 },
+    { mode: 'increment', startEntry: '', start: 100, step: 1 }
+]) {
+    const rule = { type: 'extendedCommunities', ...invalid };
+    assert.notEqual(validateAttributeRule(rule, { count: 1 }), '');
+    assert.throws(() => buildAttributeRuleContext({ count: 1, attributeRules: [rule] }));
+}
+assert.equal(communityEditorValues({ ...extRandom, subtype: 'color', colorOnly: 1 }).minEntry, 'color:1:4294967295');
+const rawIncrement = { ...ext, mode: 'increment', startEntry: 'hex:fefe0000ffffffff', step: 1 };
+assert.equal(previewAttributeRule(rawIncrement, 1), 'hex:fefe000100000000');
+for (const [minEntry, maxEntry] of [
+    ['color:1:1', 'color:2:10'],
+    ['bandwidth:1:100', 'bandwidth:2:200'],
+    ['traffic-rate:1:100', 'traffic-rate-packets:1:200'],
+    ['rt:65001:1', 'rt:65002:10'],
+    ['hex:030b000000000001', 'hex:030c000000000010']
+]) {
+    const rule = { ...ext, mode: 'random', minEntry, maxEntry };
+    assert.notEqual(validateAttributeRule(rule, { count: 1 }), '');
+    assert.throws(() => buildAttributeRuleContext({ count: 1, attributeRules: [rule] }));
+}
 for (const [type, valueCountMax, prefix] of [
     ['communities', 16383, '65000:'],
     ['extendedCommunities', 8191, 'rt:65000:']
@@ -381,6 +520,11 @@ for (const [type, valueCountMax, prefix] of [
     assert.deepEqual(metadata.valueCountValidation, { min: 1, max: valueCountMax });
     for (const mode of ['increment', 'random']) {
         const fields = getAttributeRuleFields({ ...rule, mode });
+        assert.ok(!fields.some(field => field.key === 'base'));
+        assert.deepEqual(
+            fields.map(field => field.key),
+            mode === 'increment' ? ['startEntry', 'step', 'valueCount'] : ['minEntry', 'maxEntry', 'valueCount']
+        );
         assert.ok(
             fields.some(field => field.key === 'valueCount'),
             `${type} ${mode} exposes per-route count`

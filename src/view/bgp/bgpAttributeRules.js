@@ -2,22 +2,55 @@ import ipaddr from 'ipaddr.js';
 import registry from '../../../shared/bgpAttributes.json';
 import nlriSequence from '../../../shared/bgpNlriSequence.js';
 import extendedCommunity from '../../../shared/bgpExtendedCommunities.js';
+import communityParser from '../../../shared/bgpCommunityParser.js';
+import communityRules from '../../../shared/bgpCommunityRules.js';
 import routeDistinguisher from '../../../shared/bgpRouteDistinguisher.js';
 import routerIdentifiers from '../../../shared/bgpRouterIdentifiers.js';
 import attributeConditions from '../../../shared/bgpAttributeConditions.js';
 import evpnSrv6 from '../../../shared/bgpEvpnSrv6.js';
+import srPolicy from '../../../shared/bgpSrPolicy.js';
+import { normalizeSrPolicyEditorConfig } from './bgpSrPolicyTree';
 import { BGP_ADDR_FAMILY } from '../../const/bgpConst';
 
-const { normalizeExtendedCommunities, getExtendedCommunityValueRange } = extendedCommunity;
+const { normalizeExtendedCommunities } = extendedCommunity;
+const { normalizeStandardCommunities, getCommunityGenerator, formatGeneratedCommunity, communityInput } =
+    communityRules;
 const { normalizeRouterId, normalizeClusterList, normalizeAggregator } = routerIdentifiers;
 const { normalizeRouteDistinguisher, parseRouteDistinguisher } = routeDistinguisher;
 const { matchesCondition, isAttributeApplicable, isAttributeRequired } = attributeConditions;
 const { isEvpnPerEsTemplate: isEvpnPerEs, normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = evpnSrv6;
 
-export const ATTRIBUTE_CATALOG = registry.attributes;
+const communityPriority = { NO_EXPORT: 1, NO_ADVERTISE: 2, NO_EXPORT_SUBCONFED: 3, BLACKHOLE: 4, GRACEFUL_SHUTDOWN: 5 };
+const wellKnown = communityParser
+    .getWellKnownCommunities()
+    .sort((a, b) => (communityPriority[a.name] ?? 6) - (communityPriority[b.name] ?? 6));
+const communityNames = new Map(wellKnown.map(({ formatted, name }) => [formatted, name]));
+export const WELL_KNOWN_COMMUNITY_OPTIONS = wellKnown.map(({ name, formatted }) => ({
+    label: `${name} · ${formatted}`,
+    value: name
+}));
+const communityFormats = wellKnown.map(({ name, description, formatted }) => ({
+    label: '公认团体',
+    syntax: name,
+    help: description,
+    examples: [formatted]
+}));
+export const ATTRIBUTE_CATALOG = registry.attributes.map(entry =>
+    entry.type === 'communities' ? { ...entry, entryFormats: [...entry.entryFormats, ...communityFormats] } : entry
+);
 export const ATTRIBUTE_MODES = registry.modes;
 const clone = value => JSON.parse(JSON.stringify(value));
 const definitionFor = type => ATTRIBUTE_CATALOG.find(entry => entry.type === type);
+const asPathDefinition = definitionFor('asPath');
+const segmentTypes = asPathDefinition.fields.common.find(field => field.key === 'segmentType').options;
+function asPathSegmentType({ segmentType = asPathDefinition.default.segmentType }) {
+    const type = typeof segmentType === 'string' ? Number(segmentType) : segmentType;
+    return segmentTypes.find(option => option.value === type);
+}
+function describeAsPath(rule, value) {
+    const type = asPathSegmentType(rule);
+    return type && type.value !== asPathDefinition.default.segmentType ? `${type.label} · ${value}` : value;
+}
 const typedRouteTargets = value =>
     String(value ?? '')
         .trim()
@@ -99,7 +132,11 @@ export function normalizeAttributeRules(rules) {
                 if (result.mode === 'list') result.values = (result.values || []).map(typedRouteTargets);
             }
             const definition = definitionFor(result.type);
-            if (result.type === 'asPath') result.prependLocalAs = result.prependLocalAs !== false;
+            if (result.type === 'srPolicy') result.value = normalizeSrPolicyEditorConfig(result.value);
+            if (result.type === 'asPath') {
+                result.prependLocalAs = result.prependLocalAs !== false;
+                result.segmentType = asPathSegmentType(result)?.value ?? result.segmentType;
+            }
             if (definition?.valueCountValidation && result.valueCount === undefined)
                 result.valueCount = definition.default.valueCount;
             if (!result.id || ids.has(result.id)) result.id = `attr-${Date.now().toString(36)}-${++sequence}`;
@@ -168,18 +205,53 @@ export function getRuleModeHelp(rule, config = {}) {
 }
 export function describeAttributeRule(rule) {
     const definition = definitionFor(rule.type);
+    if (definition?.valueCountValidation) rule = communityEditorValues(rule);
     const template =
         definition?.summary?.[rule.mode] || definition?.summary?.default || registry.summary[rule.mode] || '';
     const summary = template.replace(/\{([\w.]+)\}/g, (_match, path) => String(pathValue(rule, path) ?? ''));
+    if (rule.type === 'asPath') return describeAsPath(rule, summary);
     return definition?.valueCountValidation && ['increment', 'random'].includes(rule.mode)
         ? `${summary} · 每路由 ${rule.valueCount ?? definition.default.valueCount} 个值`
         : summary;
+}
+
+export function communityEditorValues(rule) {
+    const defaults = definitionFor(rule.type).default;
+    return {
+        ...rule,
+        startEntry: communityInput(rule, 'start', defaults),
+        minEntry: communityInput(rule, 'min', defaults),
+        maxEntry: communityInput(rule, 'max', defaults)
+    };
+}
+export function previewColorFlags(value) {
+    const labels = new Set();
+    for (const entry of value.split(/\s+/u)) {
+        if (!entry.startsWith('color:') && !entry.startsWith('hex:030b')) continue;
+        const { flags, colorOnly } = communityParser.parseExtendedCommunity(
+            extendedCommunity.extendedCommunityHex(entry)
+        ).fields;
+        labels.add(`CO Flag = ${colorOnly} · Flags = 0x${flags.toString(16).padStart(4, '0')}`);
+    }
+    return [...labels];
+}
+export function previewCommunityLabels(type, value) {
+    if (type === 'extendedCommunities') return previewColorFlags(value);
+    if (type !== 'communities') return [];
+    const names = new Set(
+        value
+            .split(/\s+/u)
+            .map(entry => communityNames.get(entry))
+            .filter(Boolean)
+    );
+    return names.size ? [[...names].join(' · ')] : [];
 }
 export function getGeneratedRouteCount(config) {
     const count = Number(config.count);
     return Number.isSafeInteger(count) && count >= 0 ? count : 0;
 }
 function formatAttributeValue(type, value) {
+    if (type === 'srPolicy') return value?.segments?.join(' → ') || '—';
     if (type === 'aggregator' && value) return `AS ${value.as} · ${value.ip}`;
     if (type === 'atomicAggregate' && value === true) return '已携带';
     return Array.isArray(value) ? value.join(' ') : value;
@@ -213,6 +285,7 @@ export function getAttributeResultColumns(
                     );
                     const instance = (rule.id && instances.find(item => item.ruleId === rule.id)) || instances[ordinal];
                     text = instance?.type === 'rt' ? typedRouteTargets(instance.value) : instance?.value;
+                    if (instance?.type === 'asPath' && text) return describeAsPath(instance, text);
                 }
                 if (rule.type === 'extendedCommunities' && (text === undefined || text?.length === 0) && record?.rt) {
                     text = typedRouteTargets(record.rt);
@@ -288,8 +361,6 @@ function ipString(number, bits) {
     return bits === 128 ? ipv6String(number) : ipv4String(Number(number));
 }
 function boundsFor(rule, definition) {
-    if (definition.valueType === 'extendedCommunity')
-        return getExtendedCommunityValueRange(rule.base ?? definition.default.base);
     return [definition.validation?.min ?? 0, definition.validation?.max ?? 0xffffffff];
 }
 function checkValue(rule, value, definition, config = {}) {
@@ -298,6 +369,7 @@ function checkValue(rule, value, definition, config = {}) {
     if (kind === 'aggregator') return normalizeAggregator(rule);
     if (kind === 'originatorId') return normalizeRouterId(value);
     if (kind === 'clusterList') return normalizeClusterList(value);
+    if (kind === 'srPolicy') return srPolicy.normalizeSrPolicyPath(value || {});
     if (kind === 'rd') {
         const rd = normalizeRouteDistinguisher(value);
         if (
@@ -334,6 +406,7 @@ function checkValue(rule, value, definition, config = {}) {
         return sid;
     }
     if (kind === 'asPath') {
+        if (!asPathSegmentType(rule)) throw new Error('AS Path 段类型必须为 1–4');
         const parts = String(value ?? '')
             .trim()
             .split(/\s+/)
@@ -342,19 +415,7 @@ function checkValue(rule, value, definition, config = {}) {
         parts.forEach(part => integer(part, ...boundsFor(rule, definition)));
         return parts.join(' ');
     }
-    if (kind === 'community') {
-        const values = (Array.isArray(value) ? value.join(' ') : String(value ?? ''))
-            .trim()
-            .split(/\s+/)
-            .filter(Boolean);
-        values.forEach(item => {
-            const parts = item.split(':');
-            if (parts.length !== 2) throw new Error('属性格式应为 ASN:数值');
-            integer(parts[0], 0, 65535);
-            integer(parts[1], 0, 65535);
-        });
-        return values.join(' ');
-    }
+    if (kind === 'community') return normalizeStandardCommunities(value);
     if (kind === 'raw') {
         const hex = String(value ?? '');
         if (/[^\da-f\s]/i.test(hex) || hex.replace(/\s/g, '').length % 2) throw new Error('请输入完整的十六进制字节');
@@ -414,11 +475,12 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
             );
             if (!Number.isSafeInteger(getGeneratedRouteCount(config) * valueCount))
                 throw new Error('生成属性值总数超出安全整数范围');
-            const bounds = boundsFor(rule, definition);
-            const start = rule.mode === 'increment' ? BigInt(integer(rule.start, ...bounds)) : null;
+            const generator = getCommunityGenerator(rule, definition.default);
+            const bounds = [0, generator.max];
+            const start = rule.mode === 'increment' ? BigInt(integer(generator.start, ...bounds)) : null;
             const step = rule.mode === 'increment' ? BigInt(integer(rule.step, -0xffffffff, 0xffffffff)) : null;
-            const min = rule.mode === 'random' ? integer(rule.min, ...bounds) : null;
-            const max = rule.mode === 'random' ? integer(rule.max, min, bounds[1]) : null;
+            const min = rule.mode === 'random' ? integer(generator.start, ...bounds) : null;
+            const max = rule.mode === 'random' ? integer(generator.end, min, bounds[1]) : null;
             value = Array.from({ length: valueCount }, (_, offset) => {
                 const valueIndex = index * valueCount + offset;
                 if (!Number.isSafeInteger(valueIndex)) throw new Error('生成属性值索引超出安全整数范围');
@@ -427,9 +489,7 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
                         ? Number(start + BigInt(valueIndex) * step)
                         : min + Math.floor([0.15, 0.52, 0.91][valueIndex % 3] * (max - min + 1));
                 integer(number, ...bounds);
-                return definition.valueType === 'extendedCommunity'
-                    ? `${rule.subtype ?? definition.default.subtype}:${rule.base ?? definition.default.base}:${number}`
-                    : `${rule.base ?? definition.default.base}:${number}`;
+                return formatGeneratedCommunity(generator.prefix, number);
             });
         } else if (definition.valueType === 'ipAddress' || definition.valueType === 'ipv6') {
             const start = ipNumber(rule.mode === 'increment' ? rule.start : rule.min);
@@ -469,10 +529,9 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
                       index * integer(rule.step, -0xffffffff, 0xffffffff)
                     : random(ip ? ipv4Number(rule.min) : rule.min, ip ? ipv4Number(rule.max) : rule.max);
             value = ip ? ipv4String(number) : number;
-            if (definition.valueType === 'extendedCommunity') value = `${rule.subtype}:${rule.base}:${value}`;
-            else if (definition.valueType === 'community') value = `${rule.base}:${value}`;
         }
         value = checkValue(rule, value, definition, config);
+        if (rule.type === 'asPath' && value) return describeAsPath(rule, value);
         const option = definition.fields?.fixed
             ?.find(field => field.key === 'value')
             ?.options?.find(item => String(item.value) === String(value));
@@ -483,7 +542,7 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
     }
 }
 
-export function validateAttributeRule(rule, config = {}) {
+export function getAttributeRuleError(rule, config = {}) {
     try {
         const definition = definitionFor(rule.type);
         const oldPathCount = rule.type === 'addPath' && rule.count !== undefined && rule.value === undefined;
@@ -516,8 +575,12 @@ export function validateAttributeRule(rule, config = {}) {
         previewAttributeRule(rule, 0, config, true);
         const last = Math.max(0, getGeneratedRouteCount(config) - 1);
         previewAttributeRule(rule, last, config, true);
-        return '';
+        return null;
     } catch (error) {
-        return error.message;
+        return error;
     }
+}
+
+export function validateAttributeRule(rule, config = {}) {
+    return getAttributeRuleError(rule, config)?.message || '';
 }

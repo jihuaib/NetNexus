@@ -58,7 +58,7 @@ test.describe('Label ADD-PATH peer configuration', () => {
             const originalCall = controller.call.bind(controller);
             controller.state.bgp.configs.set(peerCase.configKey, {
                 ...peerCase.config,
-                addressFamilyConfig: { 12: { sendAddPath: false, sendSrv6PrefixSid: false } }
+                addressFamilyConfig: { 12: { sendAddPath: false } }
             });
             controller.call = async (method, ...args) => {
                 if (method === `bgp.save${peerCase.configKey}`) savedPayloads.push(JSON.parse(JSON.stringify(args[0])));
@@ -93,10 +93,10 @@ test.describe('Label ADD-PATH peer configuration', () => {
                     await saveButton.click();
                     await expect.poll(() => savedPayloads.length).toBe(previousCount + 1);
                     const payload = savedPayloads[savedPayloads.length - 1];
-                    expect(payload.addressFamilyConfig[12]).toEqual({
-                        sendAddPath: expectedAddPath,
-                        sendSrv6PrefixSid: false
-                    });
+                    expect(payload.addressFamilyConfig[12]).toEqual({ sendAddPath: expectedAddPath });
+                    for (const options of Object.values(payload.addressFamilyConfig)) {
+                        expect(options).not.toHaveProperty('sendSrv6PrefixSid');
+                    }
                     await expect(page.locator('.nn-toast-error')).toHaveCount(0);
                     return payload;
                 };
@@ -118,19 +118,13 @@ test.describe('Label ADD-PATH peer configuration', () => {
                 expect(enabledPayload[peerCase.capabilitiesKey]).toContain(69);
                 expect(enabledPayload[peerCase.familiesKey]).toContain(12);
 
-                // A stored SRv6 setting for Label must not become a sendable peer option.
-                controller.state.bgp.configs.get(peerCase.configKey).addressFamilyConfig[12].sendSrv6PrefixSid = true;
+                // Loading a legacy peer config should discard the SRv6 switch and keep ADD-PATH.
+                controller.state.bgp.configs.get(peerCase.configKey).addressFamilyConfig[1].sendSrv6PrefixSid = true;
                 await page.reload();
                 await page.getByRole('tab', { name: peerCase.tab, exact: true }).click();
                 await expect(labelAddPath).toBeEnabled();
                 await expect(labelAddPath).toBeChecked();
-                const srv6Field = form.locator('.nn-form-item').filter({ hasText: /^SRv6 SID/ });
-                if (peerCase.type === 'ipv6') {
-                    await expect(srv6Field.getByRole('checkbox')).toHaveCount(2);
-                    await expect(srv6Field.getByRole('checkbox', { name: 'IPv4 Label', exact: true })).toHaveCount(0);
-                } else {
-                    await expect(srv6Field).toHaveCount(0);
-                }
+                await expect(page.getByText('SRv6 SID', { exact: true })).toHaveCount(0);
                 await save(true);
 
                 await capabilityLabel.click();

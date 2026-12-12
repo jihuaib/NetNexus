@@ -1,4 +1,5 @@
 import registry from '../../../shared/bgpAttributes.json';
+import extendedCommunity from '../../../shared/bgpExtendedCommunities.js';
 import { BGP_ADDR_FAMILY } from '../../const/bgpConst';
 import {
     addDetailItem,
@@ -120,7 +121,12 @@ function attributeCards(entry, index, route) {
     if (type === 'rt' || type === 'extendedCommunities') {
         const extCommunities = words(value).map(token => {
             if (typeof token !== 'string') return token;
-            return type === 'rt' ? `RT ${token}` : token.replace(/^(rt|soo):/iu, (_, kind) => `${kind.toUpperCase()} `);
+            if (type === 'rt') return `RT ${token}`;
+            try {
+                return extendedCommunity.extendedCommunityHex(token);
+            } catch (_error) {
+                return token;
+            }
         });
         return readableAttributeCards({ typeCode: 16, extCommunities }, index);
     }
@@ -135,13 +141,22 @@ function attributeCards(entry, index, route) {
         };
         const service = { serviceType: type === 'srv6L2' ? 'l2' : 'l3', sidInfos: [sidInfo] };
         descriptor = { typeCode: 40, prefixSid: { srv6Services: [service] } };
+    } else if (type === 'asPath' && entry.segmentType !== undefined && present(value)) {
+        descriptor = { typeCode: codes.asPath, asPath: [{ type: entry.segmentType, asNumbers: words(value) }] };
     } else {
         descriptor = { typeCode: codes[type], [type]: value };
         if (type === 'nextHop' && value === '') descriptor.nextHop = '自动（连接本地地址）';
     }
     const groups = readableAttributeCards(descriptor, index);
     if (definitions.has(type)) groups[0].title = definitions.get(type).label;
-    if (type === 'asPath' && entry.prependLocalAs === false) addDetailItem(groups[0], 'eBGP 追加本地 AS', false);
+    if (type === 'asPath') {
+        const definition = definitions.get(type);
+        const field = definition.fields.common.find(item => item.key === 'segmentType');
+        const segmentType = entry.segmentType ?? definition.default.segmentType;
+        const name = field.options.find(option => option.value === Number(segmentType))?.label;
+        addDetailItem(groups[0], field.label, name ?? segmentType);
+        if (entry.prependLocalAs === false) addDetailItem(groups[0], 'eBGP 追加本地 AS', false);
+    }
     return groups;
 }
 

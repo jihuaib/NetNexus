@@ -147,6 +147,11 @@ const communityPolicies = {
                 { rawHex: '0602aabbccddeeff', formatted: 'RT 2864434397:61183' },
                 { rawHex: '0603aabbccddeeff', formatted: 'SOO 2864434397:61183' },
                 { rawHex: '9902000100000002', formatted: 'RT 65536:2' },
+                { rawHex: '8006fde8447a0000', formatted: 'unknown(128|6)' },
+                { rawHex: '800cfde842c80000', formatted: 'unknown(128|12)' },
+                'hex:800900000000002e',
+                'hex:8108c00002010064',
+                'hex:030b400100000064',
                 'hex:030c000000000008',
                 'hex:430c000000000008'
             ]
@@ -166,6 +171,13 @@ for (const value of [
     '65000:123',
     '颜色值',
     '100',
+    '标记位（Flags）',
+    'Color-Only 类型（CO）',
+    'Color 100 (Flags=0x4001, CO=1)',
+    '速率上限（字节/秒）',
+    '速率上限（报文/秒）',
+    'Traffic Marking DSCP 46',
+    'Redirect RT 192.0.2.1:100',
     'MAC 迁移序号',
     '42',
     'MPLS 标签',
@@ -180,6 +192,7 @@ assert.ok(!policyText.includes('2864434397:61183'), 'stored EVPN values must ove
 assert.ok(!policyText.includes('65536:2'), 'unknown type must not inherit an unrelated RT subtype interpretation');
 assert.ok(policyDetails.attributes.some(group => group.title.includes('ES-Import RT')));
 assert.ok(policyDetails.attributes.some(group => group.title === '路由器 MAC'));
+assert.ok(policyDetails.attributes.some(group => group.title === 'FlowSpec 重定向'));
 assert.ok(policyDetails.attributes.some(group => group.raw === '9902000100000002'));
 assert.equal(
     JSON.stringify(communityPolicies),

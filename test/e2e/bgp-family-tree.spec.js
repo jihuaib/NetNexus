@@ -190,16 +190,20 @@ test.describe('BGP family tree workspaces', () => {
         {
             type: 'communities',
             label: 'Community',
+            formats: '标准团体输入格式',
             fixed: '65000:100\n65000:200',
             groups: ['65000:100 65000:200', '65000:300 65000:400'],
-            incrementPrefix: '65000:'
+            incrementPrefix: '65123:',
+            randomPrefix: '65001:'
         },
         {
             type: 'extendedCommunities',
             label: 'Extended Community',
+            formats: '扩展团体输入格式',
             fixed: 'rt:65000:100\nsoo:65000:200\nhex:0002fde800000064',
             groups: ['rt:65000:100 soo:65000:200', 'hex:430a010203040506 soo:192.0.2.1:20'],
-            incrementPrefix: 'soo:65000:'
+            incrementPrefix: 'soo:65000:',
+            randomPrefix: 'color:1:'
         }
     ]) {
         test(`${definition.label} edits multiple values per route and preserves independent repeated nodes`, async ({
@@ -212,6 +216,7 @@ test.describe('BGP family tree workspaces', () => {
             await page.getByTestId(basicFieldId(profile, 'mask')).fill('32');
             await page.getByTestId(basicFieldId(profile, 'count')).fill('3');
             await page.getByTestId(`${prefix}-tree-attribute-${definition.type}`).click();
+            await expect(page.getByRole('table', { name: definition.formats })).toBeVisible();
             const valueInput = page.getByTestId(`${prefix}-attribute-value-input`);
             await expect(valueInput).toHaveJSProperty('tagName', 'TEXTAREA');
             await valueInput.fill(definition.fixed);
@@ -224,6 +229,14 @@ test.describe('BGP family tree workspaces', () => {
                 .toBe(definition.fixed);
 
             await mode(page, profile, '值列表');
+            if (definition.type === 'communities') {
+                const list = page.getByTestId(`${prefix}-attribute-values-input`);
+                await list.fill('65000:1\n65000:2');
+                await page.getByTestId(`${prefix}-attribute-community-select`).click();
+                await page.getByRole('option', { name: 'BLACKHOLE · 65535:666', exact: true }).click();
+                await expect(list).toHaveValue('65000:1\n65000:2 BLACKHOLE');
+                await expect(previews).toHaveText(['65000:1', '65000:2 65535:666', '65000:1']);
+            }
             await page.getByTestId(`${prefix}-attribute-values-input`).fill(definition.groups.join('\n'));
             await expect(previews).toHaveText([definition.groups[0], definition.groups[1], definition.groups[0]]);
             await expect(page.getByTestId(`${prefix}-attribute-valueCount-input`)).toHaveCount(0);
@@ -235,11 +248,11 @@ test.describe('BGP family tree workspaces', () => {
             await mode(page, profile, '递增');
             await expect(page.getByTestId(`${prefix}-attribute-valueCount-input`)).toHaveValue('1');
             await page.getByTestId(`${prefix}-attribute-valueCount-input`).fill('2');
-            await page.getByTestId(`${prefix}-attribute-base-input`).fill('65000');
-            await page.getByTestId(`${prefix}-attribute-start-input`).fill('100');
+            const bound = key => page.getByTestId(`${prefix}-attribute-${key}Entry-input`);
+            const start = `${definition.incrementPrefix}100`;
+            await expect(page.getByTestId(`${prefix}-attribute-base-input`)).toHaveCount(0);
+            await bound('start').fill(start);
             await page.getByTestId(`${prefix}-attribute-step-input`).fill('10');
-            if (definition.type === 'extendedCommunities')
-                await selectOption(page, `${prefix}-attribute-subtype-select`, 'Site of Origin (SoO)');
             const incrementPreviews = ['100 110', '120 130', '140 150'].map(group =>
                 group
                     .split(' ')
@@ -251,14 +264,17 @@ test.describe('BGP family tree workspaces', () => {
             await mode(page, profile, '随机');
             await expect(page.getByTestId(`${prefix}-attribute-valueCount-input`)).toHaveValue('1');
             await page.getByTestId(`${prefix}-attribute-valueCount-input`).fill('3');
-            await page.getByTestId(`${prefix}-attribute-base-input`).fill('65000');
-            await page.getByTestId(`${prefix}-attribute-min-input`).fill('400');
-            await page.getByTestId(`${prefix}-attribute-max-input`).fill('402');
+            await expect(page.getByTestId(`${prefix}-attribute-base-input`)).toHaveCount(0);
+            const min = `${definition.randomPrefix}400`;
+            const max = `${definition.randomPrefix}402`;
+            await bound('min').fill(min);
+            await bound('max').fill(max);
             const randomGroups = await previews.allTextContents();
             for (const group of randomGroups) {
                 const values = group.trim().split(/\s+/);
                 expect(values).toHaveLength(3);
                 for (const value of values) {
+                    expect(value.startsWith(definition.randomPrefix)).toBe(true);
                     const suffix = Number(value.split(':').at(-1));
                     expect(suffix).toBeGreaterThanOrEqual(400);
                     expect(suffix).toBeLessThanOrEqual(402);
@@ -273,17 +289,20 @@ test.describe('BGP family tree workspaces', () => {
                 ['increment', '2'],
                 ['random', '3']
             ]);
+            expect(savedRules[0].startEntry).toBe(start);
+            expect(savedRules[1]).toMatchObject({ minEntry: min, maxEntry: max });
             await page.reload();
             await expect(page.getByTestId(generateButtonId(profile))).toBeEnabled();
             const nodes = page.getByTestId(`${prefix}-tree-attribute-${definition.type}`);
             await expect(nodes).toHaveCount(2);
             await nodes.first().click();
             await expect(page.getByTestId(`${prefix}-attribute-valueCount-input`)).toHaveValue('2');
-            await expect(page.getByTestId(`${prefix}-attribute-start-input`)).toHaveValue('100');
+            await expect(bound('start')).toHaveValue(start);
             await expect(previews).toHaveText(incrementPreviews);
             await nodes.last().click();
             await expect(page.getByTestId(`${prefix}-attribute-valueCount-input`)).toHaveValue('3');
-            await expect(page.getByTestId(`${prefix}-attribute-min-input`)).toHaveValue('400');
+            await expect(bound('min')).toHaveValue(min);
+            await expect(bound('max')).toHaveValue(max);
             await generate(page, profile);
             await expectGeneratedCount(page, profile, 3);
             expect(

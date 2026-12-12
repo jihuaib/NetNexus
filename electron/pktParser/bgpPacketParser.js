@@ -25,7 +25,7 @@ const {
     getBgpOriginType,
     getBgpAddPathTypeName
 } = require('../utils/bgp/bgpUtils');
-const { parseAsPath } = require('../utils/bgp/bgpAsPath');
+const { parseAsPath, formatAsPath } = require('../utils/bgp/bgpAsPath');
 const { parseBgpLsAttribute } = require('../utils/bgp/bgpLsAttribute');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../shared/bgpCommunityParser');
 
@@ -1246,9 +1246,7 @@ function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, typeCode) {
     let offset = valueOffset;
     const summaries = [];
     for (const { type, typeName, asNumbers } of segments) {
-        const asText = asNumbers.join(' ');
-        const summary =
-            type === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE ? `${typeName}: ${asText}` : `${typeName}: {${asText}}`;
+        const summary = `${typeName}: ${formatAsPath([{ type, asNumbers }])}`;
         const segmentNode = createTreeNode(
             `Segment ${summaries.length + 1} (${typeName})`,
             offset,
@@ -1315,15 +1313,20 @@ function addCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd) {
 
 function addExtendedCommunityFields(node, community, offset) {
     const fields = community.fields || {};
-    const wideAdministrator = community.type !== 0 && community.kind !== 'linkBandwidth';
+    const wideAdministrator = fields.administratorType === 'IPv4' || fields.administratorType === 'AS4';
     const metadata = {
         globalAdministrator: ['Global Administrator', 2, wideAdministrator ? 4 : 2],
         localAdministrator: ['Local Administrator', wideAdministrator ? 6 : 4, wideAdministrator ? 2 : 4],
         administratorType: ['Administrator Type', 0, 1],
         flags: ['Flags', 2, ['color', 'l2Attributes'].includes(community.kind) ? 2 : 1],
         color: ['Color', 4, 4],
+        colorOnly: ['Color-Only Type (CO)', 2, 1],
         bandwidthBytesPerSecond: ['Bandwidth (bytes/s)', 4, 4],
         bandwidthBitsPerSecond: ['Bandwidth (bits/s)', 4, 4],
+        trafficRateId: ['Traffic Rate ID', 2, 2],
+        rateBytesPerSecond: ['Traffic Rate (bytes/s)', 4, 4],
+        ratePacketsPerSecond: ['Traffic Rate (packets/s)', 4, 4],
+        dscp: ['DSCP', 7, 1],
         tunnelType: ['Tunnel Type', 6, 2],
         tunnelTypeName: ['Tunnel Type Name', 6, 2],
         validationState: ['Validation State', 7, 1],

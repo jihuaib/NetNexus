@@ -1,6 +1,8 @@
 const fs = require('fs');
 const zlib = require('zlib');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
+const { parseAsPath } = require('../bgpAsPath');
+const { BGP_AS_PATH_TYPE } = require('../../../const/bgpConst');
 
 // Bound retained data even when a corrupt header declares an enormous record.
 const MAX_MRT_RECORD_LENGTH = 64 * 1024 * 1024;
@@ -55,18 +57,21 @@ function parsePeerIndexTable(data) {
 }
 
 function decodeAsPath(value, asnSize) {
-    const numbers = [];
-    let offset = 0;
-    // Sets and confederations must remain raw: flattening changes semantics.
-    while (offset < value.length) {
-        if (offset + 2 > value.length || value[offset] !== 2) return null;
-        const count = value[offset + 1];
-        offset += 2;
-        if (offset + count * asnSize > value.length) return null;
-        for (let index = 0; index < count; index++, offset += asnSize)
-            numbers.push(asnSize === 4 ? value.readUInt32BE(offset) : value.readUInt16BE(offset));
-    }
-    return numbers.join(' ');
+    const { segments, errors } = parseAsPath(value, asnSize);
+    if (errors.length) return null;
+    // One descriptor represents one segment type. Retain mixed paths and
+    // noncanonical segment boundaries as raw bytes to avoid flattening them.
+    const type = segments[0]?.type ?? BGP_AS_PATH_TYPE.AS_SEQUENCE;
+    if (
+        segments.some(
+            (segment, index) =>
+                segment.type !== type || (index < segments.length - 1 && segment.asNumbers.length !== 255)
+        )
+    )
+        return null;
+    const entry = { type: 'asPath', value: segments.map(segment => segment.asNumbers.join(' ')).join(' ') };
+    if (type !== BGP_AS_PATH_TYPE.AS_SEQUENCE) entry.segmentType = type;
+    return entry;
 }
 
 function rawAttribute(flags, code, bytes) {
@@ -161,10 +166,8 @@ function parseBgpAttributes(buffer, { asnSize, compact, afi, safi }) {
         let entry;
         const regularFlags = flags & ~0x10;
         if (code === 1 && regularFlags === 0x40 && value.length === 1) entry = { type: 'origin', value: value[0] };
-        else if (code === 2 && regularFlags === 0x40) {
-            const asPath = decodeAsPath(value, asnSize);
-            if (asPath !== null) entry = { type: 'asPath', value: asPath };
-        } else if (code === 3 && regularFlags === 0x40 && value.length === 4)
+        else if (code === 2 && regularFlags === 0x40) entry = decodeAsPath(value, asnSize);
+        else if (code === 3 && regularFlags === 0x40 && value.length === 4)
             entry = { type: 'nextHop', value: ipv4BufferToString(value, 32) };
         else if (code === 4 && regularFlags === 0x80 && value.length === 4)
             entry = { type: 'med', value: value.readUInt32BE(0) };

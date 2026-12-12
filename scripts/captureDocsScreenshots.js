@@ -2419,13 +2419,13 @@ async function setupBgpDemo(win, longRunningProcesses) {
         family.IPV6_QP
     ];
     const addressFamilyConfig = {
-        [family.IPV4_UNC]: { sendAddPath: true, sendSrv6PrefixSid: false },
-        [family.IPV6_UNC]: { sendAddPath: true, sendSrv6PrefixSid: true },
-        [family.IPV4_LABEL_UNICAST]: { sendAddPath: false, sendSrv6PrefixSid: false },
-        [family.IPV4_MVPN]: { sendAddPath: false, sendSrv6PrefixSid: false },
-        [family.IPV6_MVPN]: { sendAddPath: false, sendSrv6PrefixSid: false },
-        [family.IPV4_QP]: { sendAddPath: false, sendSrv6PrefixSid: false },
-        [family.IPV6_QP]: { sendAddPath: false, sendSrv6PrefixSid: false }
+        [family.IPV4_UNC]: { sendAddPath: true },
+        [family.IPV6_UNC]: { sendAddPath: true },
+        [family.IPV4_LABEL_UNICAST]: { sendAddPath: false },
+        [family.IPV4_MVPN]: { sendAddPath: false },
+        [family.IPV6_MVPN]: { sendAddPath: false },
+        [family.IPV4_QP]: { sendAddPath: false },
+        [family.IPV6_QP]: { sendAddPath: false }
     };
     const openCap = [
         caps.MULTIPROTOCOL_EXTENSIONS,

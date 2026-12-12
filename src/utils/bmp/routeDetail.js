@@ -744,7 +744,10 @@ function formatExtendedCommunity(entry) {
                 text: decoded.formatted,
                 name: decoded.name,
                 description: decoded.description,
-                fields: decoded.fields,
+                fields:
+                    decoded.kind === 'linkBandwidth'
+                        ? { ...decoded.fields, transitive: decoded.transitive }
+                        : decoded.fields,
                 warnings: decoded.warnings
             };
         } catch (_error) {
@@ -778,6 +781,10 @@ function extendedCommunityCards(attribute, key) {
         encapsulation: ['封装方式', '对端为这条路由通告的隧道封装。'],
         validation: ['路由起源验证', '设备附带的起源验证结果。'],
         linkBandwidth: ['链路带宽', '用于通告链路带宽，支持按带宽分配流量。'],
+        trafficRate: ['FlowSpec 字节限速', '按字节限制匹配流量的速率。'],
+        trafficRatePackets: ['FlowSpec 报文限速', '限制匹配流量每秒通过的报文数。'],
+        trafficMarking: ['FlowSpec 流量标记', '将匹配报文的 DSCP 改为指定值。'],
+        redirect: ['FlowSpec 重定向', '将匹配的流量重定向到导入指定路由目标的 VRF。'],
         color: ['路由颜色（Color）', '用于将路由与相应的传输策略关联。'],
         macMobility: ['MAC 迁移', '携带 MAC 迁移序号与静态绑定标记。'],
         esiLabel: ['以太网段标签（ESI Label）', '携带以太网段标签和冗余模式。'],
@@ -788,11 +795,19 @@ function extendedCommunityCards(attribute, key) {
         other: ['扩展 Community', '设备携带的扩展策略标记。']
     };
     const fieldLabels = {
-        globalAdministrator: '全局管理员（AS）',
+        globalAdministrator: '全局管理员',
+        localAdministrator: '本地管理员',
+        administratorType: '管理员类型',
+        transitive: '可跨 AS 传递',
         bandwidthBytesPerSecond: '带宽（字节/秒）',
         bandwidthBitsPerSecond: '带宽（比特/秒）',
+        trafficRateId: '限速标识（ID）',
+        rateBytesPerSecond: '速率上限（字节/秒）',
+        ratePacketsPerSecond: '速率上限（报文/秒）',
+        dscp: 'DSCP',
         color: '颜色值',
-        flags: '标记位',
+        colorOnly: 'Color-Only 类型（CO）',
+        flags: '标记位（Flags）',
         sticky: '静态 MAC 绑定',
         sequenceNumber: 'MAC 迁移序号',
         singleActive: '单活模式',

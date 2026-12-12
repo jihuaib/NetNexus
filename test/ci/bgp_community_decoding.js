@@ -32,13 +32,35 @@ for (const invalid of ['', '0002fde8000000', '0002fde80000006400', 'not-hex', [0
 // These share the RT/SOO subtype octets but belong to different namespaces.
 assert.equal(parseExtendedCommunity('0602001122334455').kind, 'esImport');
 assert.equal(parseExtendedCommunity('0603001122334455').kind, 'routerMac');
-for (const raw of ['4002fde800000064', '4303fde800000064', '9902fde800000064']) {
+for (const raw of [
+    '4002fde800000064',
+    '4303fde800000064',
+    '9902fde800000064',
+    '0008fde800000064',
+    '8106fde8447a0000'
+]) {
     const decoded = parseExtendedCommunity(raw);
     assert.equal(decoded.recognized, false);
     assert.equal(decoded.valid, true, 'unrecognized well-formed communities must remain inspectable');
     assert.match(decoded.formatted, new RegExp(raw));
     assert.equal(decoded.rawHex, raw);
 }
+
+for (const [header, field] of [
+    ['8006', 'rateBytesPerSecond'],
+    ['800c', 'ratePacketsPerSecond']
+]) {
+    const negative = parseExtendedCommunity(`${header}fde8bf800000`);
+    assert.equal(negative.fields[field], 0, 'RFC 8955 treats a negative rate as zero');
+    assert.ok(negative.warnings.length);
+    assert.equal(parseExtendedCommunity(`${header}fde83f000000`).fields[field], 0.5);
+    const invalid = parseExtendedCommunity(`${header}fde87fc00000`);
+    assert.equal(invalid.valid, false);
+    assert.equal(JSON.parse(JSON.stringify(invalid)).fields[field], 'NaN');
+}
+assert.equal(parseExtendedCommunity('8009ffffffffffee').fields.dscp, 46, 'ignore all reserved marking bits');
+assert.deepEqual(parseExtendedCommunity('030b000100000064').fields, { flags: 1, colorOnly: 0, color: 100 });
+assert.deepEqual(parseExtendedCommunity('030bffff00000064').fields, { flags: 65535, colorOnly: 3, color: 100 });
 
 // RFC 10005 permits zero and both transitivity variants; non-finite and
 // negative wire values must remain explicit diagnostics after JSON transport.

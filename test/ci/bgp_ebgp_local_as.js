@@ -14,6 +14,8 @@ const BgpConst = require('../../electron/const/bgpConst');
 const { getAfiAndSafi } = require('../../electron/utils/bgp/bgpUtils');
 const { parseBgpPacket } = require('../../electron/utils/bgp/bgpPacketParser');
 const { ATTRIBUTE_DEFAULTS } = require('../../electron/utils/bgp/bgpAttributeRegistry');
+const { formatAsPath } = require('../../electron/utils/bgp/bgpAsPath');
+const { buildAttributeRuleContext } = require('../../electron/utils/bgp/simulator/bgpAttributeRules');
 
 const family = BgpConst.BGP_ADDR_FAMILY;
 const type = BgpConst.BGP_PATH_ATTR;
@@ -203,6 +205,116 @@ async function testLegacyPeerWithAggregator() {
     }
 }
 
+async function testSegmentTypes() {
+    const f = fixture(family.IPV4_UNC, 'auto', 4, 70000);
+    const segments = (packet, code) =>
+        packet.pathAttributes
+            .filter(item => item.typeCode === code)
+            .map(attr => attr.segments.map(segment => [segment.type, ...segment.asNumbers]));
+    try {
+        const attributeRules = [
+            { type: 'asPath', segmentType: '1', value: '64512 80000' },
+            { type: 'asPath', segmentType: 2, mode: 'increment', start: 64513 },
+            { type: 'asPath', segmentType: 3, mode: 'list', values: ['64514 80001'] },
+            {
+                type: 'asPath',
+                segmentType: 4,
+                mode: 'random',
+                min: 80002,
+                max: 80002,
+                minLength: 2,
+                maxLength: 2,
+                prependLocalAs: false
+            }
+        ];
+        await f.generate(1, undefined, { attributeRules });
+        const [packet] = f.packets();
+        assert.deepStrictEqual(segments(packet, type.AS_PATH), [
+            [
+                [2, 70000],
+                [1, 64512, 80000]
+            ],
+            [[2, 70000, 64513]],
+            [
+                [2, 70000],
+                [3, 64514, 80001]
+            ],
+            [[4, 80002, 80002]]
+        ]);
+        assert.deepStrictEqual(segments(packet, type.AS4_PATH), []);
+        assert.deepStrictEqual(
+            packet.pathAttributes
+                .filter(item => item.typeCode === type.AS_PATH)
+                .map(item => formatAsPath(item.segments)),
+            ['70000 {64512 80000}', '70000 64513', '70000 (64514 80001)', '[80002 80002]']
+        );
+
+        f.sent.length = 0;
+        f.session.peerCapFlags = 0;
+        f.peer.sendRoute();
+        const legacy = parseBgpPacket(f.sent[0], { asnSize: 2 });
+        assert.deepStrictEqual(segments(legacy, type.AS_PATH), [
+            [
+                [2, 23456],
+                [1, 64512, 23456]
+            ],
+            [[2, 23456, 64513]],
+            [
+                [2, 23456],
+                [3, 64514, 23456]
+            ],
+            [[4, 23456, 23456]]
+        ]);
+        assert.deepStrictEqual(segments(legacy, type.AS4_PATH), [
+            [
+                [2, 70000],
+                [1, 64512, 80000]
+            ],
+            [[2, 70000, 64513]],
+            [[2, 70000]]
+        ]);
+
+        f.sent.length = 0;
+        f.session.peerType = peerType.PEER_TYPE_IBGP;
+        f.peer.sendRoute();
+        const ibgp = parseBgpPacket(f.sent[0], { asnSize: 2 });
+        assert.deepStrictEqual(segments(ibgp, type.AS4_PATH), [[[1, 64512, 80000]]]);
+        assert.deepStrictEqual(segments(ibgp, type.AS_PATH), [
+            [[1, 64512, 23456]],
+            [[2, 64513]],
+            [[3, 64514, 23456]],
+            [[4, 23456, 23456]]
+        ]);
+        f.sent.length = 0;
+        f.session.peerType = peerType.PEER_TYPE_EBGP;
+        f.session.peerCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
+        const fullSet = Array.from({ length: 255 }, (_, index) => 80000 + index);
+        await f.generate(2, undefined, {
+            attributeRules: [
+                { type: 'asPath', segmentType: 1, value: fullSet.join(' ') },
+                { type: 'asPath', segmentType: 3, value: '' },
+                { type: 'asPath', segmentType: 4, value: '', prependLocalAs: false }
+            ]
+        });
+        assert.deepStrictEqual(segments(f.packets()[0], type.AS_PATH), [
+            [
+                [2, 70000],
+                [1, ...fullSet]
+            ],
+            [[2, 70000]],
+            []
+        ]);
+        for (const segmentType of [null, false, '', 0, -1, 2.5, 5, 'AS_SET']) {
+            assert.throws(
+                () => buildAttributeRuleContext({ attributeRules: [{ type: 'asPath', value: '64512', segmentType }] }),
+                /段类型/
+            );
+        }
+    } finally {
+        f.store.close();
+    }
+}
+
 async function testPersistenceAndCustomBytes() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'netnexus-ebgp-local-as-'));
     let f;
@@ -212,6 +324,11 @@ async function testPersistenceAndCustomBytes() {
         await f.generate(1, { mode: 'fixed', value: '64512 64513' });
         await f.generate(2, { mode: 'fixed', value: '64512 64513', prependLocalAs: false });
         assert.notStrictEqual(...Array.from(f.instance.routeMap.values()).map(route => route.attrId));
+        await f.generate(4, { mode: 'fixed', value: '64512 64513', segmentType: 1 });
+        await f.generate(5, { mode: 'fixed', value: '64512 64513', segmentType: 2 });
+        const [legacy, , set, sequence] = Array.from(f.instance.routeMap.values());
+        assert.notEqual(set.attrId, sequence.attrId);
+        assert.equal(legacy.attrId, sequence.attrId, 'explicit AS_SEQUENCE and legacy nodes must share a hash');
         const stored = Array.from(f.instance.routeMap.values()).map(route => f.instance.getRouteAttr(route));
         f.store.close();
         f = fixture(family.IPV4_UNC, 'mpReach', 4, 65001, dbPath);
@@ -221,7 +338,20 @@ async function testPersistenceAndCustomBytes() {
             stored
         );
         f.peer.sendRoute();
-        assert.deepStrictEqual(f.packets().map(asPaths), [[[65001, 64512, 64513]], [[64512, 64513]]]);
+        assert.deepStrictEqual(f.packets().map(asPaths), [
+            [[65001, 64512, 64513]],
+            [[64512, 64513]],
+            [[65001, 64512, 64513]]
+        ]);
+        const setPacket = f
+            .packets()
+            .find(packet =>
+                packet.pathAttributes.some(attr => attr.mpReach?.nlri.some(nlri => nlri.prefix === '198.51.100.4'))
+            );
+        assert.deepStrictEqual(
+            setPacket.pathAttributes.find(attr => attr.typeCode === type.AS_PATH).segments.map(segment => segment.type),
+            [2, 1]
+        );
         f.sent.length = 0;
         await f.generate(3, undefined, {
             attributeRules: [
@@ -294,6 +424,7 @@ async function testNodeIndependenceAndRegeneration() {
 async function main() {
     await testOutboundPrepend();
     await testLegacyPeerWithAggregator();
+    await testSegmentTypes();
     await testPersistenceAndCustomBytes();
     await testNodeIndependenceAndRegeneration();
     console.log(

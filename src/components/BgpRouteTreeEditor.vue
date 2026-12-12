@@ -101,14 +101,14 @@
                     @update:config="updateConfig"
                 />
                 <BgpSrPolicyNodeEditor
-                    v-else-if="currentNode?.editor === 'srPolicyTunnel'"
+                    v-else-if="currentNode?.editor === 'srPolicyTunnel' || selectedRule?.type === 'srPolicy'"
                     ref="nodeEditor"
                     :key="selectedKey"
                     :profile="getRouteProfile(profileKey)"
-                    :config="activeGroup.config"
-                    :errors="errors"
+                    :config="selectedRule ? selectedRule.value : activeGroup.config"
+                    :errors="tunnelErrors"
                     :disabled="disabled"
-                    @update:config="updateConfig"
+                    @update:config="value => (selectedRule ? updateRuleField('value', value) : updateConfig(value))"
                 />
                 <nn-form
                     v-else-if="basicSections.length"
@@ -126,17 +126,38 @@
                 </nn-form>
                 <template v-else-if="selectedRule">
                     <nn-form layout="vertical" class="attribute-rule-form">
-                        <nn-form-item v-if="modeOptions.length" label="生成方式" class="mode-field">
-                            <nn-select
-                                :value="selectedRule.mode"
-                                :options="modeOptions"
-                                :disabled="disabled"
-                                aria-label="生成方式"
-                                :data-testid="`${testPrefix}-attribute-mode-select`"
-                                @update:value="value => updateRuleField('mode', value)"
-                            />
-                            <div class="generation-mode-help">{{ generationModeHelp }}</div>
-                        </nn-form-item>
+                        <div v-if="modeOptions.length" class="generation-fields">
+                            <nn-form-item label="生成方式" class="mode-field">
+                                <nn-select
+                                    :value="selectedRule.mode"
+                                    :options="modeOptions"
+                                    :disabled="disabled"
+                                    aria-label="生成方式"
+                                    :data-testid="`${testPrefix}-attribute-mode-select`"
+                                    @update:value="value => updateRuleField('mode', value)"
+                                />
+                                <div class="generation-mode-help">{{ generationModeHelp }}</div>
+                            </nn-form-item>
+                            <nn-form-item
+                                v-if="
+                                    selectedRule.type === 'communities' && ['fixed', 'list'].includes(selectedRule.mode)
+                                "
+                                label="添加公认团体"
+                                class="community-picker"
+                            >
+                                <nn-select
+                                    :value="null"
+                                    :options="WELL_KNOWN_COMMUNITY_OPTIONS"
+                                    :disabled="disabled"
+                                    :placeholder="
+                                        selectedRule.mode === 'list' ? '选择后追加到最后一行' : '选择后追加到属性值'
+                                    "
+                                    aria-label="添加公认团体"
+                                    :data-testid="`${testPrefix}-attribute-community-select`"
+                                    @update:value="appendCommunity"
+                                />
+                            </nn-form-item>
+                        </div>
                         <RouteSchemaForm
                             :model-value="ruleEditorValue"
                             :sections="ruleSections"
@@ -156,13 +177,38 @@
                                 }}
                             </span>
                         </div>
-                        <div class="preview-values">
-                            <div v-for="(value, index) in previewValues" :key="index" class="preview-value">
+                        <div class="preview-values" :class="{ 'community-preview': selectedCatalog.entryFormats }">
+                            <div v-for="(sample, index) in previewValues" :key="index" class="preview-value">
                                 <span>路由 {{ index + 1 }}</span>
-                                <code>{{ value }}</code>
+                                <code>{{ sample.value }}</code>
+                                <span v-for="label in sample.labels" :key="label">{{ label }}</span>
                             </div>
                         </div>
                     </div>
+                    <table v-if="selectedCatalog.entryFormats" class="community-formats">
+                        <caption>
+                            {{ selectedRule.type === 'communities' ? '标准团体输入格式' : '扩展团体输入格式' }}
+                        </caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">类型</th>
+                                <th scope="col">写法</th>
+                                <th scope="col">示例</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="format in selectedCatalog.entryFormats" :key="format.syntax">
+                                <th scope="row">{{ format.label }}</th>
+                                <td>
+                                    <code>{{ format.syntax }}</code>
+                                    <small>{{ format.help }}</small>
+                                </td>
+                                <td>
+                                    <code v-for="example in format.examples" :key="example">{{ example }}</code>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </template>
             </div>
             <div v-if="hasNodeEditor" class="node-editor-footer">
@@ -267,6 +313,8 @@
     import {
         ATTRIBUTE_CATALOG,
         ATTRIBUTE_MODES,
+        WELL_KNOWN_COMMUNITY_OPTIONS,
+        communityEditorValues,
         getRouteTreeRules,
         getRuleSection,
         getRuleEditorSection,
@@ -279,7 +327,8 @@
         createAttributeRule,
         getAttributeRuleFields,
         describeAttributeRule,
-        previewAttributeRule
+        previewAttributeRule,
+        previewCommunityLabels
     } from '../view/bgp/bgpAttributeRules';
 
     const props = defineProps({
@@ -355,6 +404,9 @@
         )
     );
     const selectedRule = computed(() => treeRules.value.find(rule => rule.id === selectedNode.value.ruleId));
+    const tunnelErrors = computed(() =>
+        selectedRule.value ? props.errors[`rule:${selectedRule.value.id}`] || {} : props.errors
+    );
     const ruleStorageKey = rule => (getRuleSection(rule) === 'nlri' ? 'nlriRules' : 'attributeRules');
     const selectedCatalog = computed(() => catalogFor(selectedRule.value?.type));
     const rulesOfType = (rule, config) => visibleRouteRules(config).filter(item => item.type === rule.type);
@@ -582,7 +634,9 @@
     );
     const ruleSections = computed(() => [{ id: 'attributeRule', fields: ruleFields.value }]);
     const ruleEditorValue = computed(() => {
-        const model = { ...selectedRule.value };
+        const model = selectedCatalog.value?.valueCountValidation
+            ? communityEditorValues(selectedRule.value)
+            : { ...selectedRule.value };
         const ruleKey = `${activeGroup.value.id}:${selectedRule.value?.id}`;
         ruleFields.value
             .filter(field => field.array)
@@ -600,14 +654,18 @@
     const previewValues = computed(() =>
         [0, 1, 2].map(index => {
             try {
-                const value = previewAttributeRule(selectedRule.value, index, activeGroup.value.config);
-                return Array.isArray(value)
+                const value = previewAttributeRule(selectedRule.value, index, activeGroup.value.config, true);
+                const text = Array.isArray(value)
                     ? value.join(' ')
                     : typeof value === 'object'
                       ? JSON.stringify(value)
                       : String(value ?? '—');
+                return {
+                    value: text,
+                    labels: previewCommunityLabels(selectedRule.value.type, text)
+                };
             } catch (error) {
-                return error.message || '请完善属性配置';
+                return { value: error.message || '请完善属性配置', labels: [] };
             }
         })
     );
@@ -662,6 +720,12 @@
     const updateRuleValues = model => {
         const changedKey = Object.keys(model).find(key => model[key] !== ruleEditorValue.value[key]);
         if (changedKey) updateRuleField(changedKey, model[changedKey]);
+    };
+    const appendCommunity = name => {
+        if (!name) return;
+        const key = selectedRule.value.mode === 'list' ? 'values' : 'value';
+        const current = ruleEditorValue.value[key] ?? '';
+        updateRuleField(key, `${current}${current && !/\s$/.test(current) ? ' ' : ''}${name}`);
     };
     const ruleFieldError = key => {
         const storageKey = ruleStorageKey(selectedRule.value);
@@ -823,7 +887,14 @@
     onDeactivated(closeContextMenu);
     const selectFieldError = async field => {
         if (!field) return;
-        if (field.startsWith('rule:')) return selectAttribute(field.slice(5));
+        if (field.startsWith('rule:')) {
+            selectAttribute(field.slice(5));
+            if (selectedRule.value?.type === 'srPolicy') {
+                await nextTick();
+                nodeEditor.value?.focus(Object.keys(tunnelErrors.value)[0]);
+            }
+            return;
+        }
         const patternField = /^(?:srPolicyPatterns|nlriPatterns)\.([^.]+)/.exec(field)?.[1];
         if (
             patternField ||
@@ -910,6 +981,10 @@
         min-height: 0;
         overflow: auto;
     }
+    .route-tree-scroll :deep(.nn-tree-title) {
+        flex: 1;
+        min-width: 0;
+    }
     .route-tree-title {
         display: flex;
         align-items: center;
@@ -935,6 +1010,8 @@
         line-height: 18px;
     }
     .tree-node-summary {
+        flex: 1 1 0;
+        width: 0;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1016,8 +1093,18 @@
     .attribute-rule-form :deep(.nn-select) {
         min-height: 28px;
     }
+    .generation-fields {
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 12px;
+    }
+    .community-picker {
+        flex: 1 1 200px;
+        min-width: 0;
+    }
     .mode-field {
         max-width: 540px;
+        min-width: 0;
     }
     .mode-field :deep(.nn-select) {
         width: 190px;
@@ -1026,6 +1113,46 @@
         margin-top: 5px;
         color: var(--nn-color-text-secondary);
         font-size: 11px;
+    }
+    .community-formats {
+        width: 100%;
+        margin: 10px 0;
+        table-layout: fixed;
+        border-collapse: collapse;
+        font-size: 12px;
+        line-height: 1.45;
+    }
+    .community-formats caption,
+    .community-formats th,
+    .community-formats td {
+        text-align: left;
+        vertical-align: top;
+        padding: 4px 6px;
+    }
+    .community-formats caption {
+        font-weight: 600;
+        caption-side: top;
+    }
+    .community-formats th:first-child {
+        width: 21%;
+    }
+    .community-formats thead {
+        background: var(--nn-color-bg-muted);
+    }
+    .community-formats tbody tr {
+        border-bottom: 1px solid var(--nn-color-border-light);
+    }
+    .community-formats th {
+        font-weight: 500;
+    }
+    .community-formats code,
+    .community-formats small {
+        display: block;
+        overflow-wrap: anywhere;
+    }
+    .community-formats small {
+        font-size: 11px;
+        color: var(--nn-color-text-secondary);
     }
     .attribute-rule-fields {
         display: grid;
@@ -1080,6 +1207,17 @@
         color: var(--nn-color-text-strong);
         font-size: 12px;
         overflow-wrap: anywhere;
+    }
+    .community-preview {
+        grid-template-columns: 1fr;
+    }
+    .community-preview .preview-value {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        column-gap: 8px;
+    }
+    .community-preview .preview-value > :not(:first-child) {
+        grid-column: 2;
     }
     .nlri-heading {
         display: flex;

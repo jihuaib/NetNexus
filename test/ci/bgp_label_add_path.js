@@ -219,11 +219,13 @@ async function main() {
         );
         assert.deepEqual(f.store.getRouteGroupRoutes('label-group'), before);
         assert.equal(f.sent.length, 0);
-        assert.throws(
-            () => f.generate('label-group', { attributeRules: [{ type: 'srv6', value: '2001:db8::1' }] }),
-            /不适用|SRv6/,
-            'Label ADD-PATH must not enable SRv6'
-        );
+        await f.generate('label-group', { attributeRules: [{ type: 'srv6', value: '2001:db8::1' }] });
+        assert.deepEqual(paths(reaches(f)), paths(f.rows()));
+        for (const packet of f.packets()) {
+            const prefixSid = packet.pathAttributes.find(attr => attr.typeCode === type.PREFIX_SID);
+            assert.equal(prefixSid.prefixSid.srv6Services[0].sidInfos[0].sid, '2001:db8::1');
+        }
+        f.sent.length = 0;
         await f.generate('label-group', {
             count: 2,
             nlriRules: [

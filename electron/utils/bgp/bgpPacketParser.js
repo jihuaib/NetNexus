@@ -23,7 +23,7 @@ const {
     getBgpNotificationErrorName,
     getBgpAddPathTypeName
 } = require('./bgpUtils');
-const { parseAsPath } = require('./bgpAsPath');
+const { parseAsPath, formatAsPath } = require('./bgpAsPath');
 const { parseBgpLsAttribute } = require('./bgpLsAttribute');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../../shared/bgpCommunityParser');
 
@@ -1698,17 +1698,11 @@ function getBgpPacketSummary(parsedPacket) {
 
                     if (attr.typeCode === BgpConst.BGP_PATH_ATTR.ORIGIN) {
                         summary += `: ${attr.origin}`;
-                    } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH) {
-                        if (attr.segments) {
-                            summary += ': ';
-                            attr.segments.forEach(seg => {
-                                if (seg.typeName === 'AS_SEQUENCE') {
-                                    summary += seg.asNumbers.join(' ');
-                                } else {
-                                    summary += `{${seg.asNumbers.join(' ')}}`;
-                                }
-                            });
-                        }
+                    } else if (
+                        attr.typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH ||
+                        attr.typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH
+                    ) {
+                        if (attr.segments) summary += `: ${formatAsPath(attr.segments)}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.NEXT_HOP) {
                         summary += `: ${attr.nextHop}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.LOCAL_PREF) {

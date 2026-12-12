@@ -5,6 +5,7 @@ const { encodeBgpLsAttribute } = require('../../utils/bgp/bgpLsAttribute');
 const { encodeSrPolicyNlri, encodeSrPolicyTunnel } = require('../../utils/bgp/addressFamily/srPolicy');
 const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { isConfederation, normalizeAsPathSegmentType } = require('../../utils/bgp/bgpAsPath');
 const { extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
 const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
 
@@ -18,17 +19,19 @@ const { encodeExtendedCommunities } = require('../../../shared/bgpExtendedCommun
 const MAX_PENDING_ROUTE_STREAM_ROUTES = 2000;
 const MAX_CONFIGURED_ATTRIBUTE_CACHE_ENTRIES = 64;
 
-function encodeAsSequence(asNumbers, use4ByteAsn) {
-    const segments = [];
-    for (let index = 0; index < asNumbers.length; index += 255) {
-        const segment = asNumbers.slice(index, index + 255);
-        segments.push(0x02, segment.length);
-        for (const asn of segment)
-            segments.push(
-                ...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn > 0xffff ? BgpConst.BGP_AS_TRANS : asn))
-            );
+function encodeAsPathSegments(segments, use4ByteAsn) {
+    const bytes = [];
+    for (const { type, asNumbers } of segments) {
+        for (let index = 0; index < asNumbers.length; index += 255) {
+            const segment = asNumbers.slice(index, index + 255);
+            bytes.push(type, segment.length);
+            for (const asn of segment)
+                bytes.push(
+                    ...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn > 0xffff ? BgpConst.BGP_AS_TRANS : asn))
+                );
+        }
     }
-    return segments;
+    return bytes;
 }
 
 function parseRouteCommunities(communities) {
@@ -86,13 +89,10 @@ function encodeMplsLabel(label, bottom = true) {
 }
 
 class BgpPeer {
-    constructor(session, instance, addressFamilyOptions = {}) {
+    constructor(session, instance) {
         this.peerState = BgpConst.BGP_PEER_STATE.IDLE;
         this.session = session;
         this.instance = instance;
-        this.addressFamilyOptions = {
-            sendSrv6PrefixSid: addressFamilyOptions.sendSrv6PrefixSid === true
-        };
         this.configuredAttributeEncodingCache = new Map();
         this.immutableConfiguredAttributeEncodings = new WeakMap();
         this.immutableOutboundAttributeKeys = new WeakMap();
@@ -168,7 +168,6 @@ class BgpPeer {
             peerState: BgpConst.BGP_PEER_STATE_NAME[this.peerState],
             addressFamily: addressFamily,
             peerType: this.session.peerType,
-            sendSrv6PrefixSid: this.addressFamilyOptions.sendSrv6PrefixSid,
             ...addPathInfo
         };
     }
@@ -292,18 +291,32 @@ class BgpPeer {
             .split(/\s+/)
             .map(token => parseInt(token, 10))
             .filter(Number.isFinite);
-        if (prependLocalAs) asNumbers.unshift(Number(this.session.localAs));
+        const type = normalizeAsPathSegmentType(routeAttr.segmentType);
+        const segments = [];
+        if (prependLocalAs) {
+            const localAs = Number(this.session.localAs);
+            if (type === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE) asNumbers.unshift(localAs);
+            else segments.push({ type: BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE, asNumbers: [localAs] });
+        }
+        if (asNumbers.length) segments.push({ type, asNumbers });
 
         const fourOctet = this.usesFourOctetAs();
         const flags = BgpConst.BGP_PATH_ATTR_FLAGS;
         const types = BgpConst.BGP_PATH_ATTR;
-        const path = this.buildPathAttribute(types.AS_PATH, flags.TRANSITIVE, encodeAsSequence(asNumbers, fourOctet));
-        if (!fourOctet && asNumbers.some(asn => asn > 0xffff)) {
+        const path = this.buildPathAttribute(
+            types.AS_PATH,
+            flags.TRANSITIVE,
+            encodeAsPathSegments(segments, fourOctet)
+        );
+        if (fourOctet) return path;
+        // RFC 6793 §4.2.2 excludes confederation segments from AS4_PATH.
+        const as4Segments = segments.filter(segment => !isConfederation(segment));
+        if (as4Segments.some(segment => segment.asNumbers.some(asn => asn > 0xffff))) {
             path.push(
                 ...this.buildPathAttribute(
                     types.AS4_PATH,
                     flags.OPTIONAL | flags.TRANSITIVE,
-                    encodeAsSequence(asNumbers, true)
+                    encodeAsPathSegments(as4Segments, true)
                 )
             );
         }
@@ -326,16 +339,6 @@ class BgpPeer {
         );
     }
 
-    canSendSrv6PrefixSid() {
-        return (
-            this.addressFamilyOptions.sendSrv6PrefixSid === true &&
-            getIpType(this.session.peerIp) === BgpConst.IP_TYPE.IPV6 &&
-            (this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 ||
-                this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6) &&
-            this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
-        );
-    }
-
     getDefaultSrv6EndpointBehavior() {
         return this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4
             ? ATTRIBUTE_DEFAULTS.srv6.endpointBehavior
@@ -343,10 +346,6 @@ class BgpPeer {
     }
 
     buildSrv6PrefixSidAttribute(routeAttr) {
-        if (routeAttr.attributePolicy !== 'configured' && !this.canSendSrv6PrefixSid()) {
-            return [];
-        }
-
         if (!routeAttr.srv6Sid) {
             return [];
         }
@@ -364,9 +363,7 @@ class BgpPeer {
             throw new Error(`SRv6 SID must be IPv6 address: ${routeAttr.srv6Sid}`);
         }
 
-        const endpointBehavior = Number.isInteger(Number(routeAttr.srv6EndpointBehavior))
-            ? Number(routeAttr.srv6EndpointBehavior)
-            : this.getDefaultSrv6EndpointBehavior();
+        const endpointBehavior = routeAttr.srv6EndpointBehavior ?? this.getDefaultSrv6EndpointBehavior();
         const structureFields = [
             'locatorBlockLength',
             'locatorNodeLength',
@@ -445,6 +442,7 @@ class BgpPeer {
                 return this.buildAsPathAttribute({
                     ...configured,
                     asPath: entry.value,
+                    segmentType: entry.segmentType,
                     prependLocalAs: entry.prependLocalAs
                 });
             case 'nextHop':
@@ -655,28 +653,23 @@ class BgpPeer {
     getOutboundRouteAttrGroupKey(route) {
         const source = this.getRouteAttr(route);
         const immutable = isImmutableCanonicalAttr(source);
-        const srv6Context =
-            source.attributePolicy === 'configured'
-                ? ''
-                : `${this.canSendSrv6PrefixSid()}:${this.getDefaultSrv6EndpointBehavior()}`;
+        const defaultBehavior =
+            source.attributePolicy !== 'configured' && source.srv6Sid ? this.getDefaultSrv6EndpointBehavior() : null;
         const cached = immutable && this.immutableOutboundAttributeKeys.get(source);
         let attributes;
-        if (cached?.srv6Context === srv6Context) {
+        if (cached?.defaultBehavior === defaultBehavior) {
             attributes = cached.attributes;
         } else {
             const attr = canonicalizeAttr(source);
             if (attr.attributePolicy !== 'configured') {
-                if (!this.canSendSrv6PrefixSid()) {
-                    attr.srv6Sid = '';
-                    attr.srv6EndpointBehavior = null;
-                } else if (!attr.srv6Sid) {
+                if (!attr.srv6Sid) {
                     attr.srv6EndpointBehavior = null;
                 } else if (attr.srv6EndpointBehavior === null) {
-                    attr.srv6EndpointBehavior = this.getDefaultSrv6EndpointBehavior();
+                    attr.srv6EndpointBehavior = defaultBehavior;
                 }
             }
             attributes = JSON.stringify(attr);
-            if (immutable) this.immutableOutboundAttributeKeys.set(source, { srv6Context, attributes });
+            if (immutable) this.immutableOutboundAttributeKeys.set(source, { defaultBehavior, attributes });
         }
         const isClassic =
             this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&

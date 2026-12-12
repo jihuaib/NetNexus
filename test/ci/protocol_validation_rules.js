@@ -105,6 +105,13 @@ expectField(createBgpIpv4RouteConfigValidationRules, 'srv6Sid', '2001:db8::1', s
 expectField(createBgpIpv4RouteConfigValidationRules, 'srv6Sid', '192.0.2.1', srv6, '请输入有效的SRv6 SID IPv6地址');
 expectField(createBgpIpv4RouteConfigValidationRules, 'srv6SidStep', '1', srv6, 'SRv6 SID递增超出IPv6地址范围');
 expectField(
+    createBgpIpv4RouteConfigValidationRules,
+    'srv6Sid',
+    '192.0.2.1',
+    { ...labeled, srv6Enabled: true },
+    '请输入有效的SRv6 SID IPv6地址'
+);
+expectField(
     createBgpIpv4QpRouteConfigValidationRules,
     'dqpnStep',
     '1',

@@ -92,69 +92,22 @@
                     </nn-col>
                 </nn-row>
             </div>
-
-            <div v-if="showSrv6 && !isLabelRoute" class="advanced-section">
-                <div class="section-title">SRv6</div>
-                <nn-row :gutter="[12, 0]">
-                    <nn-col :xs="24" :sm="12" :lg="8">
-                        <nn-form-item label="发送 SID">
-                            <nn-switch v-model:checked="draft.srv6Enabled" size="small" />
-                        </nn-form-item>
-                    </nn-col>
-                    <nn-col :xs="24" :sm="12" :lg="8">
-                        <nn-form-item label="SID 模式">
-                            <nn-radio-group
-                                v-model:value="draft.srv6SidMode"
-                                size="small"
-                                :disabled="!draft.srv6Enabled"
-                            >
-                                <nn-radio :value="BGP_SRV6_SID_MODE.FIXED">固定</nn-radio>
-                                <nn-radio :value="BGP_SRV6_SID_MODE.INCREMENT">递增</nn-radio>
-                            </nn-radio-group>
-                        </nn-form-item>
-                    </nn-col>
-                    <nn-col :xs="24" :sm="12" :lg="8">
-                        <nn-form-item label="SID">
-                            <nn-input v-model:value="draft.srv6Sid" :disabled="!draft.srv6Enabled" />
-                        </nn-form-item>
-                    </nn-col>
-                    <nn-col :xs="24" :sm="12">
-                        <nn-form-item label="SID Step">
-                            <nn-input
-                                v-model:value="draft.srv6SidStep"
-                                :disabled="!draft.srv6Enabled || draft.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT"
-                            />
-                        </nn-form-item>
-                    </nn-col>
-                    <nn-col :xs="24" :sm="12">
-                        <nn-form-item label="Endpoint">
-                            <nn-select
-                                v-model:value="draft.srv6EndpointBehavior"
-                                :options="endpointOptions"
-                                :disabled="!draft.srv6Enabled"
-                            />
-                        </nn-form-item>
-                    </nn-col>
-                </nn-row>
-            </div>
         </nn-form>
     </nn-modal>
 </template>
 
 <script setup>
     import { computed, reactive, watch } from 'vue';
-    import { BGP_LABEL_MODE, BGP_QP_ROUTE_GROWTH_MODE, BGP_SRV6_SID_MODE } from '../const/bgpConst';
+    import { BGP_LABEL_MODE, BGP_QP_ROUTE_GROWTH_MODE } from '../const/bgpConst';
     import BgpRandomAsPathFields from './BgpRandomAsPathFields.vue';
 
     const props = defineProps({
         open: { type: Boolean, default: false },
         config: { type: Object, required: true },
         isLabelRoute: { type: Boolean, default: false },
-        endpointOptions: { type: Array, default: () => [] },
         validationErrors: { type: Object, default: () => ({}) },
         title: { type: String, default: '路由高级配置' },
         showAddPath: { type: Boolean, default: false },
-        showSrv6: { type: Boolean, default: false },
         showQp: { type: Boolean, default: false },
         showLabel: { type: Boolean, default: false }
     });

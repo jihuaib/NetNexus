@@ -116,8 +116,7 @@ function wirePeer(afi = 1, safi = 1) {
             peerCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS,
             processCustomPkt: value => Buffer.from(value, 'hex')
         },
-        instance,
-        { sendSrv6PrefixSid: true }
+        instance
     );
 }
 
@@ -217,8 +216,8 @@ async function main() {
                 'med',
                 'custom',
                 'custom',
-                'custom',
-                'custom'
+                'asPath',
+                'asPath'
             ]
         );
         assert.deepEqual(first.communities, ['65000:10', '65000:10']);
@@ -229,10 +228,12 @@ async function main() {
             'hex:02020000fde80004',
             'hex:4402000102030405'
         ]);
-        assert.deepEqual(
-            first.pathAttributes.slice(-4).map(item => item.value),
-            [unknown, prefixSid, asSet, confed].map(bytes => bytes.toString('hex'))
-        );
+        assert.deepEqual(first.pathAttributes.slice(-4), [
+            { type: 'custom', value: unknown.toString('hex') },
+            { type: 'custom', value: prefixSid.toString('hex') },
+            { type: 'asPath', value: '70000 65001', segmentType: 1 },
+            { type: 'asPath', value: '65002', segmentType: 3 }
+        ]);
         assert.deepEqual(
             Buffer.from(wirePeer().buildRoutePathAttributes({ ...first, routeAttr: canonicalizeAttr(first) })),
             attrs,
@@ -331,14 +332,22 @@ async function main() {
         const old = (await parse(tableDump(1, Buffer.concat([as2Sequence, as2Set, as2Confed]))))[0];
         assert.equal(old.ip, '198.51.100.0');
         assert.equal(old.asPath, '65000 65001');
-        assert.deepEqual(
-            old.pathAttributes.slice(1).map(item => item.value),
-            ['40020a01020000fde80000fde9', '60020603010000fdea']
-        );
+        assert.deepEqual(old.pathAttributes.slice(1), [
+            { type: 'asPath', value: '65000 65001', segmentType: 1 },
+            { type: 'custom', value: '60020603010000fdea' }
+        ]);
+        const mixedPath = attribute(2, 0x40, '02010000fde804020000fde90000fdea');
+        const confedSet = attribute(2, 0x40, '04020000fde90000fdea');
+        const mixed = (await parse(rib({ entries: [{ attrs: Buffer.concat([mixedPath, confedSet]) }] })))[0];
+        assert.deepEqual(mixed.pathAttributes, [
+            { type: 'custom', value: mixedPath.toString('hex') },
+            { type: 'asPath', value: '65001 65002', segmentType: 4 }
+        ]);
         const aggregate = (await parse(tableDump(1, attribute(7, 0xc0, 'fde8c000020a'))))[0];
         assert.deepEqual(aggregate.pathAttributes, [{ type: 'aggregator', value: { as: 65000, ip: '192.0.2.10' } }]);
         const peer = wirePeer();
         const send = route => Buffer.from(peer.buildRoutePathAttributes({ routeAttr: canonicalizeAttr(route) }));
+        assert.deepEqual(send(mixed), Buffer.concat([mixedPath, confedSet]));
         assert.deepEqual(send(aggregate), attribute(7, 0xc0, '0000fde8c000020a'));
         peer.session.peerCapFlags = 0;
         assert.deepEqual(send(aggregate), attribute(7, 0xc0, 'fde8c000020a'));

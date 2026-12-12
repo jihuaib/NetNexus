@@ -23,7 +23,7 @@ const pathAttributes = [
     { type: 'med', value: 7 },
     { type: 'originatorId', value: '192.0.2.3' },
     { type: 'atomicAggregate', value: true },
-    { type: 'extendedCommunities', value: ['rt:65000:100', 'hex:030c000000000008'] },
+    { type: 'extendedCommunities', value: ['rt:65000:100', 'hex:030c000000000008', 'color:1:100', 'ovs:2'] },
     { type: 'custom', value: custom },
     { type: 'custom', value: '8009020001' },
     { type: 'custom', value: 'ff' }
@@ -52,12 +52,25 @@ assert.deepEqual(
     ['MED', 'AS Path', 'Aggregator', 'Cluster List', 'MED', 'Originator ID', 'Atomic Aggregate']
 );
 assert.deepEqual(items(display[0]), ['0']);
-assert.deepEqual(items(display[1]), ['空 AS 路径', '否']);
+assert.deepEqual(items(display[1]), ['空 AS 路径', 'AS_SEQUENCE', '否']);
+const paths = cards({
+    pathAttributes: [1, 2, 3, 4].map(segmentType => ({ type: 'asPath', value: '65000 65001', segmentType }))
+});
+assert.deepEqual(paths.map(items), [
+    ['{65000, 65001}', 'AS_SET'],
+    ['65000 → 65001', 'AS_SEQUENCE'],
+    ['(65000 → 65001)', 'AS_CONFED_SEQUENCE'],
+    ['[65000, 65001]', 'AS_CONFED_SET']
+]);
 assert.deepEqual(items(display[2]), ['4294967295', '192.0.2.254']);
 assert.deepEqual(items(display[3]), [['192.0.2.2', '192.0.2.1', '192.0.2.2']]);
 assert.equal(new Set(display.map(group => group.key)).size, display.length);
 assert.ok(values(display).includes('65000:100'));
 assert.ok(values(display).some(value => value.includes('VXLAN')));
+assert.ok(values(display).includes('Color 100 (Flags=0x4000, CO=1)'));
+const reservedColor = cards({ extendedCommunities: ['color:3:4294967295'] });
+assert.ok(values(reservedColor).includes('Color 4294967295 (Flags=0xc000, CO=3)'));
+assert.ok(values(display).includes('Invalid'));
 assert.equal(display.find(group => group.title.includes('99')).raw, 'c06301ff');
 assert.ok(
     display.some(group => group.raw === 'aabb'),
@@ -70,6 +83,37 @@ assert.equal(customGroups.at(-1).raw, 'ff');
 assert.deepEqual(items(display.find(group => group.key === 'route-encoding')), ['0']);
 assert.deepEqual(detail.pathAttributes, pathAttributes);
 assert.deepEqual(cards({ pathAttributes: [], asPath: '', med: 0 }), []);
+
+const policies = cards({
+    pathAttributes: [
+        {
+            type: 'extendedCommunities',
+            value: [
+                'bandwidth:65000:125000000',
+                'bandwidth-transitive:65000:125000000',
+                'traffic-rate:65000:1000',
+                'traffic-rate-packets:65000:100',
+                'traffic-marking:46',
+                'redirect:192.0.2.1:100',
+                'mac-mobility:1:100',
+                'router-mac:00:11:22:33:44:55'
+            ]
+        }
+    ]
+});
+assert.deepEqual(items(policies[0]), ['65000', '125000000', '1000000000', '否']);
+assert.deepEqual(items(policies[1]), ['65000', '125000000', '1000000000', '是']);
+assert.deepEqual(
+    policies.slice(2).flatMap(group => group.tags),
+    [
+        'Traffic Rate ID 65000 · 1000 bytes/s',
+        'Traffic Rate ID 65000 · 100 packets/s',
+        'Traffic Marking DSCP 46',
+        'Redirect RT 192.0.2.1:100',
+        'MAC Mobility sequence 100 (Sticky)',
+        'EVPN Router MAC 00:11:22:33:44:55'
+    ]
+);
 
 const older = cards({
     addressFamily: 9,

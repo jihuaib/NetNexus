@@ -49,7 +49,7 @@ function createSrv6Peer(instance, sentBuffers) {
         sendRoute: buffer => sentBuffers.push(Buffer.from(buffer))
     };
 
-    const peer = new BgpPeer(session, instance, { sendSrv6PrefixSid: true });
+    const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     return peer;
 }
@@ -72,12 +72,12 @@ function createAddPathSrv6Peer(instance, sentBuffers) {
             afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
     };
 
-    const peer = new BgpPeer(session, instance, { sendSrv6PrefixSid: true });
+    const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     return peer;
 }
 
-function createIpv4PeerWithSrv6Option(instance, sentBuffers) {
+function createIpv4Peer(instance, sentBuffers) {
     const session = {
         localIp: '192.0.2.254',
         localAs: 65000,
@@ -90,7 +90,7 @@ function createIpv4PeerWithSrv6Option(instance, sentBuffers) {
         sendRoute: buffer => sentBuffers.push(Buffer.from(buffer))
     };
 
-    const peer = new BgpPeer(session, instance, { sendSrv6PrefixSid: true });
+    const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     return peer;
 }
@@ -197,10 +197,6 @@ function getPrefixSid(packet) {
 
 function getPacketSrv6Sid(packet) {
     return getPrefixSid(packet).srv6Services[0].sidInfos[0].sid;
-}
-
-function hasPrefixSid(packet) {
-    return packet.pathAttributes.some(item => item.typeCode === BgpConst.BGP_PATH_ATTR.PREFIX_SID);
 }
 
 function assertPacketLengths(buffers) {
@@ -441,42 +437,36 @@ const ADD_PATH_PARSE_CONTEXT = {
     const { worker, instance, errors } = makeWorkerWithInstance(BgpConst.BGP_ADDR_FAMILY.IPV4_UNC);
     setWorkerBgpBaseConfig(worker);
 
-    worker.configIpv4Peer('config-ipv4-peer-no-srv6', {
+    worker.configIpv4Peer('config-ipv4-peer', {
         peerIp: '192.0.2.1',
         peerAs: 65001,
         holdTime: 180,
         openCap: [BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS],
         addressFamily: [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC],
-        addressFamilyConfig: {
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: {
-                sendSrv6PrefixSid: true
-            }
-        },
         role: '',
         openCapCustom: ''
     });
 
     assert.deepStrictEqual(errors, [], 'IPv4 peer config should not report errors');
-    assert.strictEqual(
-        instance.peerMap.get('192.0.2.1').addressFamilyOptions.sendSrv6PrefixSid,
-        false,
-        'IPv4 peer config must not enable SRv6 Prefix-SID'
-    );
+    assert.ok(!('sendSrv6PrefixSid' in instance.peerMap.get('192.0.2.1').getPeerInfo()));
 }
 
 {
     const { worker, instance, errors } = makeWorkerWithInstance(BgpConst.BGP_ADDR_FAMILY.IPV4_UNC);
     setWorkerBgpBaseConfig(worker);
 
-    worker.configIpv6Peer('config-ipv6-peer-srv6', {
+    worker.configIpv6Peer('config-ipv6-peer-legacy', {
         peerIpv6: '2001:db8::1',
         peerIpv6As: 65001,
         holdTimeIpv6: 180,
-        openCapIpv6: [BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS],
+        openCapIpv6: [
+            BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
+            BgpConst.BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING
+        ],
         addressFamilyIpv6: [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC],
         addressFamilyConfig: {
             [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: {
-                sendSrv6PrefixSid: true
+                sendSrv6PrefixSid: false
             }
         },
         roleIpv6: '',
@@ -484,11 +474,18 @@ const ADD_PATH_PARSE_CONTEXT = {
     });
 
     assert.deepStrictEqual(errors, [], 'IPv6 peer config should not report errors');
-    assert.strictEqual(
-        instance.peerMap.get('2001:db8::1').addressFamilyOptions.sendSrv6PrefixSid,
-        true,
-        'IPv6 peer config should enable SRv6 Prefix-SID for IPv4-UNC'
-    );
+    const peer = instance.peerMap.get('2001:db8::1');
+    assert.ok(!('sendSrv6PrefixSid' in peer.getPeerInfo()));
+    const sentBuffers = [];
+    peer.session.localIp = '2001:db8::fe';
+    peer.session.sendRoute = buffer => sentBuffers.push(Buffer.from(buffer));
+    peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
+    addIpv4Route(instance, '203.0.113.3', { srv6Sid: '2001:db8:505::1' });
+    peer.sendRoute();
+    assert.strictEqual(sentBuffers.length, 1);
+    const packet = parseBgpPacket(sentBuffers[0]);
+    assert.strictEqual(getPacketSrv6Sid(packet), '2001:db8:505::1', 'legacy peer setting must not filter SRv6');
+    assert.strictEqual(getPrefixSid(packet).srv6Services[0].sidInfos[0].endpointBehaviorName, 'End.DT4');
 }
 
 {
@@ -533,7 +530,7 @@ const ADD_PATH_PARSE_CONTEXT = {
 {
     const { worker, instance, responses, errors } = makeWorkerWithInstance(BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST);
 
-    worker.generateRoutes('generate-ipv4-label-no-srv6', {
+    worker.generateRoutes('generate-ipv4-label-srv6', {
         addressFamily: BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST,
         prefix: '198.51.101.1',
         mask: 32,
@@ -553,11 +550,8 @@ const ADD_PATH_PARSE_CONTEXT = {
         route.getRouteInfo(instance.getRouteAttr(route))
     );
     assert.strictEqual(routeInfo.label, 16000, 'IPv4 Label generation should keep MPLS label');
-    assert.strictEqual(
-        Object.prototype.hasOwnProperty.call(routeInfo, 'srv6Sid'),
-        false,
-        'IPv4 Label generation must ignore SRv6 SID fields'
-    );
+    assert.strictEqual(routeInfo.srv6Sid, '2001:db8:503::1');
+    assert.strictEqual(routeInfo.srv6EndpointBehavior, IPV4_SRV6_ENDPOINT_BEHAVIOR);
 }
 
 {
@@ -590,7 +584,7 @@ const ADD_PATH_PARSE_CONTEXT = {
 {
     const instance = createIpv4UnicastInstance();
     const sentBuffers = [];
-    const peer = createIpv4PeerWithSrv6Option(instance, sentBuffers);
+    const peer = createIpv4Peer(instance, sentBuffers);
 
     addIpv4Route(instance, '203.0.113.2', {
         srv6Sid: '2001:db8:504::1',
@@ -602,11 +596,11 @@ const ADD_PATH_PARSE_CONTEXT = {
     assert.strictEqual(sentBuffers.length, 1, 'IPv4 peer should still receive the IPv4 route itself');
 
     const packet = parseBgpPacket(sentBuffers[0]);
-    assert.strictEqual(hasPrefixSid(packet), false, 'IPv4 peer must not receive SRv6 Prefix-SID');
+    assert.strictEqual(getPacketSrv6Sid(packet), '2001:db8:504::1');
     assert.deepStrictEqual(
         packet.nlri.map(route => route.prefix),
         ['203.0.113.2'],
-        'IPv4 peer UPDATE should carry IPv4 NLRI without SRv6'
+        'IPv4 peer UPDATE should carry IPv4 NLRI with SRv6'
     );
 }
 
@@ -625,7 +619,7 @@ const ADD_PATH_PARSE_CONTEXT = {
     assert.strictEqual(sentBuffers.length, 1, 'IPv4 Label route should fit in one UPDATE');
 
     const packet = parseBgpPacket(sentBuffers[0]);
-    assert.strictEqual(hasPrefixSid(packet), false, 'IPv4 Label UPDATE must not carry SRv6 Prefix-SID');
+    assert.strictEqual(getPacketSrv6Sid(packet), '2001:db8:501::1');
     const reach = getMpReach(packet);
     assert.deepStrictEqual(
         reach.nlri.map(route => ({
@@ -633,7 +627,7 @@ const ADD_PATH_PARSE_CONTEXT = {
             label: route.labels[0].label
         })),
         [{ prefix: '203.0.114.1', label: 16000 }],
-        'IPv4 Label UPDATE should keep MPLS label NLRI only'
+        'IPv4 Label UPDATE should keep MPLS label NLRI with SRv6'
     );
 }
 

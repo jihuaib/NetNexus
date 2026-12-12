@@ -10,7 +10,7 @@ import { formatBgpRoutePrefix } from '../../utils/bgp/routePrefix';
 import { intersectRouteSequences } from './bgpRouteRange';
 import { intersectSrPolicySequences } from './bgpSrPolicyOverlap';
 import { IPV4_ROUTE_SECTIONS } from './ipv4RouteSchema';
-import { getSrPolicyField } from './bgpSrPolicyTree';
+import { getSrPolicyField, normalizeSrPolicyEditorConfig } from './bgpSrPolicyTree';
 export { getSrPolicyTree } from './bgpSrPolicyTree';
 import {
     createAttributeRule,
@@ -22,7 +22,7 @@ import {
     getRouteTreeRules,
     isRouteRuleVisible,
     getGeneratedRouteCount,
-    validateAttributeRule
+    getAttributeRuleError
 } from './bgpAttributeRules';
 import {
     createIpv4RouteGroup,
@@ -193,11 +193,7 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
     normalized.addressFamily = Number(normalized.addressFamily);
     if (isLinkStateRoute(profile)) normalized.vpn = profile.defaults.vpn;
     if (isSrPolicy(normalized)) {
-        if (!Array.isArray(normalized.segments)) normalized.segments = [];
-        if (!normalized.segmentType) {
-            const sid = normalized.segments.find(value => String(value ?? '').trim());
-            normalized.segmentType = /^\d+$/.test(String(sid ?? profile.defaults.segments[0]).trim()) ? 'mpls' : 'srv6';
-        }
+        normalized = normalizeSrPolicyEditorConfig(normalized, profile.defaults.segments[0]);
         normalized.srPolicyPatterns = Object.fromEntries(
             ['distinguisher', 'color', 'endpoint'].map(key => [key, srPolicy.getSrPolicyPattern(normalized, key)])
         );
@@ -469,8 +465,7 @@ export function getRouteEditorSections(config, profileKey) {
         for (const field of section.fields) {
             if (!isSchemaFieldVisible(field, model)) continue;
             if (['ipStep', 'macStep', 'ethernetTagStep', 'ipGenerationMode'].includes(field.key)) continue;
-            if (section.id === 'attributes' || ['esImportRt', 'encapsulationType'].includes(field.key))
-                attributes.childFields.push(field);
+            if (section.id === 'attributes' || field.key === 'esImportRt') attributes.childFields.push(field);
             else nlri.fields.push(field);
         }
     }
@@ -636,8 +631,10 @@ export function validateRouteConfig(config) {
             );
     }
     for (const rule of getRouteTreeRules(config).filter(rule => isRouteRuleVisible(rule, config))) {
-        const error = validateAttributeRule(rule, config);
-        if (error) errors[`rule:${rule.id}`] = error;
+        const error = getAttributeRuleError(rule, config);
+        if (error)
+            errors[`rule:${rule.id}`] =
+                rule.type === 'srPolicy' ? { [error.field || 'segments']: error.message } : error.message;
     }
     if (generationError && !Object.keys(errors).length)
         errors[generationError.field || 'count'] = generationError.message;
@@ -971,7 +968,7 @@ export function getRouteResultColumns(config, rules) {
             column('preference', 'Preference', 120),
             column('weight', 'Weight', 100),
             column('bindingSid', 'Binding SID', 200),
-            ...getAttributeResultColumns(config, rules)
+            ...getAttributeResultColumns(config, rules).filter(column => column.key !== 'srPolicy')
         ];
     const primary = isMvpn(config)
         ? [

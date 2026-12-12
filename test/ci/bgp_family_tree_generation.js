@@ -19,6 +19,7 @@ const {
 } = require('../../electron/utils/bgp/simulator/bgpAttributeRules');
 const family = BgpConst.BGP_ADDR_FAMILY;
 const type = BgpConst.BGP_PATH_ATTR;
+const safiType = BgpConst.BGP_SAFI_TYPE;
 
 function fixture(dbPath, addressFamily) {
     const worker = new BgpWorker();
@@ -52,8 +53,15 @@ function fixture(dbPath, addressFamily) {
     const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     instance.peerMap.set(session.peerIp, peer);
-    const method =
-        safi === 1 || safi === 4 ? 'generateRoutes' : safi === 241 ? 'generateQpRoutes' : 'generateMvpnRoutes';
+    const method = {
+        [safiType.SAFI_UNICAST]: 'generateRoutes',
+        [safiType.SAFI_LABEL_UNICAST]: 'generateRoutes',
+        [safiType.SAFI_QP]: 'generateQpRoutes',
+        [safiType.SAFI_MVPN]: 'generateMvpnRoutes',
+        [safiType.SAFI_VPN]: 'generateVpnEvpnRoutes',
+        [safiType.SAFI_EVPN]: 'generateVpnEvpnRoutes',
+        [safiType.SAFI_SR_POLICY]: 'generateSrPolicyRoutes'
+    }[safi];
     return {
         worker,
         store,
@@ -95,6 +103,74 @@ const medNodes = [
     { type: 'med', value: 10 },
     { type: 'med', value: 20, enabled: false }
 ];
+
+async function testCommonTunnelAttributes(directory) {
+    const label = { type: 'label', value: 16000 };
+    const hop = { type: 'mpNextHop', mode: 'auto' };
+    const vpn = { nlriRules: [{ type: 'rd', value: '65000:10' }, label, hop] };
+    const mvpn = { routeType: 1, rd: '65000:10' };
+    const policy = { distinguisher: 1, color: 100, nlriRules: [hop] };
+    const sid = { type: 'srv6', value: '2001:db8:1::1' };
+    for (const [addressFamily, fields] of [
+        [family.IPV4_UNC, {}],
+        [family.IPV6_UNC, {}],
+        [family.IPV4_LABEL_UNICAST, { nlriRules: [label] }],
+        [family.IPV4_QP, {}],
+        [family.IPV6_QP, {}],
+        [family.IPV4_MVPN, { ...mvpn, originatingRouterIp: '192.0.2.1' }],
+        [family.IPV6_MVPN, { ...mvpn, originatingRouterIp: '2001:db8::1' }],
+        [family.VPNV4, vpn],
+        [family.VPNV6, vpn],
+        [family.L2VPN_EVPN, { ...vpn, routeType: 2, encapsulationType: 'mpls', macAddress: '02:00:00:00:00:01' }],
+        [family.IPV4_SR_POLICY, { ...policy, endpoint: '192.0.2.1' }],
+        [family.IPV6_SR_POLICY, { ...policy, endpoint: '2001:db8::1' }]
+    ]) {
+        const f = fixture(path.join(directory, `tunnel-${addressFamily}.sqlite`), addressFamily);
+        try {
+            const native = f.instance.safi === safiType.SAFI_SR_POLICY;
+            const segments = f.instance.afi === 2 ? ['2001:db8:a::1', '2001:db8:b::2'] : [16001, 16002];
+            const tunnel = { segments, preference: 150, weight: 8, bindingSid: 16003 };
+            const config = native
+                ? { ...tunnel, attributeRules: [sid] }
+                : { attributeRules: [sid, { type: 'srPolicy', mode: 'fixed', value: tunnel }] };
+            await f.generate('tunnel', { count: 1, ...fields, ...config });
+            assert.equal(f.sent.length, 1, `expected one UPDATE for address family ${addressFamily}`);
+            const [route] = f.rows();
+            const detail = route.getRouteInfo(f.instance.getRouteAttr(route));
+            assert.equal(detail.srv6Sid, sid.value);
+            assert.deepEqual(detail.segments, segments);
+            assert.equal(attrs(f, type.PREFIX_SID)[0].prefixSid.srv6Services[0].sidInfos[0].sid, sid.value);
+            const tunnels = attrs(f, type.TUNNEL_ENCAPSULATION).flatMap(attr => attr.tunnelEncapsulation.tlvs);
+            assert.equal(tunnels.length, 1);
+            assert.equal(tunnels[0].tunnelType, 15);
+            const [preference, binding, list] = tunnels[0].subTlvs;
+            assert.equal(preference.value, tunnel.preference);
+            assert.equal(binding.value, tunnel.bindingSid);
+            assert.deepEqual(
+                list.subTlvs.map(tlv => tlv.value),
+                [tunnel.weight, ...segments]
+            );
+            assert.deepEqual(
+                attrs(f, type.COMMUNITY).flatMap(attr => attr.communities.map(community => community.value)),
+                native ? [0xffffff02] : [],
+                'only SR Policy NLRI adds NO_ADVERTISE'
+            );
+            const [update] = f.sent.splice(0);
+            f.peer.sendRoute();
+            assert.deepEqual(f.sent, [update], 'replay must retain both configured attributes');
+        } finally {
+            f.store.close();
+        }
+    }
+    const compile = (...lists) =>
+        buildAttributeRuleContext({
+            addressFamily: family.IPV4_UNC,
+            attributeRules: lists.map(segments => ({ type: 'srPolicy', value: { segments } }))
+        });
+    assert.throws(() => compile([]), /段/);
+    assert.throws(() => compile([16000, '2001:db8::1']), /段/);
+    assert.throws(() => compile([16000], [16001]), /重复/);
+}
 
 async function testPrefixStep(directory, addressFamily) {
     const dbPath = path.join(directory, `prefix-step-${addressFamily}.sqlite`);
@@ -640,6 +716,7 @@ async function testMvpn(directory, addressFamily) {
 async function main() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'netnexus-family-trees-'));
     try {
+        await testCommonTunnelAttributes(directory);
         for (const mode of ['fixed', 'increment', 'random', 'list']) {
             const context = buildAttributeRuleContext(
                 {

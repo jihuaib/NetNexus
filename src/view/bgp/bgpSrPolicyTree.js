@@ -16,6 +16,13 @@ export function getSrPolicyField(key, profile) {
     return field;
 }
 
+export function normalizeSrPolicyEditorConfig(config, fallbackSegment = 16000) {
+    const segments = Array.isArray(config?.segments) ? config.segments : [];
+    const first = segments.find(value => String(value ?? '').trim()) ?? fallbackSegment;
+    const segmentType = config?.segmentType || (/^\d+$/.test(String(first).trim()) ? 'mpls' : 'srv6');
+    return { ...config, segments, segmentType };
+}
+
 export function getSrPolicyTree(group, testPrefix) {
     return {
         attributes: [

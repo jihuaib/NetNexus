@@ -54,7 +54,7 @@ function expectedPacketCounts(total, perFullPacket) {
     return counts;
 }
 
-function createPeer(instance, sentBuffers, addressFamilyOptions = {}, sessionOverrides = {}) {
+function createPeer(instance, sentBuffers, sessionOverrides = {}) {
     const session = {
         localIp: '192.0.2.254',
         localAs: 65000,
@@ -68,7 +68,7 @@ function createPeer(instance, sentBuffers, addressFamilyOptions = {}, sessionOve
         ...sessionOverrides
     };
 
-    const peer = new BgpPeer(session, instance, addressFamilyOptions);
+    const peer = new BgpPeer(session, instance);
     peer.peerState = BgpConst.BGP_PEER_STATE.ESTABLISHED;
     return peer;
 }
@@ -435,7 +435,7 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(instance, sentBuffers, { sendSrv6PrefixSid: true }, SRV6_IPV6_PEER_SESSION_OVERRIDES);
+    const peer = createPeer(instance, sentBuffers, SRV6_IPV6_PEER_SESSION_OVERRIDES);
 
     addIpv6Route(instance, '2001:db8:100::1', {
         srv6Sid: '2001:db8:1::1',
@@ -478,7 +478,7 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(instance, sentBuffers, { sendSrv6PrefixSid: true }, SRV6_IPV6_PEER_SESSION_OVERRIDES);
+    const peer = createPeer(instance, sentBuffers, SRV6_IPV6_PEER_SESSION_OVERRIDES);
 
     addIpv6Route(instance, '2001:db8:200::1', {
         srv6Sid: '2001:db8:2::1',
@@ -504,41 +504,33 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(instance, sentBuffers, { sendSrv6PrefixSid: false });
+    const peer = createPeer(instance, sentBuffers);
 
-    addIpv6Route(instance, '2001:db8:300::1', {
-        srv6Sid: '2001:db8:3::1',
-        srv6EndpointBehavior: BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6
-    });
+    addIpv6Route(instance, '2001:db8:300::1');
 
     peer.sendRoute();
     assertPacketLengths(sentBuffers);
-    assert.strictEqual(sentBuffers.length, 1, 'IPv6 route should still be sent when peer SRv6 is disabled');
+    assert.strictEqual(sentBuffers.length, 1);
     const packet = parseBgpPacket(sentBuffers[0]);
     assert.ok(
         !packet.pathAttributes.some(item => item.typeCode === BgpConst.BGP_PATH_ATTR.PREFIX_SID),
-        'peer without SRv6 enablement must not receive Prefix-SID'
+        'a route without SRv6 must not generate a Prefix-SID'
     );
     assert.deepStrictEqual(
         getMpReach(packet).nlri.map(route => route.prefix),
         ['2001:db8:300::1'],
-        'peer without SRv6 enablement should receive the IPv6 route itself'
+        'peer should receive the IPv6 route itself'
     );
 }
 
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(
-        instance,
-        sentBuffers,
-        {},
-        {
-            localIp: '2001:db8::fe',
-            peerIp: '2001:db8::1',
-            localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS
-        }
-    );
+    const peer = createPeer(instance, sentBuffers, {
+        localIp: '2001:db8::fe',
+        peerIp: '2001:db8::1',
+        localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS
+    });
 
     addIpv6Route(instance, '2001:db8:350::1');
 
@@ -557,14 +549,9 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(
-        instance,
-        sentBuffers,
-        {},
-        {
-            localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS | BgpConst.BGP_CAP_FLAGS.EXTENDED_NEXT_HOP_ENCODING
-        }
-    );
+    const peer = createPeer(instance, sentBuffers, {
+        localCapFlags: BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS | BgpConst.BGP_CAP_FLAGS.EXTENDED_NEXT_HOP_ENCODING
+    });
 
     addIpv6Route(instance, '2001:db8:360::1');
 
@@ -586,21 +573,6 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
-    const enabledBuffers = [];
-    const disabledBuffers = [];
-    const enabledPeer = createPeer(
-        instance,
-        enabledBuffers,
-        { sendSrv6PrefixSid: true },
-        SRV6_IPV6_PEER_SESSION_OVERRIDES
-    );
-    const disabledPeer = createPeer(
-        instance,
-        disabledBuffers,
-        { sendSrv6PrefixSid: false },
-        SRV6_IPV6_PEER_SESSION_OVERRIDES
-    );
-
     addIpv6Route(instance, '2001:db8:400::1', {
         srv6Sid: '2001:db8:4::1',
         srv6EndpointBehavior: BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6
@@ -611,36 +583,24 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
     });
 
     assertAttributeGroupCount(instance, 2);
-    enabledPeer.sendRoute();
-    disabledPeer.sendRoute();
-    assertPacketLengths(enabledBuffers);
-    assertPacketLengths(disabledBuffers);
-
-    assert.strictEqual(enabledBuffers.length, 2, 'peer with SRv6 enabled should split routes by SID');
-    assert.deepStrictEqual(
-        enabledBuffers
-            .map(buffer => parseBgpPacket(buffer))
-            .map(packet => getPrefixSid(packet).srv6Services[0].sidInfos[0].sid)
-            .sort(),
-        ['2001:db8:4::1', '2001:db8:4::2'],
-        'peer with SRv6 enabled should receive both Prefix-SID values'
-    );
-
-    assert.strictEqual(
-        disabledBuffers.length,
-        1,
-        'peer with SRv6 disabled should merge routes that differ only by SID'
-    );
-    const disabledPacket = parseBgpPacket(disabledBuffers[0]);
-    assert.ok(
-        !disabledPacket.pathAttributes.some(item => item.typeCode === BgpConst.BGP_PATH_ATTR.PREFIX_SID),
-        'peer with SRv6 disabled must not receive Prefix-SID'
-    );
-    assert.deepStrictEqual(
-        getMpReach(disabledPacket).nlri.map(route => route.prefix),
-        ['2001:db8:400::1', '2001:db8:400::2'],
-        'peer with SRv6 disabled should receive both IPv6 routes in one UPDATE'
-    );
+    for (const session of [{}, SRV6_IPV6_PEER_SESSION_OVERRIDES]) {
+        const sentBuffers = [];
+        const peer = createPeer(instance, sentBuffers, session);
+        peer.sendRoute();
+        assertPacketLengths(sentBuffers);
+        assert.strictEqual(sentBuffers.length, 2, 'both IPv4 and IPv6 peers must split routes by SID');
+        assert.deepStrictEqual(
+            sentBuffers.map(buffer => {
+                const packet = parseBgpPacket(buffer);
+                return [getMpReach(packet).nlri[0].prefix, getPrefixSid(packet).srv6Services[0].sidInfos[0].sid];
+            }),
+            [
+                ['2001:db8:400::1', '2001:db8:4::1'],
+                ['2001:db8:400::2', '2001:db8:4::2']
+            ],
+            'each peer should receive the correct SID for each prefix'
+        );
+    }
 }
 
 {
@@ -800,15 +760,10 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(
-        instance,
-        sentBuffers,
-        {},
-        {
-            isAddPathSendEnabled: (afi, safi) =>
-                afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
-        }
-    );
+    const peer = createPeer(instance, sentBuffers, {
+        isAddPathSendEnabled: (afi, safi) =>
+            afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
+    });
 
     addIpv4UnicastPathRoute(instance, '198.51.100.20', 21);
     addIpv4UnicastPathRoute(instance, '198.51.100.20', 22);
@@ -830,15 +785,10 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
 {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV6, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
-    const peer = createPeer(
-        instance,
-        sentBuffers,
-        {},
-        {
-            isAddPathSendEnabled: (afi, safi) =>
-                afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
-        }
-    );
+    const peer = createPeer(instance, sentBuffers, {
+        isAddPathSendEnabled: (afi, safi) =>
+            afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST
+    });
 
     addIpv6PathRoute(instance, '2001:db8:700::1', 31);
     addIpv6PathRoute(instance, '2001:db8:700::1', 32);
@@ -870,8 +820,8 @@ function assertMultiplePacketPacking(buffers, counts, fullCount, label) {
     const sessionOverrides = {
         isAddPathSendEnabled: addPathSendEnabled
     };
-    const ipv4Peer = createPeer(ipv4Instance, ipv4Buffers, {}, sessionOverrides);
-    const ipv6Peer = createPeer(ipv6Instance, ipv6Buffers, {}, sessionOverrides);
+    const ipv4Peer = createPeer(ipv4Instance, ipv4Buffers, sessionOverrides);
+    const ipv6Peer = createPeer(ipv6Instance, ipv6Buffers, sessionOverrides);
 
     for (let prefixIndex = 0; prefixIndex < prefixCount; prefixIndex++) {
         const ipv4Prefix = ipv4FromNumber(ipv4BaseIp + prefixIndex);
@@ -1091,18 +1041,13 @@ async function testFullSyncBackpressureAcrossSqlitePages() {
     const instance = new BgpInstance(0, BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST);
     const sentBuffers = [];
     let writeCount = 0;
-    const peer = createPeer(
-        instance,
-        sentBuffers,
-        {},
-        {
-            sendRoute: buffer => {
-                sentBuffers.push(Buffer.from(buffer));
-                writeCount += 1;
-                return writeCount % 3 === 0 ? Promise.resolve() : null;
-            }
+    const peer = createPeer(instance, sentBuffers, {
+        sendRoute: buffer => {
+            sentBuffers.push(Buffer.from(buffer));
+            writeCount += 1;
+            return writeCount % 3 === 0 ? Promise.resolve() : null;
         }
-    );
+    });
     const baseIp = (10 << 24) + (192 << 16) + 1;
     for (let index = 0; index < routeCount; index++) {
         addIpv4UnicastRoute(instance, ipv4FromNumber(baseIp + index));

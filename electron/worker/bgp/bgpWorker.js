@@ -19,7 +19,7 @@ const {
     buildLabelGenerationContext,
     getGeneratedLabel,
     buildSrv6SidGenerationContext,
-    getGeneratedSrv6Sid,
+    applyLegacySrv6Attributes,
     forEachQpGeneratedRoute,
     forEachMvpnGeneratedRoute,
     iterateTreeRouteInputs,
@@ -45,6 +45,7 @@ const { buildSrPolicySequence } = require('../../../shared/bgpSrPolicy');
 const BgpPeer = require('./bgpPeer');
 const { parsePathAttributes } = require('../../utils/bgp/bgpPacketParser');
 const { isEvpnPerEs } = require('../../../shared/bgpEvpnSrv6');
+const { extendedCommunityHex } = require('../../../shared/bgpExtendedCommunities');
 
 function formatBgpListenError(error, port, platform = process.platform) {
     if (error?.code === 'EADDRINUSE') return `BGP监听端口${port}已被其他进程占用`;
@@ -216,25 +217,6 @@ function applySrPolicyPathAttributes(attr, path) {
     attr.configuredAttributes = attr.pathAttributes.map(entry => entry.type);
     if (rawTypes.has(types.LOCAL_PREF)) attr.configuredAttributes.push('localPref');
     attr.attributePolicy = 'configured';
-}
-
-function getPeerAddressFamilyOptions(config, addressFamily, allowSrv6PrefixSid = false) {
-    const familyConfig =
-        config?.addressFamilyConfig?.[String(addressFamily)] || config?.addressFamilyConfig?.[addressFamily] || {};
-    const normalizedFamily = Number(addressFamily);
-    return {
-        sendSrv6PrefixSid:
-            allowSrv6PrefixSid &&
-            (normalizedFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC ||
-                normalizedFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) &&
-            familyConfig.sendSrv6PrefixSid === true
-    };
-}
-
-function getDefaultSrv6EndpointBehavior(addressFamily) {
-    return Number(addressFamily) === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC
-        ? BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT4
-        : BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6;
 }
 
 function hasEstablishedPeers(instance) {
@@ -594,7 +576,6 @@ class BgpWorker {
         ipv4PeerConfigData.addressFamily.forEach(family => {
             const { afi, safi } = getAfiAndSafi(family);
             const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            bgpSession.setAddressFamilyOptions(family, getPeerAddressFamilyOptions(ipv4PeerConfigData, family, false));
             bgpInstance.addPeer(bgpSession);
         });
 
@@ -696,7 +677,6 @@ class BgpWorker {
         ipv6PeerConfigData.addressFamilyIpv6.forEach(family => {
             const { afi, safi } = getAfiAndSafi(family);
             const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            bgpSession.setAddressFamilyOptions(family, getPeerAddressFamilyOptions(ipv6PeerConfigData, family, true));
             bgpInstance.addPeer(bgpSession);
         });
 
@@ -998,8 +978,7 @@ class BgpWorker {
         const ipType = afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 ? BgpConst.IP_TYPE.IPV4 : BgpConst.IP_TYPE.IPV6;
         const addressFamily = Number(config.addressFamily);
         const isLabelUnicast = addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
-        const isSrv6CapableUnicast =
-            addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC || addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC;
+        const isUnicast = isUnicastAddressFamily(addressFamily);
         const managedGroup = config.groupId !== undefined;
         if (!managedGroup) this.assertRouteMutationsAvailable();
         if (managedGroup && (typeof config.groupId !== 'string' || !config.groupId.trim()))
@@ -1038,32 +1017,16 @@ class BgpWorker {
         ) {
             throw new Error('ADD-PATH节点仅适用于Unicast和IPv4 Label地址族');
         }
-        if (!isSrv6CapableUnicast && attributeRuleContext.rules.some(rule => rule.type === 'srv6')) {
-            throw new Error('SRv6节点仅适用于Unicast地址族');
-        }
         const labelContext =
             isLabelUnicast && !attributeRuleContext.enabled ? buildLabelGenerationContext(config) : null;
         const randomAsPathContext = attributeRuleContext.enabled
             ? { enabled: false }
             : buildRandomAsPathGenerationContext(config);
-        const srv6Context =
-            isSrv6CapableUnicast && !attributeRuleContext.enabled
-                ? buildSrv6SidGenerationContext(
-                      {
-                          ...config,
-                          count: Array.isArray(config.routes) ? config.routes.length : config.count
-                      },
-                      {
-                          defaultEndpointBehavior: getDefaultSrv6EndpointBehavior(addressFamily)
-                      }
-                  )
-                : null;
+        const srv6Context = attributeRuleContext.enabled ? null : buildSrv6SidGenerationContext(config);
         const unicastInputs = () => iterateGeneratedUnicastRoutes(config, ipType);
         if (!managedGroup) {
             const ownershipInputs =
-                !attributeRuleContext.enabled && isSrv6CapableUnicast
-                    ? unicastInputs()
-                    : iterateTreeRouteInputs(config, sequence);
+                !attributeRuleContext.enabled && isUnicast ? unicastInputs() : iterateTreeRouteInputs(config, sequence);
             this.assertUnmanagedRouteOwnership(instance, ownershipInputs);
         }
         const nextCustomAttr = config.customAttr || '';
@@ -1099,7 +1062,6 @@ class BgpWorker {
         };
 
         const addRoute = route => {
-            const isUnicast = isUnicastAddressFamily(addressFamily);
             const rd = isUnicast ? BgpRoute.normalizeRd(route.rd ?? config.rd) : null;
             const generatedAttributes = attributeRuleContext.enabled
                 ? getGeneratedAttributeValues(attributeRuleContext, routeIndex)
@@ -1135,16 +1097,7 @@ class BgpWorker {
                       }
             );
 
-            if (srv6Context) {
-                const generatedSid = srv6Context.enabled ? getGeneratedSrv6Sid(srv6Context, routeIndex) : '';
-                attr.srv6Sid = route.srv6Sid !== undefined && route.srv6Sid !== null ? route.srv6Sid : generatedSid;
-                attr.srv6EndpointBehavior =
-                    route.srv6EndpointBehavior !== undefined && route.srv6EndpointBehavior !== null
-                        ? route.srv6EndpointBehavior
-                        : srv6Context.enabled
-                          ? srv6Context.endpointBehavior
-                          : null;
-            }
+            if (srv6Context) applyLegacySrv6Attributes(attr, route, srv6Context, routeIndex);
 
             const bgpRoute = new BgpRoute(instance);
             bgpRoute.ip = route.ip;
@@ -1186,7 +1139,7 @@ class BgpWorker {
             config.routes.forEach(addRoute);
         } else if (attributeRuleContext.enabled) {
             for (const route of iterateTreeRouteInputs(config, sequence)) addRoute(route);
-        } else if (isSrv6CapableUnicast) {
+        } else if (isUnicast) {
             for (const route of unicastInputs()) addRoute(route);
         } else {
             forEachGeneratedRouteIp(ipType, config.prefix, config.mask, config.count, (route, index) => {
@@ -1400,16 +1353,9 @@ class BgpWorker {
             throw new Error('当前地址族不支持专用树生成');
         const context = buildAttributeRuleContext(config, Math.random, count);
         if (!context.enabled) throw new Error('路由组必须使用树属性配置');
-        if (
-            context.rules.some(
-                rule => ['addPath', 'srv6'].includes(rule.type) || (!isVpn && !isEvpn && rule.type === 'label')
-            )
-        )
-            throw new Error(
-                isVpn
-                    ? 'VPN地址族不支持ADD-PATH或Unicast SRv6节点'
-                    : '当前地址族不支持ADD-PATH、Label或Unicast SRv6节点'
-            );
+        if (context.rules.some(rule => rule.type === 'addPath')) throw new Error('当前地址族不支持ADD-PATH节点');
+        if (!isVpn && !isEvpn && context.rules.some(rule => rule.type === 'label'))
+            throw new Error('当前地址族不支持Label节点');
         if (isQp && context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('QP的MP下一跳请通过BSID节点配置');
         if ((isVpn || isEvpn) && !context.rules.some(rule => rule.type === 'mpNextHop'))
@@ -1457,9 +1403,9 @@ class BgpWorker {
             const descriptorValues = attr.pathAttributes
                 .filter(entry => entry.type === 'extendedCommunities')
                 .flatMap(entry => entry.value);
-            const configuredEncapsulation = [...values, ...descriptorValues, ...encapsulations].filter(value =>
-                /^hex:030c[\da-f]{12}$/i.test(value)
-            );
+            const configuredEncapsulation = [...values, ...descriptorValues, ...encapsulations]
+                .map(value => (value.startsWith('encap:') ? `hex:${extendedCommunityHex(value)}` : value))
+                .filter(value => /^hex:030c[\da-f]{12}$/i.test(value));
             if (input.routeType === 4) {
                 const configuredImports = [...values, ...descriptorValues, ...encapsulations].filter(value =>
                     /^hex:0602[\da-f]{12}$/i.test(value)

@@ -423,10 +423,20 @@ async function testWireAndPersistence(directory) {
                 {
                     count: 1,
                     macAddress: '02:00:00:00:10:01',
-                    attributeRules: [...attributes, { type: 'extendedCommunities', value: ['hex:030c00000000000e'] }]
+                    attributeRules: [
+                        ...attributes,
+                        { type: 'extendedCommunities', value: ['hex:030c00000000000e'] },
+                        { type: 'srv6', value: '2001:db8:30::1' }
+                    ]
                 },
                 [sid('srv6L2', '2001:db8:20::1', 23)]
             )
+        );
+        const services = f.packets()[0].pathAttributes.flatMap(attr => attr.prefixSid?.srv6Services || []);
+        assert.deepEqual(
+            services.map(service => service.sidInfos[0].sid).sort(),
+            ['2001:db8:20::1', '2001:db8:30::1'],
+            'the EVPN L2 service SID and the common SRv6 SID must both reach the wire'
         );
         await f.worker.withdrawRouteGroup('remove-ipv6-encap-community', { groupId: 'ipv6-encap-community' });
         f.store.close();

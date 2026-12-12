@@ -1,16 +1,21 @@
 const ipaddr = require('ipaddr.js');
 const { ATTRIBUTE_BY_TYPE, ATTRIBUTE_DEFAULTS } = require('../bgpAttributeRegistry');
+const { normalizeAsPathSegmentType } = require('../bgpAsPath');
+const { BGP_AS_PATH_TYPE } = require('../../../const/bgpConst');
 const {
     normalizeRouterId,
     normalizeClusterList,
     normalizeAggregator
 } = require('../../../../shared/bgpRouterIdentifiers');
+const { normalizeExtendedCommunities } = require('../../../../shared/bgpExtendedCommunities');
 const {
-    normalizeExtendedCommunities,
-    getExtendedCommunityValueRange
-} = require('../../../../shared/bgpExtendedCommunities');
+    normalizeStandardCommunities,
+    getCommunityGenerator,
+    formatGeneratedCommunity
+} = require('../../../../shared/bgpCommunityRules');
 const { compileNlriRule, isNlriSequenceRule } = require('../../../../shared/bgpNlriSequence');
 const { normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = require('../../../../shared/bgpEvpnSrv6');
+const { normalizeSrPolicyPath } = require('../../../../shared/bgpSrPolicy');
 const { isAttributeApplicable, isAttributeRequired } = require('../../../../shared/bgpAttributeConditions');
 
 const MAX_UINT32 = 0xffffffff;
@@ -98,23 +103,6 @@ function normalizeAsPath(value) {
     return asns.join(' ');
 }
 
-function normalizeCommunity(value) {
-    const parts = String(value).split(':');
-    if (parts.length !== 2) throw new Error('Community格式应为 ASN:数值');
-    const base = integer(parts[0], 0, 0xffff, 'Community ASN');
-    return `${base}:${integer(parts[1], 0, 0xffff, 'Community数值')}`;
-}
-
-function normalizeCommunityList(value) {
-    const values = Array.isArray(value)
-        ? value
-        : String(value ?? '')
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean);
-    return values.map(normalizeCommunity);
-}
-
 function normalizeHex(value) {
     const text = String(value ?? '');
     if (/[^\da-f\s]/i.test(text)) throw new Error('自定义属性只允许十六进制字符和空白');
@@ -171,9 +159,11 @@ function normalizeValue(rule, value) {
         case 'localPref':
             return integer(value, 0, MAX_UINT32, rule.type === 'med' ? 'MED' : 'Local Preference');
         case 'communities':
-            return normalizeCommunityList(value);
+            return normalizeStandardCommunities(value);
         case 'extendedCommunities':
             return normalizeExtendedCommunities(value);
+        case 'srPolicy':
+            return normalizeSrPolicyPath(value ?? {});
         case 'custom':
             return customAttribute(rule, value);
         default:
@@ -182,13 +172,7 @@ function normalizeValue(rule, value) {
 }
 
 function getNumericRange(rule) {
-    if (rule.type === 'extendedCommunities') {
-        return getExtendedCommunityValueRange(rule.base ?? ATTRIBUTE_DEFAULTS.extendedCommunities.base);
-    }
-    if (rule.type === 'communities') {
-        normalizeCommunity(`${rule.base ?? ATTRIBUTE_DEFAULTS.communities.base}:0`);
-        return [0, 0xffff];
-    }
+    if (rule.type === 'communities' || rule.type === 'extendedCommunities') return [0, rule.communityGenerator.max];
     const bounds = ATTRIBUTE_BY_TYPE.get(rule.type)?.validation;
     return [bounds?.min ?? 0, bounds?.max ?? MAX_UINT32];
 }
@@ -203,6 +187,7 @@ function compileRule(source, routeCount, addressFamily, config) {
     }
     if (metadata.modes.length && !metadata.modes.includes(rule.mode))
         throw new Error(`不支持的属性生成模式: ${rule.mode}`);
+    if (rule.type === 'asPath') rule.segmentType = normalizeAsPathSegmentType(rule.segmentType);
     if (['srv6', 'srv6L2', 'srv6L3'].includes(rule.type)) {
         const evpn = rule.type === 'srv6' ? null : normalizeEvpnSrv6Parameters(rule, config);
         const endpointBehavior =
@@ -295,15 +280,15 @@ function compileRule(source, routeCount, addressFamily, config) {
         return { ...rule, min: min.number, max: max.number, ipFamily: min.family };
     }
     if (rule.type === 'custom') throw new Error('自定义属性支持固定值或列表模式');
-    if (rule.type === 'extendedCommunities') {
-        const subtype = String(rule.subtype ?? metadata.default.subtype).toLowerCase();
-        const base = rule.base ?? metadata.default.base;
-        const normalized = normalizeExtendedCommunities(`${subtype}:${base}:0`)[0].split(':');
-        rule.subtype = normalized[0];
-        rule.base = normalized[1];
-    }
     const multipleValues = ['communities', 'extendedCommunities'].includes(rule.type);
     if (multipleValues) {
+        const generator = getCommunityGenerator(rule, metadata.default);
+        rule.communityGenerator = generator;
+        if (rule.mode === 'increment') rule.start = generator.start;
+        else {
+            rule.min = generator.start;
+            rule.max = generator.end;
+        }
         rule.valueCount = integer(
             rule.valueCount === undefined ? metadata.default.valueCount : rule.valueCount,
             metadata.valueCountValidation.min,
@@ -376,6 +361,8 @@ function buildAttributeRuleContext(config = {}, random = Math.random, routeCount
         }
         if ((metadata?.section || 'attributes') === 'nlri' && seenTypes.has(source.type))
             throw new Error(`NLRI节点 ${source.type} 不能重复添加`);
+        if (metadata?.repeatable === false && seenTypes.has(source.type))
+            throw new Error(`属性节点 ${metadata.label} 不能重复添加`);
         seenTypes.add(source.type);
         return compileRule(source, generatedCount, config.addressFamily, config);
     });
@@ -422,9 +409,7 @@ function resolveRuleValue(rule, index, random) {
                     ? rule.start + (index * rule.valueCount + offset) * rule.step
                     : sampleInteger(rule.min, rule.max, random);
             integer(number, min, max, rule.type);
-            return rule.type === 'extendedCommunities'
-                ? normalizeExtendedCommunities(`${rule.subtype}:${rule.base}:${number}`)[0]
-                : normalizeCommunity(`${rule.base ?? ATTRIBUTE_DEFAULTS.communities.base}:${number}`);
+            return formatGeneratedCommunity(rule.communityGenerator.prefix, number);
         });
     }
     const number =
@@ -491,7 +476,10 @@ function getGeneratedAttributeValues(context, routeIndex) {
         else attr[rule.type] = Array.isArray(value) ? [...value] : value;
         if ((ATTRIBUTE_BY_TYPE.get(rule.type).section || 'attributes') === 'attributes') {
             const entry = { type: rule.type, value: Array.isArray(value) ? [...value] : value };
-            if (rule.type === 'asPath' && rule.prependLocalAs === false) entry.prependLocalAs = false;
+            if (rule.type === 'asPath') {
+                if (rule.segmentType !== BGP_AS_PATH_TYPE.AS_SEQUENCE) entry.segmentType = rule.segmentType;
+                if (rule.prependLocalAs === false) entry.prependLocalAs = false;
+            }
             if (rule.type === 'srv6') {
                 entry.srv6EndpointBehavior = rule.endpointBehavior;
                 entry.srv6SidStructure = { ...rule.srv6SidStructure };

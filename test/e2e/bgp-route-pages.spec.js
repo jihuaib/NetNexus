@@ -1078,7 +1078,8 @@ test.describe('BGP route pages', () => {
         await page.getByTestId(`bgp-ipv4-label-tree-attributes-${groupId}`).click({ button: 'right' });
         await expect(page.getByTestId('bgp-ipv4-label-attribute-context-menu')).toBeVisible();
         await page.getByTestId('bgp-ipv4-label-add-attribute-button').click();
-        await expect(page.getByTestId('bgp-ipv4-label-add-attribute-srv6')).toHaveCount(0);
+        await expect(page.getByTestId('bgp-ipv4-label-add-attribute-srv6')).toBeVisible();
+        await expect(page.getByTestId('bgp-ipv4-label-add-attribute-srPolicy')).toBeVisible();
         await page.keyboard.press('Escape');
         await page.keyboard.press('Escape');
         await generateIpv4Group(page);
@@ -1103,6 +1104,48 @@ test.describe('BGP route pages', () => {
             ['10.60.2.0', 0],
             ['10.60.2.0', 1]
         ]);
+    });
+
+    test('edits, validates and restores optional SRv6 and SR Policy attributes on labeled routes', async ({ page }) => {
+        const control = name => page.getByTestId(`bgp-ipv4-label-${name}`);
+        await openIpv4RoutePage(page, true);
+        await addIpv4Attribute(page, 'SRv6');
+        await control('attribute-value-input').fill('2001:db8:42::1');
+        await addIpv4Attribute(page, 'Tunnel Encapsulation');
+        await expect(control('route-sid-0-input')).toHaveValue('16000');
+        await control('route-preference-input').fill('123');
+        await control('route-segmentType-select').click();
+        await page.getByRole('option', { name: 'SRv6 SID（Type B）', exact: true }).click();
+        await control('route-sid-0-input').fill('2001:db8:a::1');
+        await control('add-sid').click();
+        await control('route-sid-1-input').fill('16001');
+        await openIpv4Section(page);
+        await generateIpv4Group(page);
+        await expect(control('route-sid-1-input')).toBeFocused();
+        await expect(control('route-sid-1-input')).toHaveAttribute('aria-invalid', 'true');
+        expect(await page.evaluate(() => window.__ipv4GeneratedPayload)).toBeUndefined();
+        await control('route-sid-1-input').fill('2001:db8:b::1');
+        await generateIpv4Group(page);
+        await expect.poll(() => page.evaluate(() => window.__ipv4GeneratedPayload?.addressFamily)).toBe(12);
+        const payload = await page.evaluate(() => window.__ipv4GeneratedPayload);
+        expect(payload.attributeRules.find(rule => rule.type === 'srv6').value).toBe('2001:db8:42::1');
+        expect(payload.attributeRules.find(rule => rule.type === 'srPolicy').value).toMatchObject({
+            segmentType: 'srv6',
+            segments: ['2001:db8:a::1', '2001:db8:b::1'],
+            preference: '123'
+        });
+        expect(payload).not.toHaveProperty('segments');
+        await expect(ipv4GenerateButton(page)).toBeEnabled();
+        await page.reload();
+        await control('tree-attribute-srPolicy').click();
+        await expect(control('route-sid-1-input')).toHaveValue('2001:db8:b::1');
+        await expect(control('route-preference-input')).toHaveValue('123');
+        await removeIpv4Attribute(page, control('tree-attribute-srPolicy'));
+        await removeIpv4Attribute(page, control('tree-attribute-srv6'));
+        await generateIpv4Group(page);
+        await expect.poll(() => page.evaluate(() => window.__ipv4GeneratedPayload?.addressFamily)).toBe(12);
+        const removed = await page.evaluate(() => window.__ipv4GeneratedPayload);
+        expect(removed.attributeRules.some(rule => ['srv6', 'srPolicy'].includes(rule.type))).toBe(false);
     });
 
     test('generates Count total routes using independent prefix repeats and Path ID cycles', async ({ page }) => {

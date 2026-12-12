@@ -656,11 +656,19 @@ async function testEvpn(directory) {
             gatewayIp: '2001:db8::5',
             encapsulationType: 'vxlan',
             vni: 11000,
+            attributeRules: [{ type: 'extendedCommunities', value: 'color:100 encap:8' }],
             mpNextHop: '192.0.2.99'
         });
         assert.equal(withdrawals(f).length, 0, 'gateway/VNI/next-hop updates replace the existing IP prefix routes');
         assert.equal(reaches(f).length, 3);
         assert.ok(reaches(f).every(route => route.gatewayIp === '2001:db8::5' && route.labels[0].vni === 11000));
+        for (const packet of f.packets()) {
+            const extended = packet.pathAttributes.filter(attr => attr.typeCode === type.EXTENDED_COMMUNITIES);
+            assert.deepEqual(
+                extended.map(attr => attr.value.toString('hex')),
+                ['030b000000000064030c000000000008']
+            );
+        }
         assert.ok(
             f
                 .packets()
@@ -679,17 +687,19 @@ async function testEvpn(directory) {
         await f.worker.withdrawRouteGroup('remove', { groupId: 'rt-2' });
         assert.equal(withdrawals(f).length, 3);
         assert.equal(f.rows().length, 12);
-        await assert.rejects(
-            f.generate('conflict', {
-                routeType: 2,
-                macAddress: '02:00:00:01:00:01',
-                encapsulationType: 'vxlan',
-                vni: 10000,
-                attributeRules: [{ type: 'extendedCommunities', value: ['hex:030c00000000000a'] }]
-            }),
-            /必须为VXLAN/
-        );
-        assert.equal(f.rows().length, 12);
+        for (const value of ['encap:10', 'hex:030c00000000000a']) {
+            await assert.rejects(
+                f.generate('conflict', {
+                    routeType: 2,
+                    macAddress: '02:00:00:01:00:01',
+                    encapsulationType: 'vxlan',
+                    vni: 10000,
+                    attributeRules: [{ type: 'extendedCommunities', value: [value] }]
+                }),
+                /必须为VXLAN/
+            );
+            assert.equal(f.rows().length, 12);
+        }
         f.sent.length = 0;
         await assert.rejects(
             async () =>

@@ -1,6 +1,13 @@
 const { BGP_AS_PATH_TYPE: TYPE } = require('../../const/bgpConst');
 const { getBgpAsPathTypeName } = require('./bgpUtils');
 
+function normalizeAsPathSegmentType(value = TYPE.AS_SEQUENCE) {
+    const type = typeof value === 'string' ? Number(value) : value;
+    if (!Number.isInteger(type) || type < TYPE.AS_SET || type > TYPE.AS_CONFED_SET)
+        throw new Error('AS Path 段类型必须为 1–4');
+    return type;
+}
+
 function parseAsPathSegments(buffer, asnSize) {
     const segments = [];
     const errors = [];
@@ -43,9 +50,13 @@ function parseAsPath(buffer, asnSize) {
 
 function formatAsPath(segments) {
     return segments
-        .map(segment =>
-            segment.type === TYPE.AS_SEQUENCE ? segment.asNumbers.join(' ') : `{${segment.asNumbers.join(' ')}}`
-        )
+        .map(({ type, asNumbers }) => {
+            const text = asNumbers.join(' ');
+            if (type === TYPE.AS_SET) return `{${text}}`;
+            if (type === TYPE.AS_CONFED_SEQUENCE) return `(${text})`;
+            if (type === TYPE.AS_CONFED_SET) return `[${text}]`;
+            return text;
+        })
         .join(' ');
 }
 
@@ -92,4 +103,4 @@ function reconstructLegacyAsPath(asPath, rawAs4Path) {
     return prefix.concat(as4Path);
 }
 
-module.exports = { parseAsPath, formatAsPath, reconstructLegacyAsPath };
+module.exports = { parseAsPath, formatAsPath, reconstructLegacyAsPath, normalizeAsPathSegmentType, isConfederation };

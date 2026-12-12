@@ -1,6 +1,12 @@
 <template>
     <div ref="panel" class="nlri-editor">
-        <nn-form layout="vertical" :class="{ 'ls-policy-controls': controls.some(field => field.key === 'headend') }">
+        <nn-form
+            layout="vertical"
+            :class="{
+                'evpn-controls': controls.some(field => field.key === 'encapsulationType'),
+                'ls-policy-controls': controls.some(field => field.key === 'headend')
+            }"
+        >
             <RouteSchemaForm
                 :model-value="config"
                 :sections="[{ id: 'nlri-controls', fields: controls }]"
@@ -120,11 +126,13 @@
     .nlri-editor > .nn-form :deep(.route-schema-fields) {
         grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
     }
+    .nlri-editor > .evpn-controls :deep(.route-schema-fields),
     .nlri-editor > .ls-policy-controls :deep(.route-schema-fields) {
         display: flex;
         flex-wrap: wrap;
         column-gap: 10px;
     }
+    .evpn-controls :deep(.route-schema-field),
     .ls-policy-controls :deep(.route-schema-field) {
         flex: 1 1 90px;
         min-width: 0;
@@ -132,6 +140,7 @@
     .ls-policy-controls :deep(.route-schema-field:nth-child(n + 3)) {
         flex-basis: 145px;
     }
+    .evpn-controls :deep(.route-schema-field:nth-child(2)),
     .ls-policy-controls :deep(.route-schema-field:nth-child(2)) {
         flex: 2 1 236px;
     }

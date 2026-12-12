@@ -8,7 +8,7 @@ BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试�
 - Local AS、Router ID、监听端口、地址族能力配置。
 - IPv4 / IPv6 对等体配置。
 - 对等体按地址族开启 Add-Path，并在路由列表中展示 `pathId`。
-- 对等体按地址族开启 SRv6 Prefix-SID 能力。
+- 所有路由均可携带 SRv6 Prefix-SID 和 SR Policy 隧道封装属性。
 - 对等体状态查看。
 - 向已建立的 IPv4 / IPv6 对等体发送原始 BGP 十六进制报文。
 - IPv4 / IPv6 单播路由生成、删除、分页查看、Add-Path 批量生成和 SRv6 SID 下发。
@@ -73,7 +73,6 @@ VPNv4、VPNv6 和 EVPN 均可使用 IPv4 或 IPv6 TCP 邻居。在 BGP 配置和
 对等体亮点：
 
 - `ADD-PATH` 可按 IPv4-UNC、IPv6-UNC、IPv4 Label 地址族单独打开。
-- `SRv6 SID` 可按地址族声明 Prefix-SID 能力，便于和支持 SRv6 的对端做能力协商。
 - 自定义 Open Capability 可用于构造实验性 Capability、私有 Capability 或边界兼容性测试。
 
 ### 路由管理
@@ -94,6 +93,11 @@ VPNv4、VPNv6 和 EVPN 均可使用 IPv4 或 IPv6 TCP 邻居。在 BGP 配置和
 
 多协议下一跳在 **Path Attributes → MP Next Hop** 中编辑。IPv4 单播选择 MP_REACH_NLRI 编码后即可添加该节点，传统 NEXT_HOP 路径属性可在 **Path Attributes → Next Hop** 中编辑。
 
+所有路由页都支持以下两种属性。右键 **Path Attributes**，选择“增加属性”，可单独添加，也可同时添加。生成路由后，向 IPv4 或 IPv6 邻居通告该路由时会一并发送这些属性，无需在邻居配置中开启 SRv6。
+
+- **SRv6** 生成 Prefix-SID（Type 40）。SID 可设为固定值、递增或值列表，支持配置 Endpoint Behavior 和 SID 结构。
+- **Tunnel Encapsulation** 生成 SR Policy 隧道（属性 Type 23，隧道 Type 15）。在 Segment List 中按转发顺序填写 MPLS 标签或 SRv6 SID，可选填 Preference、Binding SID 和 Weight。IPv4 / IPv6 SR Policy 路由已有此节点，直接编辑即可。其他路由添加该属性时保留原有 NLRI，也不会自动添加 `NO_ADVERTISE`。
+
 在路由组中右键 `Path Attributes`，选择“增加属性”，可以构造以下路由反射和聚合属性。生成后可在路由详情中查看配置值，在报文解析器中查看实际编码。
 
 | 属性 | 配置示例 | 报文内容 |
@@ -103,7 +107,58 @@ VPNv4、VPNv6 和 EVPN 均可使用 IPv4 或 IPv6 TCP 邻居。在 BGP 配置和
 | `ATOMIC_AGGREGATE` | 添加节点即可 | 用于标记聚合时省略了路径信息，属性值长度为 0。 |
 | `AGGREGATOR` | AS 填 `4200000001`，IPv4 地址填 `198.51.100.7` | 记录执行聚合的 AS 和路由器地址。 |
 
-双方协商 AS4 后，`AS_PATH` 和 `AGGREGATOR` 使用 4 字节 ASN。向使用 2 字节 ASN 的邻居发送上述示例时，`AGGREGATOR` 携带 AS_TRANS（23456），`AS4_AGGREGATOR` 携带原始 ASN 和路由器地址。如果 AS 路径也包含大于 65535 的 ASN，`AS_PATH` 中对应位置使用 AS_TRANS，`AS4_PATH` 保留完整路径。[RFC 6793 §4.2.2](https://datatracker.ietf.org/doc/html/rfc6793#section-4.2.2)
+在 **Path Attributes → AS Path → 路径段类型** 中，可以选择 `AS_SEQUENCE`（默认序列）、`AS_SET`（集合）、`AS_CONFED_SEQUENCE`（联盟序列）或 `AS_CONFED_SET`（联盟集合）。每个 AS Path 节点独立选择类型，固定、递增、随机和值列表均可使用。旧配置默认使用 `AS_SEQUENCE`。
+
+例如，本地 AS 为 65000，选择 `AS_SET` 并填入 `65001 65002`。启用“eBGP 追加本地 AS”时，发出的路径为 `65000 {65001 65002}`，本地 AS 单独放在集合前的序列段中。关闭后仅发送 `{65001 65002}`。本地路由和 MRT 导出保留配置的原始路径。
+
+![AS Path 选择 AS_SET 并预览集合中的两个 ASN](images/bgp/bgp-route-as-path.png)
+
+双方协商 AS4 后，`AS_PATH` 和 `AGGREGATOR` 使用 4 字节 ASN。向使用 2 字节 ASN 的邻居发送上述聚合示例时，`AGGREGATOR` 携带 AS_TRANS（23456），`AS4_AGGREGATOR` 携带原始 ASN 和路由器地址。如果 AS 路径包含大于 65535 的 ASN，`AS_PATH` 中对应位置使用 AS_TRANS。非联盟段含四字节 ASN 时，`AS4_PATH` 保留非联盟段的原始 ASN 和段类型，省略联盟段。[RFC 6793 §4.2.2](https://www.rfc-editor.org/rfc/rfc6793.html#section-4.2.2)
+
+**标准团体（Community）**
+
+在 **Path Attributes → Community** 中，可混填 `ASN:数值`、公认团体名称和 4 字节十六进制值。名称不区分大小写，连字符和下划线均可使用。固定值用空格或换行分隔，值列表则每行一组。也可以从“添加公认团体”中选择名称，追加到当前属性值或值列表的最后一行。
+
+例如，`65000:100 NO_EXPORT` 会按顺序发送 `65000:100` 和 `65535:65281`。其中 `NO_EXPORT`、`no-export`、`65535:65281` 和 `hex:ffffff01` 表示同一个团体。下表列出几个常用的 [IANA 公认团体](https://www.iana.org/assignments/bgp-well-known-communities)，完整列表见输入框下方的“标准团体输入格式”。
+
+| 名称 | 数值 | 用途 |
+| --- | --- | --- |
+| `NO_EXPORT` | `65535:65281` | 限制向本 AS 或联邦之外发布。 |
+| `NO_ADVERTISE` | `65535:65282` | 提示接收方不再向任何 BGP 邻居发布。 |
+| `NO_EXPORT_SUBCONFED` | `65535:65283` | 限制向其他 AS 发布，包括同一联邦中的其他成员。 |
+| `BLACKHOLE` | `65535:666` | 请求接收方丢弃发往该前缀的流量。 |
+| `GRACEFUL_SHUTDOWN` | `65535:0` | 提示邻居在维护期间降低路由优先级。 |
+
+递增起始值填 `65000:100`、步长填 `1`、每条路由值数量填 `2`，第一条路由携带 `65000:100 65000:101`，第二条携带 `65000:102 65000:103`。随机模式直接填完整的上下限，例如 `65000:100` 到 `65000:200`，两端的 ASN 须相同。旧配置中分开填写的 ASN 和数值会自动合并显示。
+
+![Community 中混填普通数值和 NO_EXPORT](images/bgp/bgp-route-community.png)
+
+**扩展团体（Extended Community）**
+
+在 **Path Attributes → Extended Community** 中直接输入完整条目。例如，固定值填 `rt:65001:1 color:1:100`，会在同一个属性中依次携带 RT 和 Color。值列表每行一组，按路由循环。递增起始值填 `color:1:100`、步长填 `1`，会依次生成 `color:1:100`、`color:1:101`。随机模式填写同一类型和相同固定字段的上下限，例如 `rt:65001:1` 到 `rt:65001:50`。
+
+| 场景 | 示例 | 取值 |
+| --- | --- | --- |
+| 路由目标（RT） | `rt:65001:1` 或 `rt:192.0.2.1:1` | 依次填写管理员（ASN 或 IPv4 地址）和本地数值。 |
+| 站点来源（SoO） | `soo:65001:2` 或 `soo:192.0.2.1:20` | 依次填写管理员（ASN 或 IPv4 地址）和本地数值。 |
+| Color | `color:100` 或 `color:3:100` | CO 可填 0、1、2、3，省略时为 0。颜色值范围为 0–4294967295。 |
+| 链路带宽 | `bandwidth:65000:125000000` | 非传递类型 `0x4004`，依次填写两字节 ASN 和字节/秒，示例为 1 Gbit/s。 |
+| 可传递链路带宽 | `bandwidth-transitive:65000:125000000` | 可传递类型 `0x0004`，单位与非传递类型相同。 |
+| 流量限速 | `traffic-rate:65000:1000` | 两字节 ID 和字节/秒，速率为 0 表示丢弃。 |
+| 报文限速 | `traffic-rate-packets:65000:100` | 两字节 ID 和包/秒。 |
+| 流量标记 | `traffic-marking:46` | DSCP 范围为 0–63。 |
+| RT 重定向 | `redirect:65000:1` 或 `redirect:192.0.2.1:10` | 与 RT 相同，支持两字节 ASN、四字节 ASN 和 IPv4 管理员。 |
+| EVPN MAC 移动 | `mac-mobility:1:100` | Flags 范围为 0–255，最低位为 Sticky，序列号范围为 0–4294967295。 |
+| EVPN 路由器 MAC | `router-mac:00:11:22:33:44:55` | 六字节 MAC 地址，递增时按整个地址进位。 |
+| 隧道封装（Encapsulation） | `encap:8` | 0–65535，例如 VXLAN 为 8、MPLS 为 10、IPv6 Tunnel 为 14。 |
+| 路由起源验证状态（Origin Validation State） | `ovs:0` | 0 为 Valid，1 为 NotFound，2 为 Invalid。 |
+| 原始十六进制 | `hex:030b400000000064` | 16 位十六进制字符，依次为 1 字节 Type、1 字节 Sub-Type 和 6 字节 Value。 |
+
+按 `color:CO:颜色值` 填写，程序会把 CO 写入 Flags 的最高两位。CO 为 0、1、2、3 时，Flags 分别为 `0x0000`、`0x4000`、`0x8000`、`0xc000`。例如 `color:3:100` 表示 CO 为 3、颜色值为 100。生成样例和路由详情中可以查看 CO 和实际发送的 Flags。[RFC 9830 §3](https://www.rfc-editor.org/rfc/rfc9830.html#section-3)
+
+带宽和速率按单精度浮点数编码，可能出现舍入。省略 ASN 或 ID 时默认为 0，例如 `bandwidth:125000000`。固定值和值列表支持非负小数，递增和随机模式使用非负整数。带宽使用 [RFC 10005 §2](https://www.rfc-editor.org/rfc/rfc10005.html#section-2) 的格式，流量限速、标记与重定向使用 [RFC 8955 §7](https://www.rfc-editor.org/rfc/rfc8955.html#section-7) 的格式。
+
+![Extended Community 在同一条路由中携带 RT、Color 和链路带宽](images/bgp/bgp-route-extended-community.png)
 
 IPv4 单播路由：
 
@@ -111,9 +166,9 @@ IPv4 单播路由：
 
 ![BGP 路由信息](images/bgp/bgp-route.png)
 
-高级配置弹窗：
+下图中，三条 IPv4 Label 路由的 NLRI 标签均为 `16000`，另外携带 SRv6 SID `2001:db8:1::1` 和段列表 `16001 → 16002`。
 
-![BGP IPv4 路由高级配置](images/bgp/bgp-route-advanced-config.png)
+![IPv4 Label 路由同时携带 SRv6 和 Tunnel Encapsulation 属性](images/bgp/bgp-route-label-tunnel.png)
 
 按钮说明：
 
@@ -127,10 +182,9 @@ IPv4 单播路由：
 
 IPv4 单播路由支持：
 
-- AS Path：每个属性节点提供“eBGP 追加本地 AS”开关，默认开启，发送时在配置路径前添加本地 AS；留空时发送只包含本地 AS 的路径。关闭该节点的开关后按配置路径发送，空路径仍为空。同一路由中的多个 AS Path 节点可独立设置。iBGP 保持配置的路径。固定、递增、随机和值列表模式均支持此开关，适用于 IPv4、IPv6、Label、VPNv4、VPNv6、EVPN、MVPN 和 QP 路由；本地路由及 MRT 导出保存配置的原始路径，重发不会累积本地 AS。移除 AS Path 节点仍可用于构造不携带该属性的测试报文。
+- 每个 AS Path 节点可以独立选择段类型和“eBGP 追加本地 AS”开关。路径留空时，默认只发送本地 AS，关闭开关后发送空路径。iBGP 保持配置的路径。移除节点可构造不携带 AS_PATH 的测试报文。
 - 随机 AS Path：可设置起始/结束 AS，以及最少/最多 AS 个数；每条路由会同时随机路径长度和路径中的 AS。IPv4/IPv6 单播、Label、MVPN 和 QP 路由统一支持。
 - 在 NLRI 面板添加 ADD-PATH 后，可指定每条路由的 Path ID。列表通过 `pathId` 区分同一前缀的不同路径。SRv6 和 AS Path 在 Path Attributes 下编辑。
-- SRv6 SID：可选择固定或递增 SID，并设置 End.DT4、End.DX4、End.DT46 Endpoint 行为。
 - Label Unicast：在 `IPv4 Label路由` Tab 中配置标签起始值和步长；路由使用 MP-BGP 编码。RouteViews 导入位于 `IPv4-UNC路由` Tab，两页均支持 MRT 导出。
 
 IPv4 单播路由详情：
@@ -154,7 +208,6 @@ IPv6 单播路由：
 IPv6 单播路由支持：
 
 - Add-Path 批量生成和 `pathId` 展示。
-- SRv6 SID 固定或递增生成。
 - End.DT6、End.DX6、End.DT46 Endpoint 行为配置。
 
 IPv6 单播路由详情：
@@ -192,13 +245,15 @@ IPv6 单播路由详情：
 
 - VPNv4 / VPNv6：在 NLRI 面板分别设置必填的 RD 和 MPLS Label，支持固定值、递增、随机或值列表。RD 支持 `65000:1` 或 `192.0.2.1:1`；递增和随机模式分别设置 ASN/IPv4 管理员及后半部分数值。标签范围为 `0–1048575`。选中 NLRI 可一起填写前缀、掩码、Count 和 IP 步长。不同 RD 可使用同一前缀，结果表用 RD 列区分。
 - EVPN：支持 Type 1（Ethernet A-D）、Type 2（MAC/IP）、Type 3（IMET）、Type 4（Ethernet Segment）和 Type 5（IP Prefix）。RD 在 NLRI 下配置，支持固定、递增、随机和值列表，不能删除或重复添加。Type 1、2、4、5 的 ESI 和 Type 5 的 Gateway IP 在同一 NLRI 面板编辑。
-- EVPN 封装：选择 MPLS、VXLAN 或 SRv6。Type 1、2、5 的 MPLS Label 或 VXLAN VNI（`0–16777215`）在 NLRI 面板编辑，支持四种生成方式。Type 2 还可添加第二个标签或 VNI，Type 3 的转发标签随 PMSI Tunnel 属性携带。切换封装或 Route Type 后仅保留适用节点。VXLAN 自动附加对应 Encapsulation 扩展团体，Type 3 自动附加 Ingress Replication PMSI Tunnel 属性。
-- SRv6：Type 1/2 使用 L2 Service SID，Type 3 使用 L2 SID / End.DT2M，Type 5 使用 L3 Service SID；带 IP 的 Type 2 可追加 L3 SID。SID 支持固定、递增和值列表，必选节点不能删除。按 [RFC 9252](https://www.rfc-editor.org/rfc/rfc9252.html#section-6) 编码 Prefix-SID 属性，二层和三层 SID 聚合在同一个属性中。Type 4 不携带转发标签、VNI 或 SID。
+- 在 **NLRI → 封装类型** 中选择 MPLS、VXLAN 或 SRv6。Type 1、2、5 的 MPLS Label 或 VXLAN VNI（`0–16777215`）在同一面板编辑，支持四种生成方式。Type 2 还可添加第二个标签或 VNI，Type 3 的转发标签随 PMSI Tunnel 属性携带。切换封装或 Route Type 后仅保留适用节点。VXLAN 自动附加对应 Encapsulation 扩展团体，Type 3 自动附加 Ingress Replication PMSI Tunnel 属性。
+- EVPN 选择 SRv6 封装时，Type 1/2 使用 L2 Service SID，Type 3 使用 L2 SID / End.DT2M，Type 5 使用 L3 Service SID。带 IP 的 Type 2 可追加 L3 SID。SID 支持固定、递增和值列表，必选节点不能删除。按 [RFC 9252](https://www.rfc-editor.org/rfc/rfc9252.html#section-6) 编码 Prefix-SID 属性，二层和三层 SID 聚合在同一个属性中。Type 4 不自动生成转发标签、VNI 或 Service SID。通用 **SRv6** 属性可独立添加，不会切换 EVPN 封装类型。
 - SRv6 当前使用完整 SID，转置长度和偏移均为 `0`，Argument Length 为 `0`；SID 结构之外的尾位须为零。Type 1 per-ES（Ethernet Tag `4294967295`）使用 Local Bias：SID `::` / End.DT2M、IPv4 格式 RD（后半部分非零）及非零 ESI。非零 ESI Filtering ARG 和 SID 转置暂不支持；结构约束遵循 [RFC 9819](https://www.rfc-editor.org/rfc/rfc9819.html)。
 - Type 1 per-ES 的 MPLS Label / VXLAN VNI 固定为 `0`，RD 使用 IPv4 管理员且后半部分非零，ESI 不能全零。Type 4 使用 IPv4 格式 RD（如 `192.0.2.1:1`）和 ES-Import RT。ESI Type 1/2/3 可自动推导 ES-Import；其他 ESI 类型需填写 6 字节值（如 `02:00:00:00:00:01`）。Type 5 的 ESI 和 Gateway IP 不能同时非零。
 - 属性树默认包含 RT 和 MP Next Hop，可设置 AS Path、Community、扩展团体和自定义属性。数量按类型递增前缀、MAC、Tag 或源路由器地址；MP Next Hop 可使用本地地址或显式配置。
 
-VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址；IPv4 下一跳转换为 IPv4-mapped IPv6。VPNv4 使用 IPv6 下一跳时，双方需启用对应地址族的 Extended Next Hop Encoding 能力；未协商时保留本地路由，但不向该邻居发送。EVPN SRv6 的 MP Next Hop 必须使用 IPv6 地址；IPv4 TCP 邻居可通过固定 IPv6 下一跳发送。当前这三个地址族不支持 Add-Path，VPNv4 / VPNv6 不支持 SRv6 属性节点。
+![EVPN 在 NLRI 面板中选择 VXLAN 封装](images/bgp/bgp-route-evpn-nlri.png)
+
+VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址，IPv4 下一跳转换为 IPv4-mapped IPv6。VPNv4 使用 IPv6 下一跳时，双方需启用对应地址族的 Extended Next Hop Encoding 能力。未协商时保留本地路由，但不向该邻居发送。EVPN 选择 SRv6 封装时，MP Next Hop 必须使用 IPv6 地址，IPv4 TCP 邻居可通过固定 IPv6 下一跳发送。当前这三个地址族不支持 Add-Path。
 
 应用启动和 BGP 服务启动时会检查本地路由数据库版本。版本不一致时，自动删除 `bgp/bgp.sqlite3` 及其 WAL、SHM、journal 文件，并在 BGP 服务打开数据库时创建当前版本的空数据库；已生成的路由、属性和路由组数据会清空，可使用保存的路由组配置重新生成。版本一致时保留数据；无法读取版本或同版本数据库结构损坏时报告错误。
 

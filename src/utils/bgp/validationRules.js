@@ -198,6 +198,62 @@ export const createBgpPeerIpv6ConfigValidationRules = () => {
     };
 };
 
+const createSrv6ValidationRules = () => ({
+    srv6SidMode: [
+        {
+            validator: (value, formData) => {
+                if (!formData.srv6Enabled) return true;
+                return Object.values(BGP_SRV6_SID_MODE).includes(value);
+            },
+            message: '请选择SRv6 SID模式'
+        }
+    ],
+    srv6Sid: [
+        {
+            validator: (value, formData) => {
+                if (!formData.srv6Enabled) return true;
+                return ipv6ToBigIntOrNull(value) !== null;
+            },
+            message: '请输入有效的SRv6 SID IPv6地址'
+        }
+    ],
+    srv6SidStep: [
+        {
+            validator: (value, formData) => {
+                if (!formData.srv6Enabled) return true;
+                if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
+                return REGEX.number.test(`${value}`) && BigInt(value) > 0n;
+            },
+            message: 'SRv6 SID步长必须为正整数'
+        },
+        {
+            validator: (value, formData) => {
+                if (!formData.srv6Enabled) return true;
+                if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
+                const sidBase = ipv6ToBigIntOrNull(formData.srv6Sid);
+                if (sidBase === null || !REGEX.number.test(`${value}`)) return true;
+                const addPathCount =
+                    formData.addPathEnabled && REGEX.number.test(`${formData.addPathCount}`)
+                        ? Number(formData.addPathCount)
+                        : 1;
+                const count = Number(formData.count) * addPathCount;
+                if (!Number.isFinite(count) || count <= 0) return true;
+                return sidBase + BigInt(Math.floor(count) - 1) * BigInt(value) <= IPV6_MAX_BIGINT;
+            },
+            message: 'SRv6 SID递增超出IPv6地址范围'
+        }
+    ],
+    srv6EndpointBehavior: [
+        {
+            validator: (value, formData) => {
+                if (!formData.srv6Enabled) return true;
+                return Object.values(BGP_SRV6_ENDPOINT_BEHAVIOR).includes(Number(value));
+            },
+            message: '请选择SRv6 Endpoint Behavior'
+        }
+    ]
+});
+
 export const createBgpIpv4RouteConfigValidationRules = () => {
     return {
         prefix: [
@@ -284,69 +340,7 @@ export const createBgpIpv4RouteConfigValidationRules = () => {
                 message: '标签递增超出20bit范围'
             }
         ],
-        srv6SidMode: [
-            {
-                validator: (value, formData) => {
-                    if (Number(formData.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || !formData.srv6Enabled) {
-                        return true;
-                    }
-                    return Object.values(BGP_SRV6_SID_MODE).includes(value);
-                },
-                message: '请选择SRv6 SID模式'
-            }
-        ],
-        srv6Sid: [
-            {
-                validator: (value, formData) => {
-                    if (Number(formData.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || !formData.srv6Enabled) {
-                        return true;
-                    }
-                    return ipv6ToBigIntOrNull(value) !== null;
-                },
-                message: '请输入有效的SRv6 SID IPv6地址'
-            }
-        ],
-        srv6SidStep: [
-            {
-                validator: (value, formData) => {
-                    if (Number(formData.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || !formData.srv6Enabled) {
-                        return true;
-                    }
-                    if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
-                    return REGEX.number.test(`${value}`) && BigInt(value) > 0n;
-                },
-                message: 'SRv6 SID步长必须为正整数'
-            },
-            {
-                validator: (value, formData) => {
-                    if (Number(formData.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || !formData.srv6Enabled) {
-                        return true;
-                    }
-                    if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
-                    const sidBase = ipv6ToBigIntOrNull(formData.srv6Sid);
-                    if (sidBase === null || !REGEX.number.test(`${value}`)) return true;
-                    const addPathCount =
-                        formData.addPathEnabled && REGEX.number.test(`${formData.addPathCount}`)
-                            ? Number(formData.addPathCount)
-                            : 1;
-                    const count = Number(formData.count) * addPathCount;
-                    if (!Number.isFinite(count) || count <= 0) return true;
-                    return sidBase + BigInt(Math.floor(count) - 1) * BigInt(value) <= IPV6_MAX_BIGINT;
-                },
-                message: 'SRv6 SID递增超出IPv6地址范围'
-            }
-        ],
-        srv6EndpointBehavior: [
-            {
-                validator: (value, formData) => {
-                    if (Number(formData.addressFamily) !== BGP_ADDR_FAMILY.IPV4_UNC || !formData.srv6Enabled) {
-                        return true;
-                    }
-                    return Object.values(BGP_SRV6_ENDPOINT_BEHAVIOR).includes(Number(value));
-                },
-                message: '请选择SRv6 Endpoint Behavior'
-            }
-        ]
+        ...createSrv6ValidationRules()
     };
 };
 
@@ -394,59 +388,7 @@ export const createBgpIpv6RouteConfigValidationRules = () => {
                 message: 'RT格式错误(支持空格分隔多个值)'
             }
         ],
-        srv6SidMode: [
-            {
-                validator: (value, formData) => {
-                    if (!formData.srv6Enabled) return true;
-                    return Object.values(BGP_SRV6_SID_MODE).includes(value);
-                },
-                message: '请选择SRv6 SID模式'
-            }
-        ],
-        srv6Sid: [
-            {
-                validator: (value, formData) => {
-                    if (!formData.srv6Enabled) return true;
-                    return ipv6ToBigIntOrNull(value) !== null;
-                },
-                message: '请输入有效的SRv6 SID IPv6地址'
-            }
-        ],
-        srv6SidStep: [
-            {
-                validator: (value, formData) => {
-                    if (!formData.srv6Enabled) return true;
-                    if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
-                    return REGEX.number.test(`${value}`) && BigInt(value) > 0n;
-                },
-                message: 'SRv6 SID步长必须为正整数'
-            },
-            {
-                validator: (value, formData) => {
-                    if (!formData.srv6Enabled) return true;
-                    if (formData.srv6SidMode !== BGP_SRV6_SID_MODE.INCREMENT) return true;
-                    const sidBase = ipv6ToBigIntOrNull(formData.srv6Sid);
-                    if (sidBase === null || !REGEX.number.test(`${value}`)) return true;
-                    const addPathCount =
-                        formData.addPathEnabled && REGEX.number.test(`${formData.addPathCount}`)
-                            ? Number(formData.addPathCount)
-                            : 1;
-                    const count = Number(formData.count) * addPathCount;
-                    if (!Number.isFinite(count) || count <= 0) return true;
-                    return sidBase + BigInt(Math.floor(count) - 1) * BigInt(value) <= IPV6_MAX_BIGINT;
-                },
-                message: 'SRv6 SID递增超出IPv6地址范围'
-            }
-        ],
-        srv6EndpointBehavior: [
-            {
-                validator: (value, formData) => {
-                    if (!formData.srv6Enabled) return true;
-                    return Object.values(BGP_SRV6_ENDPOINT_BEHAVIOR).includes(Number(value));
-                },
-                message: '请选择SRv6 Endpoint Behavior'
-            }
-        ]
+        ...createSrv6ValidationRules()
     };
 };
 

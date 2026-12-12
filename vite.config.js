@@ -20,7 +20,8 @@ const bgpSharedHelpers = () => ({
                 '/shared/bgpLs.js',
                 '/shared/bgpLsFields.js',
                 '/shared/bgpLsPolicy.js',
-                '/shared/bgpEvpnSrv6.js'
+                '/shared/bgpEvpnSrv6.js',
+                '/shared/bgpCommunityRules.js'
             ].some(path => filename.endsWith(path))
         ) {
             // Expose static CommonJS imports to Vite's module graph in both dev and production.

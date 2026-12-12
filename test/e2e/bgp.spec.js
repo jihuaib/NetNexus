@@ -482,10 +482,27 @@ test.describe('BGP pages', () => {
         await page.getByTestId('bgp-ipv4-attribute-step-input').fill('10');
         await addTreeRule(page, 'localPref');
         await addTreeRule(page, 'communities');
+        const formats = page.getByRole('table', { name: '标准团体输入格式' });
+        await expect(formats).toContainText('NO_EXPORT');
+        await expect(formats).toContainText('BLACKHOLE');
+        const input = page.getByTestId('bgp-ipv4-attribute-value-input');
+        const picker = page.getByTestId('bgp-ipv4-attribute-community-select');
+        await picker.click();
+        await page.getByRole('option', { name: 'NO_EXPORT · 65535:65281', exact: true }).click();
+        await expect(input).toHaveValue('NO_EXPORT');
+        await input.fill('NO_EXPORT 65000:42\nBLACKHOLE no-advertise');
+        await picker.click();
+        await page.getByRole('option', { name: 'GRACEFUL_SHUTDOWN · 65535:0', exact: true }).click();
+        await expect(input).toHaveValue('NO_EXPORT 65000:42\nBLACKHOLE no-advertise GRACEFUL_SHUTDOWN');
+        await addTreeRule(page, 'communities');
+        await setTreeRuleMode(page, '递增');
+        await page.getByTestId('bgp-ipv4-attribute-startEntry-input').fill('65001:300');
+        await expect(picker).toHaveCount(0);
+        await page.getByTestId('bgp-ipv4-attribute-step-input').fill('10');
+        await addTreeRule(page, 'communities');
         await setTreeRuleMode(page, '随机');
-        await page.getByTestId('bgp-ipv4-attribute-base-input').fill('65000');
-        await page.getByTestId('bgp-ipv4-attribute-min-input').fill('100');
-        await page.getByTestId('bgp-ipv4-attribute-max-input').fill('200');
+        await page.getByTestId('bgp-ipv4-attribute-minEntry-input').fill('65234:111');
+        await page.getByTestId('bgp-ipv4-attribute-maxEntry-input').fill('65234:199');
         await page.getByTestId('bgp-generate-ipv4-routes-button').click();
 
         const routes = await controller.waitForRoutes(1, 10);
@@ -499,9 +516,10 @@ test.describe('BGP pages', () => {
             expect(route.nextHop).toBe('');
             expect(route.nlriEncoding).toBe('mpReach');
             expect(route.communities).toHaveLength(1);
+            expect(route.communities[0]).toMatch(/^65234:/);
             const low = Number(route.communities[0].split(':')[1]);
-            expect(low).toBeGreaterThanOrEqual(100);
-            expect(low).toBeLessThanOrEqual(200);
+            expect(low).toBeGreaterThanOrEqual(111);
+            expect(low).toBeLessThanOrEqual(199);
         }
         const expectedRoutes = Array.from({ length: 5 }, (_, index) => [
             { prefix: `10.51.0.${index + 1}`, length: 32, pathId: 0 },
@@ -517,10 +535,18 @@ test.describe('BGP pages', () => {
                 BgpConst.BGP_PATH_ATTR.MED,
                 BgpConst.BGP_PATH_ATTR.LOCAL_PREF,
                 BgpConst.BGP_PATH_ATTR.COMMUNITY,
+                BgpConst.BGP_PATH_ATTR.COMMUNITY,
+                BgpConst.BGP_PATH_ATTR.COMMUNITY,
                 BgpConst.BGP_PATH_ATTR.MP_REACH_NLRI
             ]);
             expect(update.pathAttributes[1].asPath).toBe(index % 2 ? '65003' : '65001 65002');
             expect(update.pathAttributes[2].med).toBe((index + 1) * 10);
+            expect(update.pathAttributes[4]).toMatchObject({
+                communities: ['65535:65281', '65000:42', '65535:666', '65535:65282', '65535:0'],
+                valueHex: 'ffffff01fde8002affff029affffff02ffff0000'
+            });
+            expect(update.pathAttributes[5].communities).toEqual([`65001:${300 + index * 10}`]);
+            expect(update.pathAttributes[6].communities).toEqual(routes.list[index].communities);
             expect(update.nlriCount).toBe(0);
             expect(update.mpReach).toMatchObject({ afi: 1, safi: 1, nextHop: '192.0.2.200' });
             expect(update.summary).toContain('UPDATE');
@@ -1136,11 +1162,18 @@ test.describe('BGP pages', () => {
         await fixedRule('nextHop', '192.0.2.10');
         await fixedRule('med', '10');
         await fixedRule('asPath', '65011 65012');
+        const segmentType = page.getByTestId('bgp-ipv4-attribute-segmentType-select');
+        await expect(segmentType).toContainText('AS_SEQUENCE');
         const prependLocalAs = page.getByTestId('bgp-ipv4-attribute-prependLocalAs-switch');
         await expect(prependLocalAs).toBeChecked();
         await fixedRule('localPref', '200');
         await fixedRule('nextHop', '192.0.2.11');
         await fixedRule('asPath', '65021');
+        await segmentType.click();
+        for (const name of ['AS_SET', 'AS_SEQUENCE', 'AS_CONFED_SEQUENCE', 'AS_CONFED_SET'])
+            await expect(page.getByRole('option', { name, exact: true })).toBeVisible();
+        await page.getByRole('option', { name: 'AS_SET', exact: true }).click();
+        await expect(page.getByTestId('bgp-ipv4-attribute-preview')).toContainText('AS_SET · 65021');
         await expect(prependLocalAs).toBeChecked();
         await prependLocalAs.click();
         await expect(prependLocalAs).not.toBeChecked();
@@ -1170,6 +1203,7 @@ test.describe('BGP pages', () => {
         await expect(prependLocalAs).toBeChecked();
         await asPathNodes.nth(1).click();
         await expect(page.getByTestId('bgp-ipv4-attribute-value-input')).toHaveValue('65021');
+        await expect(segmentType).toContainText('AS_SET');
         await expect(prependLocalAs).not.toBeChecked();
         await page.getByTestId('bgp-generate-ipv4-routes-button').click();
 
@@ -1183,7 +1217,7 @@ test.describe('BGP pages', () => {
                 { type: 'asPath', value: '65011 65012' },
                 { type: 'localPref', value: 200 },
                 { type: 'nextHop', value: '192.0.2.11' },
-                { type: 'asPath', value: '65021', prependLocalAs: false },
+                { type: 'asPath', value: '65021', segmentType: 1, prependLocalAs: false },
                 { type: 'med', value: 90 }
             ]);
         }
@@ -1214,6 +1248,7 @@ test.describe('BGP pages', () => {
             ]);
             expect(update.pathAttributes[0].valueHex).toBe('c000020a');
             expect(update.pathAttributes[4].valueHex).toBe('c000020b');
+            expect(update.pathAttributes[5].valueHex).toBe('01010000fdfd');
             expect(update.nlriCount).toBe(0);
             expect(update.mpReach).toMatchObject({ afi: 1, safi: 1 });
             const expectedPrefixes =
@@ -1232,6 +1267,7 @@ test.describe('BGP pages', () => {
             items => flattenUpdateNlri(items.slice(reenabledOffset)).length >= 3
         );
         for (const update of reenabledUpdates.slice(reenabledOffset)) {
+            expect(update.pathAttributes[5].valueHex).toBe('02010000ffff01010000fdfd');
             expect(
                 update.pathAttributes
                     .filter(attribute => attribute.typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH)
@@ -1284,7 +1320,29 @@ test.describe('BGP pages', () => {
         await addTreeRule(page, 'asPath');
         await page.getByTestId('bgp-ipv4-attribute-value-input').fill('65001');
         await addTreeRule(page, 'extendedCommunities');
-        await page.getByTestId('bgp-ipv4-attribute-value-input').fill(FIXED_EXTENDED_COMMUNITIES);
+        const withColor = `${FIXED_EXTENDED_COMMUNITIES} color:3:100 bandwidth:65000:125000000 traffic-marking:46`;
+        const formats = page.getByRole('table', { name: '扩展团体输入格式' });
+        for (const example of [
+            'rt:65001:1',
+            'soo:192.0.2.1:20',
+            'color:3:100',
+            'color:1:100',
+            'bandwidth:65000:125000000',
+            'traffic-rate:65000:1000',
+            'traffic-marking:46',
+            'redirect:65000:1',
+            'mac-mobility:1:100',
+            'router-mac:00:11:22:33:44:55',
+            'encap:8',
+            'ovs:0',
+            'hex:030b400000000064'
+        ])
+            await expect(formats.getByText(example, { exact: true })).toBeVisible();
+        await page.getByTestId('bgp-ipv4-attribute-value-input').fill(withColor);
+        await expect(page.getByTestId('bgp-ipv4-attribute-value-input')).toHaveValue(withColor);
+        await expect(
+            page.getByTestId('bgp-ipv4-attribute-preview').getByText('CO Flag = 3 · Flags = 0xc000', { exact: true })
+        ).toHaveCount(3);
         await addTreeRule(page, 'med');
         await page.getByTestId('bgp-ipv4-attribute-value-input').fill('77');
         await addTreeRule(page, 'extendedCommunities');
@@ -1304,7 +1362,7 @@ test.describe('BGP pages', () => {
             ]);
             const extended = route.pathAttributes.filter(attribute => attribute.type === 'extendedCommunities');
             expect(extended.map(attribute => attribute.value)).toEqual([
-                FIXED_EXTENDED_COMMUNITIES.split(' '),
+                withColor.split(' '),
                 OTHER_EXTENDED_COMMUNITIES.split(' ')
             ]);
         }
@@ -1316,9 +1374,14 @@ test.describe('BGP pages', () => {
         expect(update.pathAttrTypes).toEqual([1, 2, 16, 4, 16, 14]);
         expect(update.pathAttributes[3].med).toBe(77);
         const extended = extendedCommunityAttributes(update);
-        expectExtendedCommunityBytes(extended[0], FIXED_EXTENDED_HEX);
+        expectExtendedCommunityBytes(extended[0], [
+            ...FIXED_EXTENDED_HEX,
+            '030bc00000000064',
+            '4004fde84cee6b28',
+            '800900000000002e'
+        ]);
         expectExtendedCommunityBytes(extended[1], OTHER_EXTENDED_HEX);
-        expect(extended[0].extendedCommunities.map(community => community.kind)).toEqual([
+        expect(extended[0].extendedCommunities.slice(0, 3).map(community => community.kind)).toEqual([
             'route-target',
             'site-of-origin',
             'route-target'
@@ -1334,7 +1397,7 @@ test.describe('BGP pages', () => {
         const restoredNodes = page.getByTestId('bgp-ipv4-tree-attribute-extendedCommunities');
         await expect(restoredNodes).toHaveCount(2);
         await restoredNodes.nth(0).click();
-        await expect(page.getByTestId('bgp-ipv4-attribute-value-input')).toHaveValue(FIXED_EXTENDED_COMMUNITIES);
+        await expect(page.getByTestId('bgp-ipv4-attribute-value-input')).toHaveValue(withColor);
         await restoredNodes.nth(1).click();
         await expect(page.getByTestId('bgp-ipv4-attribute-value-input')).toHaveValue(OTHER_EXTENDED_COMMUNITIES);
         await recordStep(
@@ -1367,18 +1430,12 @@ test.describe('BGP pages', () => {
             .fill('rt:65000:100 soo:65000:200\nhex:430a010203040506 soo:192.0.2.1:20');
         await addTreeRule(page, 'extendedCommunities');
         await setTreeRuleMode(page, '递增');
-        await page.getByTestId('bgp-ipv4-attribute-subtype-select').click();
-        await page.getByRole('option', { name: 'Site of Origin (SoO)', exact: true }).click();
-        await page.getByTestId('bgp-ipv4-attribute-base-input').fill('65000');
-        await page.getByTestId('bgp-ipv4-attribute-start-input').fill('300');
+        await page.getByTestId('bgp-ipv4-attribute-startEntry-input').fill('soo:65000:300');
         await page.getByTestId('bgp-ipv4-attribute-step-input').fill('10');
         await addTreeRule(page, 'extendedCommunities');
         await setTreeRuleMode(page, '随机');
-        await page.getByTestId('bgp-ipv4-attribute-subtype-select').click();
-        await page.getByRole('option', { name: 'Route Target (RT)', exact: true }).click();
-        await page.getByTestId('bgp-ipv4-attribute-base-input').fill('65536');
-        await page.getByTestId('bgp-ipv4-attribute-max-input').fill('402');
-        await page.getByTestId('bgp-ipv4-attribute-min-input').fill('400');
+        await page.getByTestId('bgp-ipv4-attribute-maxEntry-input').fill('rt:65536:402');
+        await page.getByTestId('bgp-ipv4-attribute-minEntry-input').fill('rt:65536:400');
         await page.getByTestId('bgp-generate-ipv4-routes-button').click();
 
         const snapshot = await controller.waitForRoutes(1, 3);
@@ -1484,7 +1541,7 @@ test.describe('BGP pages', () => {
         });
     });
 
-    test('negotiates ADD-PATH and SRv6 per address family and validates receiver-parsed UPDATEs', async ({ page }) => {
+    test('negotiates ADD-PATH per address family and sends generated SRv6 attributes', async ({ page }) => {
         test.setTimeout(120000);
 
         const ipv4BaseIp = (10 << 24) + (80 << 16) + 1;
@@ -1510,7 +1567,7 @@ test.describe('BGP pages', () => {
             await recordStep(`Output: BGP TCP server started on 127.0.0.1/::1:${bgpPort}, instances=IPv4-UNC,IPv6-UNC`);
         });
 
-        await test.step('Configure an IPv6 peer with ADD-PATH and SRv6 enabled only for IPv4-UNC', async () => {
+        await test.step('Configure an IPv6 peer with ADD-PATH enabled only for IPv4-UNC', async () => {
             const peerResult = await page.evaluate(
                 ({ openCapIpv6, addressFamilyIpv6, addressFamilyConfig }) =>
                     window.bgpApi.configIpv6Peer({
@@ -1533,14 +1590,8 @@ test.describe('BGP pages', () => {
                     ],
                     addressFamilyIpv6: [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC, BgpConst.BGP_ADDR_FAMILY.IPV6_UNC],
                     addressFamilyConfig: {
-                        [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: {
-                            sendAddPath: true,
-                            sendSrv6PrefixSid: true
-                        },
-                        [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: {
-                            sendAddPath: false,
-                            sendSrv6PrefixSid: false
-                        }
+                        [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: { sendAddPath: true },
+                        [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: { sendAddPath: false }
                     }
                 }
             );
@@ -1571,11 +1622,9 @@ test.describe('BGP pages', () => {
 
             expect(ipv4Peer.addPathSendEnabled).toBe(true);
             expect(ipv4Peer.addPathReceiveEnabled).toBe(false);
-            expect(ipv4Peer.sendSrv6PrefixSid).toBe(true);
             expect(ipv6Peer.addPathSendEnabled).toBe(false);
             expect(ipv6Peer.addPathReceiveEnabled).toBe(false);
-            expect(ipv6Peer.sendSrv6PrefixSid).toBe(false);
-            await recordStep(`Output: IPv4-UNC addPath=发送 srv6=发送, IPv6-UNC addPath=未协商 srv6=不发送`);
+            await recordStep(`Output: IPv4-UNC addPath=发送, IPv6-UNC addPath=未协商`);
         });
 
         await test.step('Generate IPv4 ADD-PATH routes with fixed SRv6 SID and verify local RD/path-id state', async () => {

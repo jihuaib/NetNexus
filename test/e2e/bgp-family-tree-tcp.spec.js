@@ -77,10 +77,10 @@ async function closeToasts(page) {
     while (await close.count()) await close.first().click();
     await expect(page.locator('.nn-toast')).toHaveCount(0);
 }
-async function startPeer(page, controller, { family, clientFamily, addPath = false, srv6 = false }) {
+async function startPeer(page, controller, { family, clientFamily, addPath = false }) {
     controller.setBgpPort(await BgpE2eController.getFreePort());
     const result = await page.evaluate(
-        async ({ addressFamily, openCap, paths, sid }) => {
+        async ({ addressFamily, openCap, paths }) => {
             const started = await window.bgpApi.startBgp({
                 localAs: '65000',
                 routerId: '192.0.2.10',
@@ -93,10 +93,10 @@ async function startPeer(page, controller, { family, clientFamily, addPath = fal
                 holdTime: '90',
                 openCap,
                 addressFamily: [addressFamily],
-                addressFamilyConfig: { [addressFamily]: { sendAddPath: paths, srv6Enabled: sid } }
+                addressFamilyConfig: { [addressFamily]: { sendAddPath: paths } }
             });
         },
-        { addressFamily: family, openCap: addPath ? [...capabilities, 69] : capabilities, paths: addPath, sid: srv6 }
+        { addressFamily: family, openCap: addPath ? [...capabilities, 69] : capabilities, paths: addPath }
     );
     expect(result.status, result.msg).toBe('success');
     await controller.startMockClient({
@@ -901,7 +901,7 @@ test.describe('BGP family trees over actual TCP', () => {
     test('IPv6 sends every ADD-PATH prefix with explicit MP next hop, SRv6 and independent repeated attributes', async ({
         page
     }) => {
-        await startPeer(page, controller, { family: AF.IPV6_UNC, clientFamily: 'ipv6-unc', addPath: true, srv6: true });
+        await startPeer(page, controller, { family: AF.IPV6_UNC, clientFamily: 'ipv6-unc', addPath: true });
         const config = groupConfig('ipv6-wire', AF.IPV6_UNC, {
             prefix: '2001:db8:600::1',
             mask: '128',
@@ -913,6 +913,7 @@ test.describe('BGP family trees over actual TCP', () => {
             ],
             attributeRules: [
                 ...attributes,
+                { type: 'srPolicy', mode: 'fixed', value: { segments: [16000] } },
                 {
                     type: 'srv6',
                     mode: 'fixed',
@@ -944,6 +945,9 @@ test.describe('BGP family trees over actual TCP', () => {
             expect(update.mpReach.nextHopLength).toBe(16);
             expect(medValues(update)).toHaveLength(2);
             expect(medValues(update)[1]).toBe(99);
+            expect(update.pathAttributes.find(attr => attr.typeCode === 23).valueHex).toBe(
+                '000f000c800009000106000003e800ff'
+            );
             expect(update.prefixSid.srv6Services[0].sidInfos[0]).toMatchObject({
                 sid: '2001:db8:880::1',
                 endpointBehavior: 18
@@ -952,6 +956,12 @@ test.describe('BGP family trees over actual TCP', () => {
         const rows = await snapshot(controller, AF.IPV6_UNC);
         expect(rows.total).toBe(6);
         expect(rows.list.every(route => route.mpNextHop === '2001:db8::200')).toBe(true);
+        const replaceMark = controller.getClientUpdates().length;
+        await generate(page, 'generateIpv6Routes', { ...config, attributeRules: attributes });
+        const replacements = await announced(controller, replaceMark, 2, 1, 6);
+        for (const update of replacements)
+            expect(update.pathAttributes.some(attr => [23, 40].includes(attr.typeCode))).toBe(false);
+        expect(updates(controller, replaceMark, 2, 1, true)).toHaveLength(0);
         const withdrawalMark = controller.getClientUpdates().length;
         const result = await page.evaluate(() => window.bgpApi.withdrawRouteGroup({ groupId: 'ipv6-wire' }));
         expect(result.data.deleted).toBe(6);

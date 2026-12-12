@@ -2,7 +2,6 @@ const BgpPeer = require('./bgpPeer');
 const BgpRoute = require('./bgpRoute');
 const BgpRouteSqliteStore = require('./bgpRouteSqliteStore');
 const { canonicalizeAttr, isImmutableCanonicalAttr } = require('./bgpPathAttrStore');
-const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { BGP_AFI_TYPE } = require('../../const/bgpConst');
 const { BGP_LS_EXTRA_NLRI_FIELDS } = require('../../utils/bgp/addressFamily/bgpLs');
 
@@ -87,8 +86,7 @@ class BgpInstance {
     }
 
     addPeer(bgpSession) {
-        const addressFamily = getAddrFamilyType(this.afi, this.safi);
-        const bgpPeer = new BgpPeer(bgpSession, this, bgpSession.getAddressFamilyOptions(addressFamily));
+        const bgpPeer = new BgpPeer(bgpSession, this);
         this.peerMap.set(bgpSession.peerIp, bgpPeer);
     }
 

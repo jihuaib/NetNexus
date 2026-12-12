@@ -268,7 +268,11 @@ function isSrv6Enabled(config) {
 }
 
 function buildSrv6SidGenerationContext(config, options = {}) {
-    const defaultEndpointBehavior = options.defaultEndpointBehavior ?? BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6;
+    const family = Number(config.addressFamily);
+    const ipv4 = family === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC || family === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
+    const defaultEndpointBehavior =
+        options.defaultEndpointBehavior ??
+        (ipv4 ? BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT4 : BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6);
 
     if (!isSrv6Enabled(config)) {
         return {
@@ -277,7 +281,7 @@ function buildSrv6SidGenerationContext(config, options = {}) {
         };
     }
 
-    const count = normalizePositiveInteger(config.count, 0);
+    const count = Array.isArray(config.routes) ? config.routes.length : normalizePositiveInteger(config.count, 0);
     const sidMode = normalizeSrv6SidMode(config.srv6SidMode);
     const sidBase = `${config.srv6Sid || ''}`.trim();
     if (!sidBase) {
@@ -317,6 +321,13 @@ function getGeneratedSrv6Sid(context, index) {
     }
 
     return context.sidBase;
+}
+
+function applyLegacySrv6Attributes(attr, route, context, index) {
+    const sid = route.srv6Sid ?? getGeneratedSrv6Sid(context, index);
+    if (!sid) return;
+    attr.srv6Sid = sid;
+    attr.srv6EndpointBehavior = route.srv6EndpointBehavior ?? context.endpointBehavior;
 }
 
 function getQpBaseRoute(ipType, prefix, mask) {
@@ -625,9 +636,9 @@ function collectBgpGeneratedRoutes(config, options = {}) {
     const routes = [];
     const addressFamily = config.addressFamily;
 
-    if ([BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY, BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(addressFamily)) {
-        return Array.from(iterateSrPolicyRoutes(config), route => ({ addressFamily, ...route }));
-    }
+    const srPolicy = [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY, BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(
+        addressFamily
+    );
 
     if (config.attributeRules !== undefined || config.nlriRules !== undefined) {
         const count = Array.isArray(config.routes) ? config.routes.length : Number(config.count ?? 1);
@@ -635,14 +646,23 @@ function collectBgpGeneratedRoutes(config, options = {}) {
         const isQp = [BgpConst.BGP_ADDR_FAMILY.IPV4_QP, BgpConst.BGP_ADDR_FAMILY.IPV6_QP].includes(addressFamily);
         const evpn = addressFamily === BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN;
         let index = 0;
-        for (const input of iterateTreeRouteInputs(config)) {
+        const inputs = srPolicy ? iterateSrPolicyRoutes(config) : iterateTreeRouteInputs(config);
+        for (const input of inputs) {
             const { attr, mpNextHop, label, rd, pathId, dqpn, ...otherNlri } = getGeneratedAttributeValues(
                 context,
                 index++
             );
-            const row = evpn ? applyGeneratedEvpnNlri(input, { rd, label, attr, ...otherNlri }) : input;
+            let row = input;
+            if (evpn) row = applyGeneratedEvpnNlri(input, { rd, label, attr, ...otherNlri });
+            if (srPolicy) {
+                const { distinguisher, color, endpoint, ...path } = input;
+                row = { distinguisher, color, endpoint };
+                attr.srPolicy = path;
+                attr.pathAttributes.push({ type: 'srPolicy', value: path });
+            }
             routes.push({
                 ...row,
+                ...attr.srPolicy,
                 addressFamily,
                 ...(rd !== undefined ? { rd } : {}),
                 ...(!evpn && label !== undefined ? { label } : {}),
@@ -651,12 +671,13 @@ function collectBgpGeneratedRoutes(config, options = {}) {
                 mpNextHop,
                 ...attr,
                 attributePolicy: 'configured',
-                configuredAttributes: context.attributeRules.map(rule => rule.type)
+                configuredAttributes: attr.pathAttributes.map(entry => entry.type)
             });
         }
         return routes;
     }
 
+    if (srPolicy) return Array.from(iterateSrPolicyRoutes(config), route => ({ addressFamily, ...route }));
     if ([BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
         return Array.from(iterateTreeRouteInputs(config), route => ({ addressFamily, ...route }));
 
@@ -696,15 +717,7 @@ function collectBgpGeneratedRoutes(config, options = {}) {
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC || addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
         const ipType =
             addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC ? BgpConst.IP_TYPE.IPV4 : BgpConst.IP_TYPE.IPV6;
-        const srv6Context = buildSrv6SidGenerationContext(
-            { ...config, count: Array.isArray(config.routes) ? config.routes.length : config.count },
-            {
-                defaultEndpointBehavior:
-                    addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC
-                        ? BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT4
-                        : BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6
-            }
-        );
+        const srv6Context = buildSrv6SidGenerationContext(config);
         for (const route of iterateGeneratedUnicastRoutes(config, ipType)) {
             const routeInfo = {
                 ...route,
@@ -714,10 +727,7 @@ function collectBgpGeneratedRoutes(config, options = {}) {
                 customAttr: config.customAttr || null,
                 rt: config.rt || null
             };
-            if (srv6Context.enabled) {
-                routeInfo.srv6Sid = route.srv6Sid ?? getGeneratedSrv6Sid(srv6Context, routes.length);
-                routeInfo.srv6EndpointBehavior = route.srv6EndpointBehavior ?? srv6Context.endpointBehavior;
-            }
+            applyLegacySrv6Attributes(routeInfo, route, srv6Context, routes.length);
             routes.push(routeInfo);
         }
         return routes;
@@ -725,15 +735,18 @@ function collectBgpGeneratedRoutes(config, options = {}) {
 
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST) {
         const labelContext = buildLabelGenerationContext(config);
+        const srv6Context = buildSrv6SidGenerationContext(config);
         forEachGeneratedRouteIp(BgpConst.IP_TYPE.IPV4, config.prefix, config.mask, config.count, (route, index) => {
-            routes.push({
+            const routeInfo = {
                 addressFamily,
                 ip: route.ip,
                 mask: route.mask,
                 label: getGeneratedLabel(labelContext, index),
                 customAttr: config.customAttr || null,
                 rt: config.rt || null
-            });
+            };
+            applyLegacySrv6Attributes(routeInfo, route, srv6Context, index);
+            routes.push(routeInfo);
         });
         return routes;
     }
@@ -786,5 +799,6 @@ module.exports = {
     buildLabelGenerationContext,
     getGeneratedLabel,
     buildSrv6SidGenerationContext,
+    applyLegacySrv6Attributes,
     getGeneratedSrv6Sid
 };
