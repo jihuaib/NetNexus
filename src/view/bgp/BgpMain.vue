@@ -13,6 +13,8 @@
                 <nn-tab-pane key="route-vpnv4" tab="VPNv4路由" />
                 <nn-tab-pane key="route-vpnv6" tab="VPNv6路由" />
                 <nn-tab-pane key="route-evpn" tab="EVPN路由" />
+                <nn-tab-pane key="route-link-state" tab="Link-State路由" />
+                <nn-tab-pane key="route-link-state-vpn" tab="Link-State VPN路由" />
                 <nn-tab-pane key="route-ipv4-mvpn" tab="IPv4-MVPN路由" />
                 <nn-tab-pane key="route-ipv6-mvpn" tab="IPv6-MVPN路由" />
                 <nn-tab-pane key="route-ipv4-qp" tab="IPv4 QP路由" />
@@ -53,6 +55,8 @@
         'route-vpnv4',
         'route-vpnv6',
         'route-evpn',
+        'route-link-state',
+        'route-link-state-vpn',
         'route-ipv4-mvpn',
         'route-ipv6-mvpn',
         'route-ipv4-qp',

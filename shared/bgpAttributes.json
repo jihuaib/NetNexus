@@ -440,7 +440,8 @@
             "section": "nlri",
             "editorSection": "attributes",
             "requiresMpReach": true,
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 18, 19],
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 14, 15, 18, 19],
+            "requiredAddressFamilies": [14, 15],
             "familyDefaults": {
                 "7": {
                     "value": "2001:db8::1",

@@ -97,6 +97,16 @@ function customCards(entry, index, route) {
 function attributeCards(entry, index, route) {
     const { type, value } = entry;
     if (type === 'custom') return customCards(entry, index, route);
+    if (type === 'bgpLs') {
+        const group = createDetailCard(`bgp-ls-${index}`, 'BGP-LS Attribute (29)');
+        for (const tlv of route.bgpLs || value || []) {
+            const label = tlv.typeName ? `${tlv.typeName} (${tlv.type})` : `TLV ${tlv.type}`;
+            const msds = tlv.msds?.map(msd => `${msd.typeName} (${msd.type}) · ${msd.value}`);
+            addDetailItem(group, label, msds ?? tlv.display ?? `0x${tlv.value}`, 'code');
+            addDetailItem(group, '解析说明', tlv.error || tlv.warning);
+        }
+        return [group];
+    }
     if (type === 'srPolicy') {
         const group = createDetailCard(`sr-policy-${index}`, 'SR Policy 候选路径');
         const sidFormat = sid => (/^\d+$/.test(String(sid)) ? 'MPLS Label' : 'SRv6 SID');
@@ -142,6 +152,8 @@ export function getBgpRouteAttributeCards(route) {
     const configured = Array.isArray(route.pathAttributes);
     const entries = configured ? route.pathAttributes : legacyEntries(route);
     const groups = entries.flatMap((entry, index) => attributeCards(entry, index, route));
+    if (route.bgpLs?.length && !entries.some(entry => entry.type === 'bgpLs'))
+        groups.push(...attributeCards({ type: 'bgpLs' }, entries.length, route));
     const qp = isQp(route);
     const mpNextHop = route.mpNextHop ?? (qp && !configured ? route.bsid || route.nextHop : undefined);
     if (present(mpNextHop) || mpNextHop === '') {

@@ -59,6 +59,18 @@ class BgpApp {
             ['Vpnv6', BgpConst.BGP_ADDR_FAMILY.VPNV6],
             ['Evpn', BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN],
             [
+                'LinkState',
+                BgpConst.BGP_ADDR_FAMILY.LINK_STATE,
+                BgpConst.BGP_REQ_TYPES.GENERATE_LINK_STATE_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_LINK_STATE_ROUTES
+            ],
+            [
+                'LinkStateVpn',
+                BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN,
+                BgpConst.BGP_REQ_TYPES.GENERATE_LINK_STATE_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_LINK_STATE_ROUTES
+            ],
+            [
                 'Ipv6Mvpn',
                 BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN,
                 BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_MVPN_ROUTES,
@@ -489,6 +501,10 @@ class BgpApp {
                 return this.vpnv6RouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN:
                 return this.evpnRouteConfigFileKey;
+            case BgpConst.BGP_ADDR_FAMILY.LINK_STATE:
+                return 'link-state-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN:
+                return 'link-state-vpn-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV4_UNC:
                 return this.ipv4UNCRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV6_UNC:
@@ -515,6 +531,8 @@ class BgpApp {
             [BgpConst.BGP_ADDR_FAMILY.VPNV4]: 'vpnv4-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.VPNV6]: 'vpnv6-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN]: 'evpn-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.LINK_STATE]: 'link-state-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN]: 'link-state-vpn-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY]: 'ipv4-sr-policy-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY]: 'ipv6-sr-policy-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: 'ipv6-route-workspace',

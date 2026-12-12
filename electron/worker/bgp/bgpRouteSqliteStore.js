@@ -15,6 +15,8 @@ const {
     makeEvpnRouteKey
 } = require('../../utils/bgp/simulator/bgpVpnEvpn');
 
+const { BGP_LS_EXTRA_NLRI_FIELDS } = require('../../utils/bgp/addressFamily/bgpLs');
+const { makeBgpLsRouteKey } = require('../../utils/bgp/simulator/bgpLs');
 const { makeSrPolicyRouteKey, normalizeSrPolicyNlri } = require('../../utils/bgp/simulator/bgpSrPolicy');
 
 const SCHEMA_VERSION = 7;
@@ -59,6 +61,7 @@ const ATTRIBUTE_FIELDS = [
     'attributePolicy',
     'configuredAttributes',
     'pathAttributes',
+    'bgpLs',
     'mrtMpNextHopBytes'
 ];
 
@@ -218,6 +221,7 @@ function deriveRouteKey(route, definition) {
     if (route?.routeKey !== undefined && route?.routeKey !== null && route.routeKey !== '') {
         return String(route.routeKey);
     }
+    if (definition?.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) return makeBgpLsRouteKey(route);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) return makeSrPolicyRouteKey(route, definition.afi);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) return makeEvpnRouteKey(route);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) return makeVpnRouteKey(route, definition.afi);
@@ -266,7 +270,8 @@ function canonicalAttributeJson(attr) {
 
 function extraNlriJson(route) {
     const extras = {};
-    EXTRA_NLRI_FIELDS.forEach(field => {
+    const fields = route.rawNlri && route.vpn !== undefined ? BGP_LS_EXTRA_NLRI_FIELDS : EXTRA_NLRI_FIELDS;
+    fields.forEach(field => {
         if (Object.prototype.hasOwnProperty.call(route, field) && route[field] !== undefined)
             extras[field] = route[field];
     });
@@ -473,6 +478,7 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
 }
 
 function managedRouteNlriIdentity(route, definition) {
+    if (definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) return makeBgpLsRouteKey(routeWithExtras(route));
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
         return makeSrPolicyRouteKey(routeWithExtras(route), definition.afi);
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN)
@@ -495,7 +501,10 @@ function managedRouteMembership(route, definition, nlriKey) {
             prefixLength: -1,
             rd: canonicalRouteRd(route.rd)
         };
-    if ([BgpConst.BGP_SAFI_TYPE.SAFI_MVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(definition.safi)) {
+    if (
+        definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
+        [BgpConst.BGP_SAFI_TYPE.SAFI_MVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(definition.safi)
+    ) {
         // The existing membership columns also index non-prefix NLRI identities.
         return { prefix: nlriKey ?? managedRouteNlriIdentity(route, definition), prefixLength: -1, rd: route.rd ?? '' };
     }
@@ -505,6 +514,12 @@ function managedRouteMembership(route, definition, nlriKey) {
 function normalizeManagedRoute(input, definition) {
     const rawRoute = input && input.route && typeof input.route === 'object' ? input.route : input;
     const route = normalizeRouteInput(input, { routeKey: 'managed-candidate' });
+    if (definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) {
+        if (rawRoute.vpn !== (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN))
+            throw new Error('Link-State NLRI与地址族不匹配');
+        route.routeKey = makeBgpLsRouteKey(rawRoute);
+        return route;
+    }
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
         const nlri = normalizeSrPolicyNlri(rawRoute, definition.afi);
         route.routeKey = makeSrPolicyRouteKey(nlri, definition.afi);
@@ -1352,6 +1367,7 @@ class BgpRouteSqliteStore {
             if (!collision) {
                 try {
                     if (
+                        definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
                         [BgpConst.BGP_SAFI_TYPE.SAFI_EVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(
                             definition.safi
                         )
@@ -1474,15 +1490,17 @@ class BgpRouteSqliteStore {
                 if (attrCache.size >= DEFAULT_ITERATION_BATCH_SIZE) attrCache.clear();
                 const attrId = this.resolveAttribute(route.attr, attrCache);
                 // Prefixes, RD and family-specific fields were already canonicalized above.
-                const nlriKey = [
-                    BgpConst.BGP_SAFI_TYPE.SAFI_QP,
-                    BgpConst.BGP_SAFI_TYPE.SAFI_MVPN,
-                    BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
-                ].includes(definition.safi)
-                    ? route.routeKey
-                    : definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN
-                      ? managedRouteNlriIdentity(route, definition)
-                      : BgpRoute.makeUnicastPrefixKey(route.rd, route.prefix, route.prefixLength);
+                const nlriKey =
+                    definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
+                    [
+                        BgpConst.BGP_SAFI_TYPE.SAFI_QP,
+                        BgpConst.BGP_SAFI_TYPE.SAFI_MVPN,
+                        BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+                    ].includes(definition.safi)
+                        ? route.routeKey
+                        : definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN
+                          ? managedRouteNlriIdentity(route, definition)
+                          : BgpRoute.makeUnicastPrefixKey(route.rd, route.prefix, route.prefixLength);
                 const membership = managedRouteMembership(route, definition, nlriKey);
                 const candidateParams = this.buildRouteParams(0, route, attrId, now);
                 candidateParams.ordinal = routeCount;

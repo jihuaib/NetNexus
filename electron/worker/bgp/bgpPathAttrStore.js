@@ -68,6 +68,9 @@ function canonicalizeAttr(attr = {}) {
     if (Object.prototype.hasOwnProperty.call(attr, 'extendedCommunities')) {
         canonical.extendedCommunities = normalizeExtendedCommunities(attr.extendedCommunities);
     }
+    if (attr.bgpLs?.length) {
+        canonical.bgpLs = attr.bgpLs.map(({ type, value }) => ({ type, value })).sort((a, b) => a.type - b.type);
+    }
     if (Object.prototype.hasOwnProperty.call(attr, 'srv6Services')) {
         canonical.srv6Services = attr.srv6Services.map(service => ({
             serviceType: service.serviceType,

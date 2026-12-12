@@ -6,7 +6,7 @@ const {
     forEachGeneratedRouteIp,
     validateQpIpGenerationMode
 } = require('../../utils/bgp/simulator/bgpRouteIpGenerator');
-const { getAfiAndSafi, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { getAfiAndSafi, getAddrFamilyType, getAddressFamilyFlag } = require('../../utils/bgp/bgpUtils');
 const logger = require('../../log/logger');
 const WorkerMessageHandler = require('../core/workerMessageHandler');
 const BgpSession = require('./bgpSession');
@@ -38,6 +38,7 @@ const {
     iterateVpnRouteInputs,
     applyGeneratedEvpnNlri
 } = require('../../utils/bgp/simulator/bgpVpnEvpn');
+const { makeBgpLsRouteKey, validateSidAdvertisement } = require('../../utils/bgp/simulator/bgpLs');
 const { iterateSrPolicyRoutes, makeSrPolicyRouteKey } = require('../../utils/bgp/simulator/bgpSrPolicy');
 const { buildNlriSequence } = require('../../../shared/bgpNlriSequence');
 const { buildSrPolicySequence } = require('../../../shared/bgpSrPolicy');
@@ -60,6 +61,8 @@ function makeRouteLookupKey(addressFamily, route) {
         return makeVpnRouteKey(route, addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4 ? 1 : 2);
     }
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN) return makeEvpnRouteKey(route);
+    if ([BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
+        return makeBgpLsRouteKey({ ...route, vpn: addressFamily === BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN });
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST) {
         return BgpRoute.makeLabelUnicastKey(route?.pathId, route?.ip, route?.mask);
     }
@@ -234,39 +237,6 @@ function getDefaultSrv6EndpointBehavior(addressFamily) {
         : BgpConst.BGP_SRV6_ENDPOINT_BEHAVIOR.END_DT6;
 }
 
-function getAddressFamilyFlag(addressFamily) {
-    switch (Number(addressFamily)) {
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_UNC:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_UNC:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_QP:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_QP:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_LABEL_UNICAST;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_LABEL_UNICAST;
-        case BgpConst.BGP_ADDR_FAMILY.VPNV4:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV4;
-        case BgpConst.BGP_ADDR_FAMILY.VPNV6:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV6;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_SR_POLICY;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_SR_POLICY;
-        case BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.L2VPN_EVPN;
-        default:
-            return 0;
-    }
-}
-
 function hasEstablishedPeers(instance) {
     if (!instance) return false;
     for (const peer of instance.peerMap.values()) {
@@ -301,6 +271,14 @@ class BgpWorker {
             this.generateVpnEvpnRoutes.bind(this)
         );
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.DELETE_VPN_EVPN_ROUTES, this.deleteRoute.bind(this));
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.GENERATE_LINK_STATE_ROUTES,
+            this.generateLinkStateRoutes.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.DELETE_LINK_STATE_ROUTES,
+            this.deleteRoute.bind(this)
+        );
         this.messageHandler.registerHandler(
             BgpConst.BGP_REQ_TYPES.GENERATE_IPV4_SR_POLICY_ROUTES,
             this.generateIpv4SrPolicyRoutes.bind(this)
@@ -575,44 +553,11 @@ class BgpWorker {
                 // 设置本地地址族标志
                 ipv4PeerConfigData.addressFamily.forEach(family => {
                     const familyFlag = getAddressFamilyFlag(family);
-                    if (familyFlag) {
+                    if (familyFlag)
                         bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
                             bgpSession.localAddrFamilyFlags,
                             familyFlag
                         );
-                        return;
-                    }
-                    if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_QP) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_QP) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP
-                        );
-                    }
                 });
             } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH) {
                 bgpSession.localCapFlags = CommonUtils.BIT_SET(
@@ -710,44 +655,11 @@ class BgpWorker {
                 // 设置本地地址族标志
                 ipv6PeerConfigData.addressFamilyIpv6.forEach(family => {
                     const familyFlag = getAddressFamilyFlag(family);
-                    if (familyFlag) {
+                    if (familyFlag)
                         bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
                             bgpSession.localAddrFamilyFlags,
                             familyFlag
                         );
-                        return;
-                    }
-                    if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV4_QP) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP
-                        );
-                    } else if (family === BgpConst.BGP_ADDR_FAMILY.IPV6_QP) {
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP
-                        );
-                    }
                 });
             } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH) {
                 bgpSession.localCapFlags = CommonUtils.BIT_SET(
@@ -829,67 +741,15 @@ class BgpWorker {
     }
 
     getPeerInfo(messageId) {
-        const ipv4PeerInfoList = [];
-        const ipv6PeerInfoList = [];
-        const vpnv4PeerInfoList = [];
-        const vpnv6PeerInfoList = [];
-        const evpnPeerInfoList = [];
-        const ipv4SrPolicyPeers = [];
-        const ipv6SrPolicyPeers = [];
-        const ipv4LabelPeerInfoList = [];
-        const ipv4MvpnPeerInfoList = [];
-        const ipv6MvpnPeerInfoList = [];
-        const ipv4QpPeerInfoList = [];
-        const ipv6QpPeerInfoList = [];
-        this.bgpInstanceMap.forEach((instance, instanceKey) => {
-            if (instance.peerMap && instance.peerMap.size > 0) {
-                instance.peerMap.forEach((peer, _) => {
-                    const peerInfo = peer.getPeerInfo();
-                    if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC) {
-                        ipv4PeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
-                        ipv6PeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST) {
-                        ipv4LabelPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
-                        ipv4MvpnPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN) {
-                        ipv6MvpnPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_QP) {
-                        ipv4QpPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_QP) {
-                        ipv6QpPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4) {
-                        vpnv4PeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV6) {
-                        vpnv6PeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN) {
-                        evpnPeerInfoList.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY) {
-                        ipv4SrPolicyPeers.push(peerInfo);
-                    } else if (peerInfo.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY) {
-                        ipv6SrPolicyPeers.push(peerInfo);
-                    }
-                });
-            } else {
-                logger.warn(`peerMap is empty or undefined for instance: ${instanceKey}`);
+        const peerInfoList = Object.fromEntries(
+            Object.keys(BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS).map(name => [BgpConst.BGP_ADDR_FAMILY[name], []])
+        );
+        for (const instance of this.bgpInstanceMap.values()) {
+            for (const peer of instance.peerMap.values()) {
+                const info = peer.getPeerInfo();
+                peerInfoList[info.addressFamily]?.push(info);
             }
-        });
-
-        const peerInfoList = {
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: [...ipv4PeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: [...ipv6PeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.VPNV4]: [...vpnv4PeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.VPNV6]: [...vpnv6PeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN]: [...evpnPeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY]: ipv4SrPolicyPeers,
-            [BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY]: ipv6SrPolicyPeers,
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST]: [...ipv4LabelPeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: [...ipv4MvpnPeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]: [...ipv6MvpnPeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV4_QP]: [...ipv4QpPeerInfoList],
-            [BgpConst.BGP_ADDR_FAMILY.IPV6_QP]: [...ipv6QpPeerInfoList]
-        };
+        }
         this.messageHandler.sendSuccessResponse(messageId, peerInfoList, '邻居信息查询成功');
     }
 
@@ -1449,7 +1309,9 @@ class BgpWorker {
         } else if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
             const sequence = buildSrPolicySequence(config);
             for (let i = 0; i < sequence.count; i++) deleteInput(sequence.at(i));
-        } else if (config.nlriPatterns || config.nlriRules) {
+        } else if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS && config.rawNlri !== undefined) {
+            deleteInput(config);
+        } else if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS || config.nlriPatterns || config.nlriRules) {
             for (const route of iterateTreeRouteInputs(config)) deleteInput(route);
         } else if (isUnicastAddressFamily(addressFamily) && isAddPathGenerationEnabled(config)) {
             for (const route of iterateGeneratedUnicastRoutes(config, ipType)) deleteInput(route);
@@ -1533,7 +1395,8 @@ class BgpWorker {
         const isQp = safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP;
         const isVpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN;
         const isEvpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN;
-        if (!isQp && !isVpn && !isEvpn && safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
+        const isLinkState = afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS;
+        if (!isQp && !isVpn && !isEvpn && !isLinkState && safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
             throw new Error('当前地址族不支持专用树生成');
         const context = buildAttributeRuleContext(config, Math.random, count);
         if (!context.enabled) throw new Error('路由组必须使用树属性配置');
@@ -1551,11 +1414,22 @@ class BgpWorker {
             throw new Error('QP的MP下一跳请通过BSID节点配置');
         if ((isVpn || isEvpn) && !context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('VPN/EVPN路由需要MP Next Hop节点');
+        if (isLinkState && !context.rules.some(rule => rule.type === 'mpNextHop'))
+            throw new Error('Link-State路由需要MP Next Hop节点');
         const inputs = iterateTreeRouteInputs(config);
+        const validateUpdate = isLinkState ? this.createMpUpdateValidator(instance, 'Link-State') : null;
+        // One generated LS sequence has a fixed NLRI length. Explicit input lists may mix route types.
+        const fixedUpdateSize =
+            isLinkState &&
+            !Array.isArray(config.routes) &&
+            context.rules.every(rule => rule.mode === 'auto' || rule.mode === 'fixed');
         const assertEncodable = route => this.assertTreeRouteEncodable(instance, route);
         const configuredAttributes = context.attributeRules.map(rule => rule.type);
         const constantPathAttributes =
-            !isEvpn && context.attributeRules.every(rule => rule.mode === 'fixed' || rule.mode === 'auto');
+            !isEvpn &&
+            // Link batches increment End.X alongside the link identifiers.
+            !(isLinkState && (Array.isArray(config.routes) || (Number(config.routeType) === 2 && config.endXSid))) &&
+            context.attributeRules.every(rule => rule.mode === 'fixed' || rule.mode === 'auto');
         let constantAttr = null;
         const applyEvpnAttributes = (input, attr) => {
             // Custom attributes already contain their complete BGP attribute headers.
@@ -1672,6 +1546,7 @@ class BgpWorker {
         const candidates = (function* () {
             let index = 0;
             for (const input of inputs) {
+                if (isLinkState && Array.isArray(config.routes)) validateSidAdvertisement(input);
                 const generated = getGeneratedAttributeValues(context, index);
                 const nlri = isEvpn ? applyGeneratedEvpnNlri(input, generated) : input;
                 const route = new BgpRoute(instance);
@@ -1691,6 +1566,7 @@ class BgpWorker {
                 )
                     throw new Error('EVPN SRv6的MP Next Hop必须为IPv6地址');
                 const generatedAttr = isEvpn ? applyEvpnAttributes(nlri, generated.attr) : generated.attr;
+                if (isLinkState && nlri.bgpLs?.length) generatedAttr.bgpLs = nlri.bgpLs;
                 let attr =
                     constantAttr ||
                     instance.makeRouteAttr(null, {
@@ -1704,6 +1580,7 @@ class BgpWorker {
                 if (constantAttr) attr = constantAttr;
                 route._routeAttr = attr;
                 route.routeKey = makeRouteLookupKey(Number(config.addressFamily), route);
+                if (validateUpdate && (index === 0 || !fixedUpdateSize)) validateUpdate(route);
                 assertEncodable(route);
                 index += 1;
                 yield { routeKey: route.routeKey, ...instance.serializeRoute(route), attr };
@@ -1781,14 +1658,30 @@ class BgpWorker {
         return this.commitSpecialRouteCandidates(messageId, { ...config, addressFamily }, instance, candidates, rules);
     }
 
-    *iterateSrPolicyCandidates(instance, config, rules, sequence) {
-        // Validate the complete UPDATE before storing it, including routes generated while BGP has no peers.
+    // Check the complete UPDATE even if the session has not been established yet.
+    createMpUpdateValidator(instance, familyName) {
         const probeSession = new BgpSession(0, '::1', this.bgpInstanceMap, this.messageHandler);
         probeSession.localIp = '::1';
         probeSession.routerId = this.bgpConfigData?.routerId || '192.0.2.1';
         probeSession.localAs = this.bgpConfigData?.localAs || 65000;
         probeSession.localCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
         const probePeer = new BgpPeer(probeSession, instance);
+        return route => {
+            // Account for LOCAL_PREF on iBGP and for the four-octet local ASN prepended on eBGP.
+            for (const peerType of [BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP, BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP]) {
+                probeSession.peerType = peerType;
+                // Either representation can be larger. Legacy peers may need a second AS4_PATH.
+                for (const capabilities of [0, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS]) {
+                    probeSession.peerCapFlags = capabilities;
+                    if (probePeer.buildUpdateMpMsg([route], 0).index !== 1)
+                        throw new Error(`${familyName} 无法编码到 ${BgpConst.BGP_MAX_PKT_SIZE} 字节的 BGP UPDATE 中`);
+                }
+            }
+        };
+    }
+
+    *iterateSrPolicyCandidates(instance, config, rules, sequence) {
+        const validateUpdate = this.createMpUpdateValidator(instance, 'SR Policy');
         const constant =
             !Array.isArray(config.routes) && rules.rules.every(rule => ['auto', 'fixed'].includes(rule.mode));
         let fixedAttr;
@@ -1803,18 +1696,30 @@ class BgpWorker {
             } else {
                 applySrPolicyPathAttributes(attr, path);
                 route._routeAttr = instance.makeRouteAttr(null, attr);
-                // Account for LOCAL_PREF on iBGP and for the four-octet local ASN prepended on eBGP.
-                for (const peerType of [BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP, BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP]) {
-                    probeSession.peerType = peerType;
-                    if (probePeer.buildUpdateMpMsg([route], 0).index !== 1)
-                        throw new Error(`SR Policy 无法编码到 ${BgpConst.BGP_MAX_PKT_SIZE} 字节的 BGP UPDATE 中`);
-                }
+                validateUpdate(route);
                 this.assertTreeRouteEncodable(instance, route);
                 // Within one AFI all SR Policy NLRIs have the same wire length.
                 if (constant) fixedAttr = route._routeAttr = freezeCanonicalAttr(route._routeAttr);
             }
             yield { routeKey: route.routeKey, ...instance.serializeRoute(route) };
         }
+    }
+
+    generateLinkStateRoutes(messageId, config) {
+        const addressFamily = Number(config.addressFamily);
+        if (![BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
+            throw new Error('当前地址族不支持Link-State路由生成');
+        const hop = config.mpNextHop || config.nextHop;
+        return this.generateSpecialTreeRoutes(messageId, {
+            ...config,
+            addressFamily,
+            count: config.count ?? 1,
+            attributeRules: config.attributeRules ?? [
+                { type: 'origin', value: config.origin ?? BgpConst.BGP_ORIGIN_TYPE.IGP },
+                { type: 'asPath', value: config.asPath ?? '' }
+            ],
+            nlriRules: config.nlriRules ?? [{ type: 'mpNextHop', mode: hop ? 'fixed' : 'auto', value: hop }]
+        });
     }
 
     generateVpnEvpnRoutes(messageId, config) {
@@ -2104,28 +2009,6 @@ class BgpWorker {
         if (addressFamilyFlag) {
             session.localAddrFamilyFlags = CommonUtils.BIT_RESET(session.localAddrFamilyFlags, addressFamilyFlag);
         }
-        if (peerRecord.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC) {
-            session.localAddrFamilyFlags = CommonUtils.BIT_RESET(
-                session.localAddrFamilyFlags,
-                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC
-            );
-        } else if (peerRecord.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
-            session.localAddrFamilyFlags = CommonUtils.BIT_RESET(
-                session.localAddrFamilyFlags,
-                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC
-            );
-        } else if (peerRecord.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
-            session.localAddrFamilyFlags = CommonUtils.BIT_RESET(
-                session.localAddrFamilyFlags,
-                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN
-            );
-        } else if (peerRecord.addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN) {
-            session.localAddrFamilyFlags = CommonUtils.BIT_RESET(
-                session.localAddrFamilyFlags,
-                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN
-            );
-        }
-
         // 查询是否还有其他实例使用该Session
         let hasOtherInstance = false;
         this.bgpInstanceMap.forEach((tempInstance, _) => {

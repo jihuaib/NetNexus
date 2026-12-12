@@ -20,6 +20,8 @@ const RouteIpv6 = () => import('../view/bgp/RouteIpv6.vue');
 const RouteVpnv4 = () => import('../view/bgp/RouteVpnv4.vue');
 const RouteVpnv6 = () => import('../view/bgp/RouteVpnv6.vue');
 const RouteEvpn = () => import('../view/bgp/RouteEvpn.vue');
+const RouteLinkState = () => import('../view/bgp/RouteLinkState.vue');
+const RouteLinkStateVpn = () => import('../view/bgp/RouteLinkStateVpn.vue');
 const RouteIpv4Mvpn = () => import('../view/bgp/RouteIpv4Mvpn.vue');
 const RouteIpv6Mvpn = () => import('../view/bgp/RouteIpv6Mvpn.vue');
 const RouteIpv4Qp = () => import('../view/bgp/RouteIpv4Qp.vue');
@@ -302,6 +304,18 @@ const routes = [
                         path: 'route-evpn',
                         name: 'RouteEvpn',
                         component: RouteEvpn,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-link-state',
+                        name: 'RouteLinkState',
+                        component: RouteLinkState,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-link-state-vpn',
+                        name: 'RouteLinkStateVpn',
+                        component: RouteLinkStateVpn,
                         meta: { keepAlive: true }
                     },
                     {

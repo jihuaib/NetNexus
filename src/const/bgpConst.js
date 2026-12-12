@@ -216,6 +216,8 @@ export const BGP_EVENT_PAGE_ID = {
     PAGE_ID_ROUTE_VPNV4: 'bgp-route-vpnv4-runtime',
     PAGE_ID_ROUTE_VPNV6: 'bgp-route-vpnv6-runtime',
     PAGE_ID_ROUTE_EVPN: 'bgp-route-evpn-runtime',
+    PAGE_ID_ROUTE_LINK_STATE: 'bgp-route-link-state-runtime',
+    PAGE_ID_ROUTE_LINK_STATE_VPN: 'bgp-route-link-state-vpn-runtime',
     PAGE_ID_ROUTE_IPV4_MVPN: 'bgp-route-ipv4-mvpn-runtime',
     PAGE_ID_ROUTE_IPV6_MVPN: 'bgp-route-ipv6-mvpn-runtime',
     PAGE_ID_ROUTE_IPV4_QP: 'bgp-route-ipv4-qp-runtime',

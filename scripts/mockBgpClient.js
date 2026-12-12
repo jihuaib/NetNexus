@@ -45,6 +45,14 @@ const ADDRESS_FAMILY_CAPS = {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_QP
     },
+    'link-state': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_BGP_LS,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS
+    },
+    'link-state-vpn': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_BGP_LS,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN
+    },
     'ipv4-sr-policy': {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
@@ -230,6 +238,11 @@ function summarizeNlri(route) {
         nlriLength: route.nlriLength,
         routeType: route.routeType,
         rawNlri: route.rawNlri,
+        rd: route.rd,
+        protocolId: route.protocolId,
+        identifier: route.identifier,
+        lsSid: route.lsSid,
+        mtId: route.mtId,
         dqpn: route.dqpn === undefined ? undefined : route.dqpn,
         pathId: route.pathId ?? 0,
         labels: route.labels || undefined,

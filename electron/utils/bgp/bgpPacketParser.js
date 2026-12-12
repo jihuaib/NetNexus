@@ -24,11 +24,13 @@ const {
     getBgpAddPathTypeName
 } = require('./bgpUtils');
 const { parseAsPath } = require('./bgpAsPath');
+const { parseBgpLsAttribute } = require('./bgpLsAttribute');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../../shared/bgpCommunityParser');
 
 const bgpAddressFamily = require('./addressFamily');
 const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('./addressFamily/srPolicy');
 const MINIMUM_MESSAGE_LENGTHS = { 1: 29, 2: 23, 3: 21, 4: 19, 5: 23 };
+const BGP_LS_DISCARD_WARNING = 'Discarded BGP-LS Attribute';
 
 const LABEL_UNICAST_ADD_PATH_INFERRED_WARNING =
     'label-unicast ADD-PATH is inferred from same-AFI unicast capability; Peer Up did not advertise ADD-PATH for label-unicast';
@@ -641,7 +643,27 @@ function parseUpdateMessage(buffer, context) {
             attributeErrors.push('SR Policy requires NO_ADVERTISE or an IPv4 address-specific Route Target');
     }
     const attributeWarnings = [];
-    pathAttributes.forEach(attr => {
+    for (let index = 0; index < pathAttributes.length; index++) {
+        const attr = pathAttributes[index];
+        // RFC 9552 §8.2.2: discard the entire malformed BGP-LS Attribute when
+        // its boundary is intact, so a valid MP_REACH NLRI remains usable.
+        if (attr.typeCode === BgpConst.BGP_PATH_ATTR.BGP_LS && attr.valid === false) {
+            pathAttributes.splice(index--, 1);
+            attributeWarnings.push(`${BGP_LS_DISCARD_WARNING}: ${attr.errors.join('; ')}`);
+            continue;
+        }
+        if (attr.mpReach?.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS && attr.mpReach.nlri.some(route => route.lsSid)) {
+            // RFC 9514 §7 requires these attributes for SID advertisements.
+            // Report incomplete information without losing the advertised NLRI.
+            const tlvs = pathAttributes.find(item => item.valid && item.bgpLs)?.bgpLs || [];
+            if (!tlvs.some(tlv => tlv.type === 1250))
+                attributeWarnings.push('BGP-LS: SRv6 SID is missing Endpoint Behavior TLV (1250)');
+            if (
+                attr.mpReach.nlri.some(route => route.lsSid && route.protocolId === 7) &&
+                !tlvs.some(tlv => tlv.type === 1251)
+            )
+                attributeWarnings.push('BGP-LS: SRv6 BGP EPE SID is missing PeerNode SID TLV (1251)');
+        }
         if (attr.valid === false && Array.isArray(attr.errors)) {
             attributeErrors.push(...attr.errors.map(error => `${getBgpPathAttrTypeName(attr.typeCode)}: ${error}`));
         }
@@ -650,7 +672,7 @@ function parseUpdateMessage(buffer, context) {
                 ...attr.warnings.map(warning => `${getBgpPathAttrTypeName(attr.typeCode)}: ${warning}`)
             );
         }
-    });
+    }
 
     // Parse NLRI
     const parsedNlri = parseIpv4NlriSequence(buffer, position, buffer.length, addPathInfo, 'NLRI');
@@ -826,6 +848,14 @@ function parsePathAttributes(buffer, startPosition, endPosition, context) {
                 attribute.tunnelEncapsulation = parseTunnelEncapsulationAttribute(attributeValue);
                 attribute.valid = attribute.tunnelEncapsulation.valid;
                 attribute.errors = attribute.tunnelEncapsulation.errors;
+                break;
+            }
+            case BgpConst.BGP_PATH_ATTR.BGP_LS: {
+                const { tlvs, errors, warnings } = parseBgpLsAttribute(attributeValue);
+                attribute.bgpLs = tlvs;
+                attribute.valid = errors.length === 0;
+                attribute.errors = errors;
+                attribute.warnings = warnings;
                 break;
             }
             case BgpConst.BGP_PATH_ATTR.PREFIX_SID: {
@@ -1649,6 +1679,10 @@ function getBgpPacketSummary(parsedPacket) {
             break;
 
         case BgpConst.BGP_PACKET_TYPE.UPDATE: // UPDATE
+            for (const warning of parsedPacket.warnings || []) {
+                if (warning.startsWith(BGP_LS_DISCARD_WARNING) || warning.startsWith('BGP-LS:'))
+                    summary += `\nWarning: ${warning}`;
+            }
             if (parsedPacket.withdrawnRoutes && parsedPacket.withdrawnRoutes.length > 0) {
                 summary += '\nWithdrawn Routes:';
                 parsedPacket.withdrawnRoutes.forEach(route => {
@@ -1704,6 +1738,8 @@ function getBgpPacketSummary(parsedPacket) {
                         if (attr.tunnelEncapsulation) {
                             summary += `: ${attr.tunnelEncapsulation.tlvs.map(tlv => tlv.tunnelTypeName).join(', ')}`;
                         }
+                    } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.BGP_LS) {
+                        summary += `: ${attr.bgpLs.map(tlv => `${tlv.typeName}=${tlv.display}`).join(', ')}`;
                     } else if (attr.typeCode === BgpConst.BGP_PATH_ATTR.PREFIX_SID) {
                         if (attr.prefixSid?.formatted) {
                             summary += `: ${attr.prefixSid.formatted}`;

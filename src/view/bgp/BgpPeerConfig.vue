@@ -872,6 +872,8 @@
         { label: 'VPNv4', value: BGP_ADDR_FAMILY.VPNV4 },
         { label: 'VPNv6', value: BGP_ADDR_FAMILY.VPNV6 },
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
+        { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
+        { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -887,6 +889,8 @@
         { label: 'VPNv4', value: BGP_ADDR_FAMILY.VPNV4 },
         { label: 'VPNv6', value: BGP_ADDR_FAMILY.VPNV6 },
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
+        { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
+        { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -1165,6 +1169,8 @@
     const vpnv4PeerList = ref([]);
     const vpnv6PeerList = ref([]);
     const evpnPeerList = ref([]);
+    const linkStatePeerList = ref([]);
+    const linkStateVpnPeerList = ref([]);
     const ipv4SrPolicyPeerList = ref([]);
     const ipv6SrPolicyPeerList = ref([]);
     const peerListByFamily = {
@@ -1179,12 +1185,16 @@
         [BGP_ADDR_FAMILY.IPV6_QP]: ipv6QpPeerList,
         [BGP_ADDR_FAMILY.VPNV4]: vpnv4PeerList,
         [BGP_ADDR_FAMILY.VPNV6]: vpnv6PeerList,
-        [BGP_ADDR_FAMILY.L2VPN_EVPN]: evpnPeerList
+        [BGP_ADDR_FAMILY.L2VPN_EVPN]: evpnPeerList,
+        [BGP_ADDR_FAMILY.LINK_STATE]: linkStatePeerList,
+        [BGP_ADDR_FAMILY.LINK_STATE_VPN]: linkStateVpnPeerList
     };
     const additionalFamilyPeerTabs = computed(() => [
         { family: BGP_ADDR_FAMILY.VPNV4, label: 'VPNv4', peers: vpnv4PeerList.value },
         { family: BGP_ADDR_FAMILY.VPNV6, label: 'VPNv6', peers: vpnv6PeerList.value },
         { family: BGP_ADDR_FAMILY.L2VPN_EVPN, label: 'EVPN', peers: evpnPeerList.value },
+        { family: BGP_ADDR_FAMILY.LINK_STATE, label: 'Link-State', peers: linkStatePeerList.value },
+        { family: BGP_ADDR_FAMILY.LINK_STATE_VPN, label: 'Link-State VPN', peers: linkStateVpnPeerList.value },
         { family: BGP_ADDR_FAMILY.IPV4_SR_POLICY, label: 'IPv4 SR Policy', peers: ipv4SrPolicyPeerList.value },
         { family: BGP_ADDR_FAMILY.IPV6_SR_POLICY, label: 'IPv6 SR Policy', peers: ipv6SrPolicyPeerList.value }
     ]);

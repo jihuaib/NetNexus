@@ -1,45 +1,23 @@
 const BgpConst = require('../../const/bgpConst');
 const ipaddr = require('ipaddr.js');
 const { writeUInt16, writeUInt32, ipToBytes } = require('../../utils/ipUtils');
-const { getAddrFamilyType, getAfiAndSafi } = require('../../utils/bgp/bgpUtils');
+const { getAddrFamilyType, getAfiAndSafi, getAddressFamilyFlag } = require('../../utils/bgp/bgpUtils');
 const { parseBgpPacket, getBgpPacketSummary } = require('../../utils/bgp/bgpPacketParser');
 const { parseBgpRawPacket } = require('../../utils/bgp/bgpRawPacket');
 const logger = require('../../log/logger');
 const CommonUtils = require('../../utils/commonUtils');
 const BgpInstance = require('./bgpInstance');
 
-function getAddressFamilyFlag(addressFamily) {
-    switch (Number(addressFamily)) {
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_UNC:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_UNC:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_QP:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_SR_POLICY;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_SR_POLICY;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_QP:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP;
-        case BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_LABEL_UNICAST;
-        case BgpConst.BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_LABEL_UNICAST;
-        case BgpConst.BGP_ADDR_FAMILY.VPNV4:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV4;
-        case BgpConst.BGP_ADDR_FAMILY.VPNV6:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.VPNV6;
-        case BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN:
-            return BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.L2VPN_EVPN;
-        default:
-            return 0;
-    }
-}
+// Families that require both local and remote MP capabilities before sending routes.
+const negotiatedFamilies = [
+    BgpConst.BGP_ADDR_FAMILY.VPNV4,
+    BgpConst.BGP_ADDR_FAMILY.VPNV6,
+    BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
+    BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
+    BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN,
+    BgpConst.BGP_ADDR_FAMILY.LINK_STATE,
+    BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN
+];
 
 class BgpSession {
     constructor(vrfIndex, peerIp, instanceMap, messageHandler) {
@@ -349,38 +327,6 @@ class BgpSession {
                         if (addrFamilyFlag) {
                             this.peerAddrFamilyFlags = CommonUtils.BIT_SET(this.peerAddrFamilyFlags, addrFamilyFlag);
                         }
-                        // 根据地址族类型设置对应的能力标志
-                        if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV4_UNC) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC
-                            );
-                        } else if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV6_UNC) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC
-                            );
-                        } else if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN
-                            );
-                        } else if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN
-                            );
-                        } else if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV4_QP) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP
-                            );
-                        } else if (addrFamilyType === BgpConst.BGP_ADDR_FAMILY.IPV6_QP) {
-                            this.peerAddrFamilyFlags = CommonUtils.BIT_SET(
-                                this.peerAddrFamilyFlags,
-                                BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP
-                            );
-                        }
                     } else if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH) {
                         this.peerCapFlags = CommonUtils.BIT_SET(
                             this.peerCapFlags,
@@ -504,13 +450,7 @@ class BgpSession {
                     }
                 }
 
-                [
-                    BgpConst.BGP_ADDR_FAMILY.VPNV4,
-                    BgpConst.BGP_ADDR_FAMILY.VPNV6,
-                    BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
-                    BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
-                    BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN
-                ].forEach(addressFamily => {
+                negotiatedFamilies.forEach(addressFamily => {
                     const negotiatedFlags = this.advertisedAddrFamilyFlags & this.peerAddrFamilyFlags;
                     if (!CommonUtils.BIT_TEST(negotiatedFlags, getAddressFamilyFlag(addressFamily))) {
                         const { afi, safi } = getAfiAndSafi(addressFamily);
@@ -602,13 +542,7 @@ class BgpSession {
         const optParams = [];
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS)) {
-            [
-                BgpConst.BGP_ADDR_FAMILY.VPNV4,
-                BgpConst.BGP_ADDR_FAMILY.VPNV6,
-                BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,
-                BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY,
-                BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN
-            ].forEach(addressFamily => {
+            negotiatedFamilies.forEach(addressFamily => {
                 if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, getAddressFamilyFlag(addressFamily))) {
                     const { afi, safi } = getAfiAndSafi(addressFamily);
                     optParams.push(

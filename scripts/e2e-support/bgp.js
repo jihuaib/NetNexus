@@ -16,6 +16,14 @@ bgpBrowserMockScript = bgpBrowserMockScript
         "getRouteGroupStates: () => window.__bgpE2eCall('getRouteGroupStates'),\n        withdrawRouteGroup: config => window.__bgpE2eCall('withdrawRouteGroup', config),\n        getInstanceInfo: () => window.__bgpE2eCall('getInstanceInfo')"
     );
 
+bgpBrowserMockScript += `
+for (const name of ['LinkState', 'LinkStateVpn']) {
+    for (const method of ['load' + name + 'RouteConfig', 'save' + name + 'RouteConfig', 'generate' + name + 'Routes', 'delete' + name + 'Routes']) {
+        window.bgpApi[method] = (...args) => window.__bgpE2eCall(method, ...args);
+    }
+}
+`;
+
 const bgpPageApiScript =
     "    window.bgpApi = {\n        loadIpv4UNCRouteConfig: () => call('bgp.loadIpv4UNCRouteConfig'),\n        saveIpv4UNCRouteConfig: config => call('bgp.saveIpv4UNCRouteConfig', config),\n        loadIpv4LabelRouteConfig: () => call('bgp.loadIpv4LabelRouteConfig'),\n        saveIpv4LabelRouteConfig: config => call('bgp.saveIpv4LabelRouteConfig', config),\n        generateIpv4Routes: config => call('bgp.generateRoutes', config),\n        deleteIpv4Routes: config => call('bgp.deleteRoutes', config),\n        loadIpv6UNCRouteConfig: () => call('bgp.loadIpv6UNCRouteConfig'),\n        saveIpv6UNCRouteConfig: config => call('bgp.saveIpv6UNCRouteConfig', config),\n        generateIpv6Routes: config => call('bgp.generateRoutes', config),\n        loadIpv4MvpnRouteConfig: () => call('bgp.loadIpv4MvpnRouteConfig'),\n        loadIpv6MvpnRouteConfig: () => call('bgp.loadIpv6MvpnRouteConfig'),\n        saveIpv4MvpnRouteConfig: config => call('bgp.saveIpv4MvpnRouteConfig', config),\n        saveIpv6MvpnRouteConfig: config => call('bgp.saveIpv6MvpnRouteConfig', config),\n        generateIpv4MvpnRoutes: config => call('bgp.generateRoutes', config),\n        generateIpv6MvpnRoutes: config => call('bgp.generateRoutes', config),\n        loadIpv4QpRouteConfig: () => call('bgp.loadIpv4QpRouteConfig'),\n        saveIpv4QpRouteConfig: config => call('bgp.saveIpv4QpRouteConfig', config),\n        generateIpv4QpRoutes: config => call('bgp.generateRoutes', config),\n        loadIpv6QpRouteConfig: () => call('bgp.loadIpv6QpRouteConfig'),\n        saveIpv6QpRouteConfig: config => call('bgp.saveIpv6QpRouteConfig', config),\n        generateIpv6QpRoutes: config => call('bgp.generateRoutes', config),\n        getRoutes: (addressFamily, page, pageSize) => call('bgp.getRoutes', addressFamily, page, pageSize),\n        getRouteDetail: (addressFamily, route) => call('bgp.getRouteDetail', addressFamily, route),\n        deleteAllRoutesByFamily: addressFamily => call('bgp.deleteAllRoutesByFamily', addressFamily),\n        deleteIpv6Routes: config => call('bgp.deleteRoutes', config),\n        deleteIpv4MvpnRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv6MvpnRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv4QpRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv6QpRoutes: config => call('bgp.deleteRoutes', config),\n        getDefaultMrtFiles: () => call('bgp.getDefaultMrtFiles'),\n        selectMrtFile: () => call('bgp.selectMrtFile'),\n        importRouteViewsData: (filePath, limit, addressFamily) => call('bgp.importRouteViewsData', filePath, limit, addressFamily),\n        openExternal: url => call('bgp.openExternal', url)\n    };";
 
@@ -519,6 +527,8 @@ const BgpE2eController = (() => {
                 case 'saveIpv4MvpnRouteConfig':
                 case 'saveIpv6MvpnRouteConfig':
                 case 'saveIpv4QpRouteConfig':
+                case 'saveLinkStateRouteConfig':
+                case 'saveLinkStateVpnRouteConfig':
                 case 'saveIpv4SrPolicyRouteConfig':
                 case 'saveIpv6SrPolicyRouteConfig':
                 case 'saveIpv6QpRouteConfig':
@@ -528,6 +538,8 @@ const BgpE2eController = (() => {
                 case 'loadIpv4MvpnRouteConfig':
                 case 'loadIpv6MvpnRouteConfig':
                 case 'loadIpv4QpRouteConfig':
+                case 'loadLinkStateRouteConfig':
+                case 'loadLinkStateVpnRouteConfig':
                 case 'loadIpv4SrPolicyRouteConfig':
                 case 'loadIpv6SrPolicyRouteConfig':
                 case 'loadIpv6QpRouteConfig':
@@ -546,6 +558,9 @@ const BgpE2eController = (() => {
                     return this.invokeWorker('deletePeer', args[0]);
                 case 'sendRawPacket':
                     return this.invokeWorker('sendRawPacket', args[0]);
+                case 'generateLinkStateRoutes':
+                case 'generateLinkStateVpnRoutes':
+                    return this.invokeWorker('generateLinkStateRoutes', args[0]);
                 case 'generateIpv4SrPolicyRoutes':
                 case 'generateIpv6SrPolicyRoutes':
                     return this.invokeWorker(method, args[0]);
@@ -559,6 +574,8 @@ const BgpE2eController = (() => {
                 case 'generateIpv4QpRoutes':
                 case 'generateIpv6QpRoutes':
                     return this.invokeWorker('generateQpRoutes', args[0]);
+                case 'deleteLinkStateRoutes':
+                case 'deleteLinkStateVpnRoutes':
                 case 'deleteIpv4SrPolicyRoutes':
                 case 'deleteIpv6SrPolicyRoutes':
                 case 'deleteIpv4Routes':

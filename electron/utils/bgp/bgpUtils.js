@@ -4,6 +4,16 @@ const { formatBgpLsPrefix } = require('../../../shared/bgpLsPrefix');
 const { decodeMvpnKey } = require('../../../shared/bgpMvpnKey');
 const { createRoutePrefixFormatter } = require('../../../shared/bgpNlriPrefix');
 const FIXED_ATTRIBUTE_LENGTHS = { 1: [1], 3: [4], 4: [4], 5: [4], 6: [0], 7: [6, 8], 9: [4], 18: [8], 35: [4] };
+const addressFamilyFlags = new Map(
+    Object.entries(BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS).map(([name, flag]) => [
+        BgpConst.BGP_ADDR_FAMILY[name],
+        flag
+    ])
+);
+
+function getAddressFamilyFlag(addressFamily) {
+    return addressFamilyFlags.get(Number(addressFamily)) || 0;
+}
 
 function isValidPathAttributeLength(typeCode, length) {
     if (typeCode === BgpConst.BGP_PATH_ATTR.CLUSTER_LIST) return length > 0 && length % 4 === 0;
@@ -205,6 +215,8 @@ function getBgpPathAttrTypeName(typeCode) {
             return 'PMSI_TUNNEL';
         case BgpConst.BGP_PATH_ATTR.TUNNEL_ENCAPSULATION:
             return 'TUNNEL_ENCAPSULATION';
+        case BgpConst.BGP_PATH_ATTR.BGP_LS:
+            return 'BGP-LS';
         case BgpConst.BGP_PATH_ATTR.PATH_OTC:
             return 'OTC';
         case BgpConst.BGP_PATH_ATTR.PREFIX_SID:
@@ -591,6 +603,7 @@ module.exports = {
     getBgpAsPathTypeName,
     getBgpNotificationErrorName,
     getAddrFamilyType,
+    getAddressFamilyFlag,
     getAfiAndSafi,
     getBgpAddPathTypeName
 };

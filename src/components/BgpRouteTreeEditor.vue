@@ -254,6 +254,7 @@
     import BgpNlriPreview from './BgpNlriPreview.vue';
     import BgpSrPolicyNodeEditor from './BgpSrPolicyNodeEditor.vue';
     import { normalizeEvpnRouteTypeChange } from '../view/bgp/bgpVpnEvpnSchema';
+    import { isLinkStateRoute, normalizeLinkStateChange } from '../view/bgp/bgpLinkStateSchema';
     import { BGP_ADDR_FAMILY, isSrPolicyFamily } from '../const/bgpConst';
     import {
         getRouteEditorSections,
@@ -383,10 +384,10 @@
     const basicSections = computed(() => {
         const { kind, fieldKey } = selectedNode.value;
         if (kind === 'field') {
-            const field = editorSections.value
+            const fields = editorSections.value
                 .flatMap(section => section.childFields)
-                .find(field => field.key === fieldKey);
-            return field ? [{ id: field.key, fields: [field] }] : [];
+                .filter(field => (field.groupKey || field.key) === fieldKey);
+            return fields.length ? [{ id: fieldKey, fields }] : [];
         }
         return editorSections.value.filter(section => section.id === kind && section.fields.length);
     });
@@ -421,15 +422,17 @@
                     id === 'nlri'
                         ? []
                         : [
-                              ...childFields.map(field => ({
-                                  key: `${group.id}:field:${field.key}`,
-                                  kind: 'field',
-                                  fieldKey: field.key,
-                                  groupId: group.id,
-                                  ruleSection: id,
-                                  title: field.label,
-                                  testId: `${props.testPrefix}-tree-field-${field.key}`
-                              })),
+                              ...childFields
+                                  .filter(field => !field.groupKey)
+                                  .map(field => ({
+                                      key: `${group.id}:field:${field.key}`,
+                                      kind: 'field',
+                                      fieldKey: field.key,
+                                      groupId: group.id,
+                                      ruleSection: id,
+                                      title: field.treeTitle || field.label,
+                                      testId: `${props.testPrefix}-tree-field-${field.key}`
+                                  })),
                               ...(policy[id] || []),
                               ...sectionRules.map(rule => ruleTreeNode(rule, group))
                           ];
@@ -622,7 +625,9 @@
         const previous = activeGroup.value.config;
         updateGroupConfig(
             activeGroup.value.id,
-            normalizeQpRouteIpChange(previous, normalizeEvpnRouteTypeChange(previous, config))
+            isLinkStateRoute(config)
+                ? normalizeLinkStateChange(previous, config)
+                : normalizeQpRouteIpChange(previous, normalizeEvpnRouteTypeChange(previous, config))
         );
     };
     const updateGroupName = name => {
@@ -834,9 +839,8 @@
             [...section.fields, ...section.childFields].some(entry => entry.key === fieldKey)
         );
         if (section) {
-            selectedNode.value = section.childFields.some(entry => entry.key === fieldKey)
-                ? { kind: 'field', fieldKey }
-                : { kind: section.id };
+            const child = section.childFields.find(entry => entry.key === fieldKey);
+            selectedNode.value = child ? { kind: 'field', fieldKey: child.groupKey || fieldKey } : { kind: section.id };
         } else if (isSrPolicy.value) {
             selectedNode.value = { kind: 'srPolicy', policyKey: 'tunnel' };
         } else return;

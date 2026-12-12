@@ -91,7 +91,7 @@ function parseNextHop(buffer, position, nextHopLength, afi, safi) {
     }
 
     if (isBgpLsNlri(afi, safi)) {
-        return parseBgpLsNextHop(buffer, position, nextHopLength);
+        return parseBgpLsNextHop(buffer, position, nextHopLength, safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN);
     }
 
     if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {

@@ -3,6 +3,7 @@ import { BGP_ADDR_FAMILY as AF, isSrPolicyFamily } from '../../const/bgpConst';
 import registry from '../../../shared/bgpAttributes.json';
 import srPolicy from '../../../shared/bgpSrPolicy.js';
 import nlriSequence from '../../../shared/bgpNlriSequence.js';
+import bgpLs from '../../../shared/bgpLs.js';
 import { isSchemaFieldVisible } from '../../utils/schemaForm';
 import { isValidIpv4 } from '../../utils/validationCommon';
 import { formatBgpRoutePrefix } from '../../utils/bgp/routePrefix';
@@ -44,6 +45,15 @@ import {
     describeVpnEvpnRouteNlri,
     getVpnEvpnRouteResultColumns
 } from './bgpVpnEvpnSchema';
+import {
+    LINK_STATE_ROUTE_PROFILES,
+    isLinkStateRoute,
+    getLinkStateDefaults,
+    getLinkStateRouteSections,
+    getLinkStatePreview,
+    formatLinkStateSummary,
+    describeLinkStateNlri
+} from './bgpLinkStateSchema';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const srPolicyDefaults = { distinguisher: '1', color: '100', preference: '', weight: '', bindingSid: '', count: '1' };
@@ -116,7 +126,8 @@ const families = {
             originatingRouterIp: '2001:db8::2'
         }
     },
-    ...VPN_EVPN_ROUTE_PROFILES
+    ...VPN_EVPN_ROUTE_PROFILES,
+    ...LINK_STATE_ROUTE_PROFILES
 };
 export const ROUTE_PROFILES = Object.fromEntries(
     Object.entries(families).map(([key, value]) => [
@@ -172,6 +183,7 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
     }
     let normalized = {
         ...clone(profile.defaults),
+        ...(isLinkStateRoute(profile) ? getLinkStateDefaults(config) : {}),
         ...(profile.key === 'evpn' ? getEvpnRouteTypeDefaults(config) : {}),
         ...clone(config)
     };
@@ -179,6 +191,7 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
     if (!profile.addressFamilies.includes(Number(normalized.addressFamily)))
         normalized.addressFamily = profile.addressFamily;
     normalized.addressFamily = Number(normalized.addressFamily);
+    if (isLinkStateRoute(profile)) normalized.vpn = profile.defaults.vpn;
     if (isSrPolicy(normalized)) {
         if (!Array.isArray(normalized.segments)) normalized.segments = [];
         if (!normalized.segmentType) {
@@ -212,6 +225,8 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
                 ? ['rd', 'label', 'mpNextHop'].map(type => createAttributeRule(type, normalized.addressFamily))
                 : [createAttributeRule('mpNextHop', normalized.addressFamily, normalized)]
     );
+    if (isLinkStateRoute(normalized) && !normalized.nlriRules.some(rule => rule.type === 'mpNextHop'))
+        normalized.nlriRules.push(createAttributeRule('mpNextHop', normalized.addressFamily));
     if (isVpnRoute(normalized)) {
         for (const type of ['rd', 'label'])
             if (!normalized.nlriRules.some(rule => rule.type === type))
@@ -315,6 +330,7 @@ export function normalizeQpRouteIpChange(previous, next) {
 }
 export function getRouteSections(config, profileKey) {
     const profile = profileKey ? getRouteProfile(profileKey) : profileFor(config);
+    if (isLinkStateRoute(config)) return getLinkStateRouteSections(config, profile);
     if (isVpnEvpnRoute(config)) return getVpnEvpnRouteSections(config, profile);
     const field = (key, label, options = {}) => ({
         key,
@@ -439,6 +455,7 @@ export function compileRouteTreePayload(config, group) {
           }
         : Object.fromEntries(fields.map(field => [field.key, model[field.key]]));
     const payload = { ...routeFields, ...compileRouteRulePayload(config, group) };
+    if (isLinkStateRoute(config)) payload.vpn = Number(config.addressFamily) === AF.LINK_STATE_VPN;
     for (const field of schemaFields) if (!isSchemaFieldVisible(field, model)) delete payload[field.key];
     for (const key of ['prefix', 'mask', 'rd']) if (!fields.some(field => field.key === key)) delete payload[key];
     return clone(payload);
@@ -452,7 +469,8 @@ export function getRouteEditorSections(config, profileKey) {
         for (const field of section.fields) {
             if (!isSchemaFieldVisible(field, model)) continue;
             if (['ipStep', 'macStep', 'ethernetTagStep', 'ipGenerationMode'].includes(field.key)) continue;
-            if (['esImportRt', 'encapsulationType'].includes(field.key)) attributes.childFields.push(field);
+            if (section.id === 'attributes' || ['esImportRt', 'encapsulationType'].includes(field.key))
+                attributes.childFields.push(field);
             else nlri.fields.push(field);
         }
     }
@@ -503,7 +521,7 @@ function leafHex(value) {
 export function validateRouteConfig(config) {
     const errors = {};
     let generationError;
-    if (!isSrPolicy(config)) {
+    if (!isSrPolicy(config) && !isLinkStateRoute(config)) {
         try {
             const sequence = nlriSequence.buildNlriSequence(config);
             // List and random modes replace the scalar input. Validate the value used by the generator.
@@ -549,6 +567,14 @@ export function validateRouteConfig(config) {
         try {
             srPolicy.normalizeSrPolicyRoute(config);
             srPolicy.buildSrPolicySequence(config);
+        } catch (error) {
+            errors[error.field || 'count'] = error.message;
+        }
+    } else if (isLinkStateRoute(config)) {
+        if ((config.nlriRules || []).filter(rule => rule.type === 'mpNextHop').length !== 1)
+            errors['rule:mpNextHop'] = '请配置一个 MP Next Hop 节点';
+        try {
+            bgpLs.validateBgpLsConfig(config);
         } catch (error) {
             errors[error.field || 'count'] = error.message;
         }
@@ -625,6 +651,7 @@ function routeSequences(config) {
     if (count < 1n) throw new Error('数量必须为正整数');
     const af = Number(config.addressFamily);
     if (isSrPolicy(config)) return [{ srPolicy: srPolicy.buildSrPolicySequence(config), format: describeSrPolicyNlri }];
+    if (isLinkStateRoute(config)) return [bgpLs.getBgpLsRange(config)];
     if (isVpnEvpnRoute(config)) return getVpnEvpnRouteSequences(config);
     const bits = isIpv6(config) ? 128 : 32;
     const mask = Number(config.mask);
@@ -833,6 +860,7 @@ function describeSrPolicyNlri({ distinguisher, color, endpoint }) {
 }
 export function getRouteNlriPreview(config) {
     try {
+        if (isLinkStateRoute(config)) return getLinkStatePreview(config, profileFor(config));
         const sequence = nlriSequence.buildNlriSequence(config);
         const columns = nlriSequence.getNlriFields(config).map(({ key, label }) => ({ key, label }));
         const rows = Array.from({ length: Math.min(6, sequence.count) }, (_, index) => sequence.at(index));
@@ -882,6 +910,7 @@ export function describeRouteRange(config) {
     }
 }
 export function describeRouteNlri(config) {
+    if (isLinkStateRoute(config)) return describeLinkStateNlri(config);
     if (Object.keys(config.nlriPatterns || {}).length) {
         try {
             const first = nlriSequence.buildNlriSequence({ ...config, count: 1 }).at(0);
@@ -904,6 +933,20 @@ export function getRouteResultColumns(config, rules) {
         ...column('nlri', '前缀', isEvpnRoute(config) || isMvpn(config) ? 480 : 280),
         customRender: ({ record }) => formatBgpRoutePrefix(record, record.addressFamily ?? config.addressFamily)
     };
+    if (isLinkStateRoute(config))
+        return [
+            { ...column('nlri', 'NLRI', 480), customRender: ({ record }) => formatLinkStateSummary(record) },
+            ...(Number(config.addressFamily) === AF.LINK_STATE_VPN ? [column('rd', 'RD')] : []),
+            column('protocol', 'Protocol-ID'),
+            column('identifier', 'Identifier', 190),
+            {
+                ...column('bgpLs', 'BGP-LS Attribute', 215),
+                customRender: ({ record }) =>
+                    record.bgpLs?.map(tlv => `${tlv.typeName || tlv.type} · ${tlv.display ?? tlv.value}`).join(' / ') ||
+                    '—'
+            },
+            ...getAttributeResultColumns(config, rules)
+        ];
     if (isVpnEvpnRoute(config)) {
         const primary = getVpnEvpnRouteResultColumns(config, prefixColumn);
         return [

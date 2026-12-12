@@ -18,6 +18,7 @@ const { buildNlriSequence } = require('../../../../shared/bgpNlriSequence');
 const { isEvpnPerEs } = require('../../../../shared/bgpEvpnSrv6');
 const { buildAttributeRuleContext, getGeneratedAttributeValues } = require('./bgpAttributeRules');
 const { iterateSrPolicyRoutes } = require('./bgpSrPolicy');
+const { iterateBgpLsRouteInputs } = require('./bgpLs');
 
 const MAX_QP_DQPN = 0xffffff;
 const MAX_IPV6_INT = (1n << 128n) - 1n;
@@ -587,6 +588,11 @@ function normalizeMvpnTreeInput(input, addressFamily) {
 function* iterateTreeRouteInputs(config, sequence) {
     const family = Number(config.addressFamily);
     const { VPNV4, VPNV6, L2VPN_EVPN, IPV4_MVPN, IPV6_MVPN, IPV4_QP, IPV6_QP } = BgpConst.BGP_ADDR_FAMILY;
+    const { LINK_STATE, LINK_STATE_VPN } = BgpConst.BGP_ADDR_FAMILY;
+    if (family === LINK_STATE || family === LINK_STATE_VPN) {
+        yield* iterateBgpLsRouteInputs({ ...config, vpn: family === LINK_STATE_VPN });
+        return;
+    }
     const vpn = family === VPNV4 || family === VPNV6;
     const qp = family === IPV4_QP || family === IPV6_QP;
     const mvpn = family === IPV4_MVPN || family === IPV6_MVPN;
@@ -650,6 +656,9 @@ function collectBgpGeneratedRoutes(config, options = {}) {
         }
         return routes;
     }
+
+    if ([BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
+        return Array.from(iterateTreeRouteInputs(config), route => ({ addressFamily, ...route }));
 
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4 || addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV6) {
         const count = Array.isArray(config.routes) ? config.routes.length : Number(config.count ?? 1);

@@ -52,6 +52,12 @@ export function isMpNlriEncoding(config) {
 }
 export function isRouteRuleVisible(rule, config) {
     const definition = definitionFor(rule.type) || {};
+    if (
+        rule.type === 'srPolicy' &&
+        [BGP_ADDR_FAMILY.LINK_STATE, BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(Number(config.addressFamily)) &&
+        Number(config.routeType) === 5
+    )
+        return false;
     return isAttributeApplicable(definition, config) && (!definition.requiresMpReach || isMpNlriEncoding(config));
 }
 export const getRuleSection = rule => definitionFor(rule?.type)?.section || 'attributes';

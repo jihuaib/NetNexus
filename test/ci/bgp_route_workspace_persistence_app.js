@@ -29,6 +29,8 @@ const families = [
     ['Vpnv4', 'Vpnv4', BgpConst.BGP_ADDR_FAMILY.VPNV4],
     ['Vpnv6', 'Vpnv6', BgpConst.BGP_ADDR_FAMILY.VPNV6],
     ['Evpn', 'Evpn', BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN],
+    ['LinkState', 'LinkState', BgpConst.BGP_ADDR_FAMILY.LINK_STATE],
+    ['LinkStateVpn', 'LinkStateVpn', BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN],
     ['Ipv6UNC', 'Ipv6', BgpConst.BGP_ADDR_FAMILY.IPV6_UNC],
     ['Ipv4SrPolicy', 'Ipv4SrPolicy', BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY],
     ['Ipv6SrPolicy', 'Ipv6SrPolicy', BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY],

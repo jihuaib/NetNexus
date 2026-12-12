@@ -14,7 +14,15 @@ const bgpSharedHelpers = () => ({
     enforce: 'pre',
     transform(code, id) {
         const filename = id.split('?')[0];
-        if (['/shared/bgpNlriSequence.js', '/shared/bgpEvpnSrv6.js'].some(path => filename.endsWith(path))) {
+        if (
+            [
+                '/shared/bgpNlriSequence.js',
+                '/shared/bgpLs.js',
+                '/shared/bgpLsFields.js',
+                '/shared/bgpLsPolicy.js',
+                '/shared/bgpEvpnSrv6.js'
+            ].some(path => filename.endsWith(path))
+        ) {
             // Expose static CommonJS imports to Vite's module graph in both dev and production.
             return code
                 .replace(/^const (\w+) = require\(('.*?')\);$/gm, 'import $1 from $2;')

@@ -1,6 +1,6 @@
 # BGP 模拟器
 
-BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试路由。它适合协议联调、页面验证和实验场景，覆盖 VPNv4、VPNv6、EVPN、Add-Path、SRv6 SID、MVPN、QP 和自定义 BGP 属性等高级能力。
+BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试路由。它适合协议联调、页面验证和实验场景，覆盖 VPNv4、VPNv6、EVPN、BGP-LS、Add-Path、SRv6 SID、MVPN、QP 和自定义 BGP 属性等高级能力。
 
 ## 已实现能力
 
@@ -14,6 +14,7 @@ BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试�
 - IPv4 / IPv6 单播路由生成、删除、分页查看、Add-Path 批量生成和 SRv6 SID 下发。
 - VPNv4 / VPNv6 邻居协商及带 RD、MPLS 标签的路由构造、发送和撤销。
 - EVPN 邻居协商及 Type 1–5 路由构造，支持 MPLS、VXLAN/VNI 和 SRv6 Service SID。
+- Link-State 和 Link-State VPN 邻居协商，支持生成、更新和撤销节点、链路、IPv4 / IPv6 前缀、SR Policy 候选路径和 SRv6 SID。
 - IPv4 MVPN 和 IPv6 MVPN 路由生成和删除。
 - IPv4 / IPv6 QP 路由生成和删除。
 - IPv4 和 IPv6 SR Policy 候选路径生成、通告、更新和撤销，支持 MPLS Label 和 SRv6 SID。
@@ -200,6 +201,46 @@ IPv6 单播路由详情：
 VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址；IPv4 下一跳转换为 IPv4-mapped IPv6。VPNv4 使用 IPv6 下一跳时，双方需启用对应地址族的 Extended Next Hop Encoding 能力；未协商时保留本地路由，但不向该邻居发送。EVPN SRv6 的 MP Next Hop 必须使用 IPv6 地址；IPv4 TCP 邻居可通过固定 IPv6 下一跳发送。当前这三个地址族不支持 Add-Path，VPNv4 / VPNv6 不支持 SRv6 属性节点。
 
 应用启动和 BGP 服务启动时会检查本地路由数据库版本。版本不一致时，自动删除 `bgp/bgp.sqlite3` 及其 WAL、SHM、journal 文件，并在 BGP 服务打开数据库时创建当前版本的空数据库；已生成的路由、属性和路由组数据会清空，可使用保存的路由组配置重新生成。版本一致时保留数据；无法读取版本或同版本数据库结构损坏时报告错误。
+
+### Link-State 和 Link-State VPN 路由
+
+1. 在 **BGP配置** 中启用 **Link-State**（AFI 16388，SAFI 71）或 **Link-State VPN**（AFI 16388，SAFI 72），启动 BGP。
+2. 在 **邻居配置** 中为 IPv4 或 IPv6 邻居启用多协议扩展和相同地址族。确认该地址族显示 `Established`。如果对端未通告相应能力，本地仍可生成路由，但不会向该邻居发送。
+3. 打开对应的路由页，选择 **NLRI**，填写路由类型、协议和节点标识。VPN 路由组还需填写固定 RD，例如 `65000:42`。在 **Path Attributes** 中设置可选属性，确认预览后点击 **生成本组路由**。
+
+| 路由类型 | Count 大于 1 时的生成规则 | BGP-LS 属性 |
+| --- | --- | --- |
+| Type 1 · Node | 每条路由的 Router ID 加 1 | Node Name、SRv6 Capabilities、Node MSD |
+| Type 2 · Link | 两端的 Link ID 或接口地址分别加 2，End.X SID 加 1 | IGP Metric、End.X、LAN End.X、Link MSD |
+| Type 3 · IPv4 Prefix | 按掩码对齐，从起始子网逐个递增 | Prefix Metric |
+| Type 4 · IPv6 Prefix | 按掩码对齐，从起始子网逐个递增 | Prefix Metric、SRv6 Locator |
+| Type 5 · SR Policy Candidate Path | 每条候选路径的 Discriminator 加 1 | 候选路径状态、名称、段列表和 SRv6 Binding SID |
+| Type 6 · SRv6 SID | 从起始 SID 逐条加 1，MT-ID 保持不变 | Endpoint Behavior（必带）、SID Structure、BGP PeerNode SID |
+
+例如，选择 **Type 2 · Link** 和 **OSPFv2**，使用 IPv4 地址标识链路，输入本地接口地址 `192.0.2.1` 和邻居接口地址 `192.0.2.2`。Count 填 `2`，第二条链路的地址就是 `192.0.2.3` 和 `192.0.2.4`。无编号链路可改用 **Link ID**。IS-IS 的 Router ID 使用六字节 System ID，例如 `0000.0000.0001`。
+
+![Link-State 路由页预览和生成两条 IPv4 编号链路](images/bgp/bgp-route-link-state.png)
+
+节点名称和度量值通过 [BGP-LS Attribute（Type 29）](https://www.rfc-editor.org/rfc/rfc9552.html#section-5.3) 发送。仅修改这些属性并重新生成时，原路由会更新。不同路由域、节点或 RD 下的同一前缀可同时存在。删除单条路由、撤销路由组和删除全部都会向已协商的邻居发送撤回。MP Next Hop 默认使用会话本地地址。这两个地址族暂不支持 Add-Path。
+
+抓包核对 Link-State VPN 时，请区分两个 RD。[RFC 9552 图 6](https://www.rfc-editor.org/rfc/rfc9552.html#figure-6) 中的 NLRI 在 Type 和 Length 之后携带配置的 8 字节 RD，随后才是 Protocol-ID。[下一跳](https://www.rfc-editor.org/rfc/rfc9552.html#section-5.5) 前的 8 字节 RD 则固定为零。实测 TShark 4.6.7 解析 SAFI 72 时会把 NLRI 的 RD 首字节当作 Protocol-ID，提示 TLV 类型不匹配。可在 NetNexus 报文解析器中展开 NLRI 核对字段和偏移。
+
+#### 发布 SRv6 SID 和拓扑属性
+
+1. 在 **Link-State路由** 或 **Link-State VPN路由** 的 NLRI 中选择 **Type 6 · SRv6 SID**。默认使用 OSPFv3，可切换为 IS-IS、Direct、Static 或 BGP EPE。使用 IS-IS 时，Router ID 填写六字节 System ID。
+2. 将 **SRv6 SID** 设为 `2001:db8:100::f`，**MT-ID** 设为 `2`，**Count** 填 `2`。右侧会预览 `2001:db8:100::f` 和 `2001:db8:100::10`。MT-ID 可留空。
+3. 在 **Path Attributes → SRv6 SID 属性** 中选择 **Endpoint Behavior**，例如 `1 · End`。Algorithm 可填 `128`。可选的 **SID Structure** 按 Locator Block、Locator Node、Function、Argument 顺序填写位数，例如 `32/16/16/0`，总和不能超过 128。选择 BGP EPE 时，还需配置对端 AS 和 BGP ID。
+4. 生成后展开路由详情。[RFC 9514](https://www.rfc-editor.org/rfc/rfc9514.html#section-6) 规定 SID 放在 NLRI 的 TLV 518 中，Endpoint Behavior 由属性 29 的 TLV 1250 携带。只修改端点行为再生成会更新原路由，修改 SID 或 MT-ID 会改变路由标识。
+
+![Link-State 路由页的 SRv6 SID 批量预览和已生成路由](images/bgp/bgp-route-link-state-srv6.png)
+
+要同时模拟节点能力、链路和 Locator，可新建路由组并选择 IS-IS 或 OSPFv3。**Node** 的 SRv6 Capabilities 填 `0` 会发送全零标志，留空会省略该属性。**Link** 的 End.X SID 支持点对点和 LAN 模式，LAN 模式使用远端 Router ID 标识邻居。Node MSD 或 Link MSD 可填 `41:8,42:4,44:6,45:4`。**IPv6 Prefix** 的 Locator Metric 填 `10` 会在该前缀上发布 SRv6 Locator。
+
+#### 上报 SR Policy 候选路径
+
+选择 **Type 5 · SR Policy Candidate Path**，协议固定为 Segment Routing（9）。按 [RFC 9857](https://www.rfc-editor.org/rfc/rfc9857.html#section-3) 的头端上报方式填写 Headend、Endpoint、Color、候选路径来源、发布者和 Discriminator。Endpoint 和发布者地址可以分别使用 IPv4 或 IPv6。
+
+在 **Path Attributes → SR Policy 候选路径** 中设置 Preference 和名称。Segment List 支持一组按顺序排列的 IPv6 SID，例如 `2001:db8:2::1,2001:db8:1::1`，可同时填写 IPv6 Binding SID。也可改用一组 MPLS 标签，例如 `16002,16001`，此时请留空 Binding SID。路由详情和 UPDATE 报文中可以查看候选路径状态及段列表。
 
 ### IPv4 和 IPv6 MVPN 路由
 

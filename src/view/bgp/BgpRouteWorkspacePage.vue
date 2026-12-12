@@ -183,6 +183,7 @@
     import { notify } from '../../utils/notify';
     import { BGP_ADDR_FAMILY, BGP_EVENT_PAGE_ID, BGP_MVPN_ROUTE_TYPE, isSrPolicyFamily } from '../../const/bgpConst';
     import { runRouteAnalysis } from './bgpRouteAnalysisClient';
+    import { isLinkStateRoute } from './bgpLinkStateSchema';
     import { useBgpRouteRuntime } from './useBgpRouteRuntime';
     import {
         getRouteProfile,
@@ -239,6 +240,22 @@
             delete: 'deleteEvpnRoutes',
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_EVPN,
             routeLabel: 'EVPN'
+        },
+        'link-state': {
+            load: 'loadLinkStateRouteConfig',
+            save: 'saveLinkStateRouteConfig',
+            generate: 'generateLinkStateRoutes',
+            delete: 'deleteLinkStateRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_LINK_STATE,
+            routeLabel: 'Link-State'
+        },
+        'link-state-vpn': {
+            load: 'loadLinkStateVpnRouteConfig',
+            save: 'saveLinkStateVpnRouteConfig',
+            generate: 'generateLinkStateVpnRoutes',
+            delete: 'deleteLinkStateVpnRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_LINK_STATE_VPN,
+            routeLabel: 'Link-State VPN'
         },
         ipv6: {
             load: 'loadIpv6UNCRouteConfig',
@@ -304,6 +321,7 @@
     const testPrefix = profile.testPrefix;
     const generateButtonTestId = api.generateButtonTestId || `${testPrefix}-generate-routes-button`;
     const isSrPolicy = isSrPolicyFamily(profile.addressFamily);
+    const isLinkState = isLinkStateRoute(profile);
     const isMvpn = [BGP_ADDR_FAMILY.IPV4_MVPN, BGP_ADDR_FAMILY.IPV6_MVPN].includes(profile.addressFamily);
     const isQp = [BGP_ADDR_FAMILY.IPV4_QP, BGP_ADDR_FAMILY.IPV6_QP].includes(profile.addressFamily);
     const initialWorkspace = restoreRouteWorkspace(profile, null);
@@ -414,6 +432,8 @@
         { title: '操作', key: 'action', width: 150, fixed: 'right', align: 'center' }
     ]);
     const routeIdentity = route => {
+        if (isLinkState)
+            return { routeType: route.routeType, rawNlri: route.rawNlri, rd: route.rd, vpn: profile.defaults.vpn };
         if (isSrPolicy) return { distinguisher: route.distinguisher, color: route.color, endpoint: route.endpoint };
         if (profile.key === 'evpn')
             return {
@@ -723,7 +743,7 @@
                 ...routeIdentity(route),
                 addressFamily: route.addressFamily || displayAddressFamily.value,
                 count: 1,
-                ...(isMvpn || isSrPolicy || profile.key === 'evpn'
+                ...(isMvpn || isSrPolicy || isLinkState || profile.key === 'evpn'
                     ? {}
                     : { prefix: route.ip, mask: Number(route.mask) }),
                 ...(isQp ? { startDqpn: route.dqpn, bsid: route.nextHop || '' } : {})

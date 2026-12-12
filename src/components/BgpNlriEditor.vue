@@ -1,6 +1,6 @@
 <template>
     <div ref="panel" class="nlri-editor">
-        <nn-form layout="vertical">
+        <nn-form layout="vertical" :class="{ 'ls-policy-controls': controls.some(field => field.key === 'headend') }">
             <RouteSchemaForm
                 :model-value="config"
                 :sections="[{ id: 'nlri-controls', fields: controls }]"
@@ -53,6 +53,7 @@
     import { computed, nextTick, reactive, ref } from 'vue';
     import { PlusOutlined } from 'netnexus-ui/icons';
     import nlri from '../../shared/bgpNlriSequence.js';
+    import { isLinkStateRoute } from '../view/bgp/bgpLinkStateSchema';
     import { ATTRIBUTE_CATALOG, isAttributeRuleRequired } from '../view/bgp/bgpAttributeRules';
     import RouteSchemaForm from './RouteSchemaForm.vue';
     import BgpNlriFieldEditor from './BgpNlriFieldEditor.vue';
@@ -70,7 +71,7 @@
     defineEmits(['update:config', 'add-rule', 'remove-rule']);
     const panel = ref(null);
     const expanded = reactive({});
-    const definitions = computed(() => nlri.getNlriFields(props.config));
+    const definitions = computed(() => (isLinkStateRoute(props.config) ? [] : nlri.getNlriFields(props.config)));
     const scalarFields = computed(() =>
         props.fields.flatMap(field => {
             const definition = definitions.value.find(entry => !entry.ruleType && entry.key === field.key);
@@ -118,6 +119,21 @@
     }
     .nlri-editor > .nn-form :deep(.route-schema-fields) {
         grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr));
+    }
+    .nlri-editor > .ls-policy-controls :deep(.route-schema-fields) {
+        display: flex;
+        flex-wrap: wrap;
+        column-gap: 10px;
+    }
+    .ls-policy-controls :deep(.route-schema-field) {
+        flex: 1 1 90px;
+        min-width: 0;
+    }
+    .ls-policy-controls :deep(.route-schema-field:nth-child(n + 3)) {
+        flex-basis: 145px;
+    }
+    .ls-policy-controls :deep(.route-schema-field:nth-child(2)) {
+        flex: 2 1 236px;
     }
     .nlri-editor > .nn-form :deep(.route-schema-field:only-child) {
         max-width: 145px;

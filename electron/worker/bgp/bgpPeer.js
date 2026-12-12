@@ -1,5 +1,7 @@
 const BgpConst = require('../../const/bgpConst');
 const { encodeVpnNlri, encodeEvpnNlri, encodeVpnNextHop } = require('../../utils/bgp/simulator/bgpVpnEvpn');
+const { encodeBgpLsNlri } = require('../../utils/bgp/simulator/bgpLs');
+const { encodeBgpLsAttribute } = require('../../utils/bgp/bgpLsAttribute');
 const { encodeSrPolicyNlri, encodeSrPolicyTunnel } = require('../../utils/bgp/addressFamily/srPolicy');
 const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
@@ -492,6 +494,8 @@ class BgpPeer {
             }
             case 'srPolicy':
                 return Array.from(encodeSrPolicyTunnel(entry.value));
+            case 'bgpLs':
+                return this.buildPathAttribute(types.BGP_LS, flags.OPTIONAL, encodeBgpLsAttribute(entry.value));
             case 'custom':
                 return Array.from(this.session.processCustomPkt(entry.value));
             case 'srv6':
@@ -509,7 +513,10 @@ class BgpPeer {
     buildRoutePathAttributes(route, options = {}) {
         const routeAttr = this.getRouteAttr(route);
         if (routeAttr.attributePolicy === 'configured') {
-            const entries = routeAttr.pathAttributes || [];
+            let entries = routeAttr.pathAttributes || [];
+            if (routeAttr.bgpLs?.length && !entries.some(entry => entry.type === 'bgpLs')) {
+                entries = [...entries, { type: 'bgpLs', value: routeAttr.bgpLs }];
+            }
             // Key by the actual descriptors and all peer values used by their
             // encoders: route attributes and session configuration are mutable.
             // Preserve descriptor order, including repeated attribute types.
@@ -623,6 +630,9 @@ class BgpPeer {
             );
         }
 
+        if (routeAttr.bgpLs?.length) {
+            pathAttr.push(...this.buildConfiguredPathAttribute({ type: 'bgpLs', value: routeAttr.bgpLs }));
+        }
         pathAttr.push(...this.buildSrv6PrefixSidAttribute(routeAttr));
 
         return pathAttr;
@@ -707,6 +717,13 @@ class BgpPeer {
 
     getMpReachNextHopBytes(route) {
         const routeAttr = this.getRouteAttr(route);
+        if (this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) {
+            const address = ipToBytes(route.mpNextHop || this.session.localIp);
+            // The SAFI 72 next-hop RD is always zero, independent of the NLRI's RD.
+            return this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN
+                ? [...Buffer.alloc(BgpConst.BGP_RD_LEN), ...address]
+                : address;
+        }
         if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
             return ipToBytes(route.mpNextHop || this.session.localIp);
         if (routeAttr.mrtMpNextHopBytes) return Array.from(Buffer.from(routeAttr.mrtMpNextHopBytes, 'hex'));
@@ -755,6 +772,9 @@ class BgpPeer {
                 return route => encodeVpnNlri(route, this.instance.afi, { withdraw });
             case BgpConst.BGP_SAFI_TYPE.SAFI_EVPN:
                 return encodeEvpnNlri;
+            case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS:
+            case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN:
+                return encodeBgpLsNlri;
             case BgpConst.BGP_SAFI_TYPE.SAFI_MVPN:
                 return route => this.buildMvpnNlri(route);
             case BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY:

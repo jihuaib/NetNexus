@@ -4,6 +4,8 @@ const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { ATTRIBUTE_DEFAULTS, attributeRegistry } = require('../../utils/bgp/bgpAttributeRegistry');
 
 const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
+const { BGP_LS_EXTRA_NLRI_FIELDS } = require('../../utils/bgp/addressFamily/bgpLs');
+const { describeBgpLsTlv } = require('../../utils/bgp/bgpLsAttribute');
 
 const DEFAULT_PUBLIC_RD = '0:0';
 const DEFAULT_PATH_ID = 0;
@@ -194,6 +196,18 @@ class BgpRoute {
                 'vni2'
             ]) {
                 if (this[field] !== undefined) routeInfo[field] = this[field];
+            }
+        }
+
+        if (this.bgpInstance.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) {
+            routeInfo.routeType = this.routeType;
+            if (this.rd) routeInfo.rd = this.rd;
+            for (const field of BGP_LS_EXTRA_NLRI_FIELDS) {
+                if (this[field] !== undefined) routeInfo[field] = this[field];
+            }
+            const tlvs = routeAttr.bgpLs || routeInfo.pathAttributes?.find(entry => entry.type === 'bgpLs')?.value;
+            if (tlvs?.length) {
+                routeInfo.bgpLs = tlvs.map(({ type, value }) => describeBgpLsTlv(type, Buffer.from(value, 'hex')));
             }
         }
 

@@ -3,6 +3,8 @@ const BgpRoute = require('./bgpRoute');
 const BgpRouteSqliteStore = require('./bgpRouteSqliteStore');
 const { canonicalizeAttr, isImmutableCanonicalAttr } = require('./bgpPathAttrStore');
 const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { BGP_AFI_TYPE } = require('../../const/bgpConst');
+const { BGP_LS_EXTRA_NLRI_FIELDS } = require('../../utils/bgp/addressFamily/bgpLs');
 
 const ROUTE_ATTR_FIELDS = [
     'nextHop',
@@ -18,6 +20,7 @@ const ROUTE_ATTR_FIELDS = [
     'srv6EndpointBehavior',
     'srv6SidStructure',
     'srv6Services',
+    'bgpLs',
     'attributePolicy',
     'configuredAttributes',
     'pathAttributes',
@@ -52,6 +55,7 @@ const ROUTE_NLRI_FIELDS = [
     'color',
     'endpoint'
 ];
+const BGP_LS_NLRI_FIELDS = ['routeType', 'rd', 'mpNextHop', ...BGP_LS_EXTRA_NLRI_FIELDS];
 
 class BgpInstance {
     constructor(vrfIndex, afi, safi, routeStore = null) {
@@ -89,7 +93,8 @@ class BgpInstance {
     }
 
     copyRouteNlriFields(route, source = {}) {
-        for (const field of ROUTE_NLRI_FIELDS) {
+        const fields = this.afi === BGP_AFI_TYPE.AFI_BGP_LS ? BGP_LS_NLRI_FIELDS : ROUTE_NLRI_FIELDS;
+        for (const field of fields) {
             if (Object.prototype.hasOwnProperty.call(source, field)) {
                 route[field] = source[field];
             }

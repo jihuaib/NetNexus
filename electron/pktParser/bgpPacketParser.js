@@ -26,6 +26,7 @@ const {
     getBgpAddPathTypeName
 } = require('../utils/bgp/bgpUtils');
 const { parseAsPath } = require('../utils/bgp/bgpAsPath');
+const { parseBgpLsAttribute } = require('../utils/bgp/bgpLsAttribute');
 const { parseStandardCommunity, parseExtendedCommunity } = require('../../shared/bgpCommunityParser');
 
 const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('../utils/bgp/addressFamily/srPolicy');
@@ -157,6 +158,69 @@ function addRouteFieldIfPresent(routeNode, name, value) {
     addLeafNode(routeNode, name, routeNode.offset, 0, value);
 }
 
+function addBgpLsValue(node, tlv, offset) {
+    if (tlv.msds) {
+        for (const [index, msd] of tlv.msds.entries()) {
+            addLeafNode(node, `MSD ${msd.type} (${msd.typeName})`, offset + index * 2, 2, msd.value);
+        }
+    } else if (tlv.type === 554 && tlv.endpoint) {
+        const endpointLength = tlv.endpoint.includes(':') ? 16 : 4;
+        const end = offset + 4 + endpointLength;
+        addLeafNode(node, 'Protocol-Origin', offset, 1, tlv.protocolOrigin);
+        addLeafNode(node, 'Endpoint', offset + 4, endpointLength, tlv.endpoint);
+        addLeafNode(node, 'Policy Color', end, 4, tlv.color);
+        addLeafNode(node, 'Originator ASN', end + 4, 4, tlv.originatorAs);
+        addLeafNode(node, 'Originator Address', end + 8, tlv.length - 16 - endpointLength, tlv.originatorAddress);
+        addLeafNode(node, 'Discriminator', offset + tlv.length - 4, 4, tlv.discriminator);
+    } else if (tlv.type === 1252 && tlv.sidStructure) {
+        const lengths = tlv.sidStructure;
+        addLeafNode(node, 'Locator Block Length', offset, 1, lengths.locatorBlockLength);
+        addLeafNode(node, 'Locator Node Length', offset + 1, 1, lengths.locatorNodeLength);
+        addLeafNode(node, 'Function Length', offset + 2, 1, lengths.functionLength);
+        addLeafNode(node, 'Argument Length', offset + 3, 1, lengths.argumentLength);
+    } else if (tlv.type === 1038 && tlv.flags !== undefined) {
+        addLeafNode(node, 'Flags', offset, 2, tlv.display);
+    } else if (tlv.type === 1162 && tlv.metric !== undefined) {
+        addLeafNode(node, 'Flags', offset, 1, tlv.flags);
+        addLeafNode(node, 'Algorithm', offset + 1, 1, tlv.algorithm);
+        addLeafNode(node, 'Metric', offset + 4, 4, tlv.metric);
+    } else if (tlv.type === 1251 && tlv.peerBgpId) {
+        addLeafNode(node, 'Flags', offset, 1, tlv.flags);
+        addLeafNode(node, 'Weight', offset + 1, 1, tlv.weight);
+        addLeafNode(node, 'Peer AS Number', offset + 4, 4, tlv.peerAs);
+        addLeafNode(node, 'Peer BGP Identifier', offset + 8, 4, tlv.peerBgpId);
+    } else if (tlv.endpointBehavior !== undefined) {
+        addLeafNode(node, 'Endpoint Behavior', offset, 2, `${tlv.endpointBehavior} (${tlv.endpointBehaviorName})`);
+        addLeafNode(node, 'Flags', offset + 2, 1, tlv.flags);
+        addLeafNode(node, 'Algorithm', offset + 3, 1, tlv.algorithm);
+        if (tlv.sid) {
+            const neighborLength = tlv.type === 1107 ? 6 : tlv.type === 1108 ? 4 : 0;
+            addLeafNode(node, 'Weight', offset + 4, 1, tlv.weight);
+            if (neighborLength) addLeafNode(node, 'Neighbor ID', offset + 6, neighborLength, tlv.neighborId);
+            addLeafNode(node, 'SID', offset + 6 + neighborLength, 16, tlv.sid);
+        }
+    } else addLeafNode(node, 'Value', offset, tlv.length, tlv.display ?? tlv.value);
+    if (tlv.subTlvs && Number.isInteger(tlv.subTlvOffset)) addBgpLsTlvs(node, tlv.subTlvs, offset + tlv.subTlvOffset);
+}
+
+function addBgpLsTlvs(parent, tlvs, offset) {
+    for (const tlv of tlvs) {
+        const name = `TLV ${tlv.type} (${tlv.typeName})`;
+        const value = tlv.display ?? tlv.value;
+        const node = addLeafNode(parent, name, offset, 4 + tlv.length, tlv.children ? '' : value);
+        addLeafNode(node, 'Type', offset, 2, tlv.type);
+        addLeafNode(node, 'Length', offset + 2, 2, tlv.length);
+        if (tlv.children) addBgpLsTlvs(node, tlv.children, offset + 4);
+        else {
+            addBgpLsValue(node, tlv, offset + 4);
+            if (tlv.warning) addLeafNode(node, 'Warning', offset + 4, tlv.length, tlv.warning);
+            if (tlv.error) addLeafNode(node, 'Malformed BGP-LS TLV', offset + 4, tlv.length, tlv.error);
+        }
+        offset += 4 + tlv.length;
+    }
+    return offset;
+}
+
 function addParsedNlriNodes(parentNode, buffer, offset, endOffset, afi, safi, nodeName, isWithdrawn = false) {
     const nlriNode = createTreeNode(nodeName, offset, endOffset - offset, '', []);
     parentNode.children.push(nlriNode);
@@ -213,6 +277,16 @@ function addParsedNlriNodes(parentNode, buffer, offset, endOffset, afi, safi, no
             addLeafNode(routeNode, 'Distinguisher', routeOffset + 1, 4, route.distinguisher);
             addLeafNode(routeNode, 'Color', routeOffset + 5, 4, route.color);
             addLeafNode(routeNode, 'Endpoint', routeOffset + 9, route.nlriBits / 8 - 8, route.endpoint);
+        }
+        if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS && route.valid && route.identifier) {
+            let start = routeOffset + 4;
+            if (route.vpn) {
+                addLeafNode(routeNode, 'Route Distinguisher', start, BgpConst.BGP_RD_LEN, route.rd);
+                start += BgpConst.BGP_RD_LEN;
+            }
+            addLeafNode(routeNode, 'Protocol-ID', start, 1, `${route.protocolId} (${route.protocol})`);
+            addLeafNode(routeNode, 'Identifier', start + 1, 8, route.identifier);
+            addBgpLsTlvs(routeNode, route.descriptors, start + 9);
         }
         addRouteFieldIfPresent(routeNode, 'Route Type', route.routeType);
         addRouteFieldIfPresent(routeNode, 'Route Type Name', route.routeTypeName);
@@ -1872,6 +1946,13 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                             'Truncated'
                         );
                     }
+                    break;
+                }
+                case BgpConst.BGP_PATH_ATTR.BGP_LS: {
+                    const { tlvs, errors } = parseBgpLsAttribute(buffer.subarray(valueOffset, attrValueEnd));
+                    const end = addBgpLsTlvs(attrNode, tlvs, valueOffset);
+                    if (end < attrValueEnd)
+                        addLeafNode(attrNode, 'Malformed BGP-LS TLV', end, attrValueEnd - end, errors.at(-1));
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.PREFIX_SID: {

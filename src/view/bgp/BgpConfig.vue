@@ -151,6 +151,8 @@
         { label: 'VPNv4', value: BGP_ADDR_FAMILY.VPNV4 },
         { label: 'VPNv6', value: BGP_ADDR_FAMILY.VPNV6 },
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
+        { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
+        { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
