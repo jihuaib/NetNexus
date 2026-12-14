@@ -6,6 +6,7 @@ const BmpBgpRoute = require('../../electron/worker/bmp/bmpBgpRoute');
 const { loadBmpWorkerClass } = require('./helpers/bmpWorkerLoader');
 const { BGP_MVPN_ROUTE_TYPE } = require('../../electron/const/bgpConst');
 const { parseNlriEntry } = require('../../electron/utils/bgp/addressFamily');
+const { encodeMdtNlri } = require('../../electron/utils/bgp/addressFamily/mdt');
 const { encodeSrPolicyNlri } = require('../../electron/utils/bgp/addressFamily/srPolicy');
 const { encodeVpnNlri, encodeEvpnNlri, normalizeEvpnRoute } = require('../../electron/utils/bgp/simulator/bgpVpnEvpn');
 const { formatBgpRoutePrefix } = require('../../electron/utils/bgp/bgpUtils');
@@ -32,6 +33,15 @@ function checkPrefix(afi, safi, fields, encode, expected) {
     }
 }
 
+checkPrefix(1, 2, { ip: '192.0.2.15', mask: 24 }, route => peer.buildIpPrefixNlri(route), '192.0.2.0/24');
+checkPrefix(2, 2, { ip: '2001:db8::1', mask: 64 }, route => peer.buildIpPrefixNlri(route), '2001:db8::/64');
+checkPrefix(
+    1,
+    66,
+    { rd: '192.0.2.1:42', originatingRouterIp: '192.0.2.2', groupIp: '232.1.1.1' },
+    encodeMdtNlri,
+    '192.0.2.1:42 · 192.0.2.2 · 232.1.1.1'
+);
 checkPrefix(1, 1, { ip: '192.0.2.15', mask: 24 }, route => peer.buildIpPrefixNlri(route), '192.0.2.0/24');
 checkPrefix(2, 1, { ip: '2001:db8::1', mask: 0 }, route => peer.buildIpPrefixNlri(route), '::/0');
 checkPrefix(

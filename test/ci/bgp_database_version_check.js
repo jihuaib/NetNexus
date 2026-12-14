@@ -90,11 +90,12 @@ function verifyStoreResetAndPreservation() {
     const bytes = fs.readFileSync(current);
     assert.equal(resetDatabaseIfVersionChanged(current, version).reset, false);
     assert.deepEqual(fs.readFileSync(current), bytes, 'current-version checks must preserve the database');
-    // Older v7 databases predate SR Policy and result columns. Readers and the first
+    // Older v7 databases predate MDT, SR Policy and result columns. Readers and the first
     // writer must preserve the existing routes, groups, and attributes.
     const old = new Database(current);
     old.exec('DROP TABLE bgp_routes_ipv4_sr_policy');
     old.exec('DROP TABLE bgp_routes_ipv6_sr_policy');
+    old.exec('DROP TABLE bgp_routes_ipv4_mdt');
     old.exec('ALTER TABLE bgp_route_groups DROP COLUMN result_columns');
     old.close();
     const reader = new BgpRouteSqliteStore({ dbPath: current, readOnly: true }).open();
@@ -103,6 +104,7 @@ function verifyStoreResetAndPreservation() {
         assert.equal(reader.listRouteGroups()[0].resultColumns, undefined);
         assert.equal(reader.db.pragma('table_info(bgp_routes_ipv4_sr_policy)').length, 0);
         assert.equal(reader.db.pragma('table_info(bgp_routes_ipv6_sr_policy)').length, 0);
+        assert.equal(reader.db.pragma('table_info(bgp_routes_ipv4_mdt)').length, 0);
     } finally {
         reader.close();
     }
@@ -110,6 +112,7 @@ function verifyStoreResetAndPreservation() {
     try {
         assert.ok(currentStore.db.pragma('table_info(bgp_routes_ipv4_sr_policy)').length);
         assert.ok(currentStore.db.pragma('table_info(bgp_routes_ipv6_sr_policy)').length);
+        assert.ok(currentStore.db.pragma('table_info(bgp_routes_ipv4_mdt)').length);
         assert.ok(
             currentStore.db.pragma('table_info(bgp_route_groups)').some(column => column.name === 'result_columns')
         );

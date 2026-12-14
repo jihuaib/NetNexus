@@ -41,7 +41,8 @@ export const BGP_ADDR_FAMILY = {
     IPV4_MULTICAST: 16,
     IPV6_MULTICAST: 17,
     IPV6_SR_POLICY: 18,
-    IPV4_SR_POLICY: 19
+    IPV4_SR_POLICY: 19,
+    IPV4_MDT: 20
 };
 
 export const BGP_QP_ROUTE_GROWTH_MODE = {
@@ -96,6 +97,7 @@ export const ADDRESS_FAMILY_NAME = {
     [BGP_ADDR_FAMILY.L2VPN_EVPN]: 'L2VPN EVPN',
     [BGP_ADDR_FAMILY.VPNV4]: 'VPNV4',
     [BGP_ADDR_FAMILY.VPNV6]: 'VPNV6',
+    [BGP_ADDR_FAMILY.IPV4_MDT]: 'IPv4 MDT',
     [BGP_ADDR_FAMILY.IPV4_MVPN]: 'IPv4 MVPN',
     [BGP_ADDR_FAMILY.IPV6_MVPN]: 'IPv6 MVPN',
     [BGP_ADDR_FAMILY.IPV4_QP]: 'IPv4 QP',
@@ -112,6 +114,12 @@ export const ADDRESS_FAMILY_NAME = {
     [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: 'IPv6 SR Policy'
 };
 
+export const MULTICAST_FAMILY_OPTIONS = [
+    BGP_ADDR_FAMILY.IPV4_MULTICAST,
+    BGP_ADDR_FAMILY.IPV6_MULTICAST,
+    BGP_ADDR_FAMILY.IPV4_MDT
+].map(value => ({ label: ADDRESS_FAMILY_NAME[value], value }));
+
 export const isSrPolicyFamily = addressFamily =>
     [BGP_ADDR_FAMILY.IPV4_SR_POLICY, BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(Number(addressFamily));
 
@@ -120,6 +128,7 @@ export const getAddrFamilyType = (afi, safi) => {
     if (afi === 1 && safi === 2) return BGP_ADDR_FAMILY.IPV4_MULTICAST;
     if (afi === 1 && safi === 128) return BGP_ADDR_FAMILY.VPNV4;
     if (afi === 1 && safi === 4) return BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
+    if (afi === 1 && safi === 66) return BGP_ADDR_FAMILY.IPV4_MDT;
     if (afi === 1 && safi === 5) return BGP_ADDR_FAMILY.IPV4_MVPN;
     if (afi === 1 && safi === 133) return BGP_ADDR_FAMILY.IPV4_FLOWSPEC;
     if (afi === 1 && safi === 241) return BGP_ADDR_FAMILY.IPV4_QP;
@@ -218,6 +227,9 @@ export const BGP_EVENT_PAGE_ID = {
     PAGE_ID_ROUTE_EVPN: 'bgp-route-evpn-runtime',
     PAGE_ID_ROUTE_LINK_STATE: 'bgp-route-link-state-runtime',
     PAGE_ID_ROUTE_LINK_STATE_VPN: 'bgp-route-link-state-vpn-runtime',
+    PAGE_ID_ROUTE_IPV4_MULTICAST: 'bgp-route-ipv4-multicast-runtime',
+    PAGE_ID_ROUTE_IPV6_MULTICAST: 'bgp-route-ipv6-multicast-runtime',
+    PAGE_ID_ROUTE_IPV4_MDT: 'bgp-route-ipv4-mdt-runtime',
     PAGE_ID_ROUTE_IPV4_MVPN: 'bgp-route-ipv4-mvpn-runtime',
     PAGE_ID_ROUTE_IPV6_MVPN: 'bgp-route-ipv6-mvpn-runtime',
     PAGE_ID_ROUTE_IPV4_QP: 'bgp-route-ipv4-qp-runtime',

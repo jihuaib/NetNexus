@@ -514,6 +514,21 @@ const fixtures = [
         }
     }),
     withAfiSafi({
+        name: 'IPV4_MDT',
+        family: BgpConst.BGP_ADDR_FAMILY.IPV4_MDT,
+        nextHop: ipBytes('192.0.2.1'),
+        nlri: Buffer.from('800000fde800000064c0000201e8010101', 'hex'),
+        assertReach(route) {
+            assert.equal(route.length, 128);
+            assert.equal(route.rd, '65000:100');
+            assert.equal(route.originatingRouterIp, '192.0.2.1');
+            assert.equal(route.groupIp, '232.1.1.1');
+        },
+        assertUnreach(route) {
+            assert.equal(route.rawNlri, '0000fde800000064c0000201e8010101');
+        }
+    }),
+    withAfiSafi({
         name: 'IPV4_MVPN',
         family: BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN,
         nextHop: ipBytes('192.0.2.1'),
@@ -687,6 +702,17 @@ fixtures.forEach(fixture => {
     assertReachAddPath(fixture, 1000 + fixture.family);
     assertUnreachAddPath(fixture, 2000 + fixture.family);
 });
+
+for (const invalid of [
+    '780000fde800000064c0000201e80101',
+    '800000fde800000064c0000201e80101',
+    '800000fde800000064c0000201c0000202',
+    '800000fde800000064e8010101e8010102'
+]) {
+    const nlri = Buffer.from(invalid, 'hex');
+    assert.equal(parsePacketObject(mpReachUpdate(1, 66, ipBytes('192.0.2.1'), nlri)).valid, false);
+    assert.equal(parsePacketObject(mpUnreachUpdate(1, 66, nlri)).valid, false);
+}
 
 const ipv4TopLevelAddPathPacket = updatePacket([], addPathNlri(3001, ipv4Prefix(24, '203.0.250.0')));
 const ipv4TopLevelAddPathParsed = parsePacketObject(

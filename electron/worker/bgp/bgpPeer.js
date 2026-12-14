@@ -7,6 +7,7 @@ const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { isConfederation, normalizeAsPathSegmentType } = require('../../utils/bgp/bgpAsPath');
 const { extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
+const { encodeMdtNlri } = require('../../utils/bgp/addressFamily/mdt');
 const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
 
 const logger = require('../../log/logger');
@@ -719,6 +720,11 @@ class BgpPeer {
         }
         if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
             return ipToBytes(route.mpNextHop || this.session.localIp);
+        if (
+            this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
+            [BgpConst.BGP_SAFI_TYPE.SAFI_MDT, BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST].includes(this.instance.safi)
+        )
+            return ipToBytes(route.mpNextHop || this.getConfiguredIpv4NextHop());
         if (routeAttr.mrtMpNextHopBytes) return Array.from(Buffer.from(routeAttr.mrtMpNextHopBytes, 'hex'));
         if (
             [BgpConst.BGP_SAFI_TYPE.SAFI_VPN, BgpConst.BGP_SAFI_TYPE.SAFI_EVPN].includes(this.instance.safi) &&
@@ -768,6 +774,10 @@ class BgpPeer {
             case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS:
             case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN:
                 return encodeBgpLsNlri;
+            case BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST:
+                return route => this.buildIpPrefixNlri(route, false);
+            case BgpConst.BGP_SAFI_TYPE.SAFI_MDT:
+                return encodeMdtNlri;
             case BgpConst.BGP_SAFI_TYPE.SAFI_MVPN:
                 return route => this.buildMvpnNlri(route);
             case BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY:

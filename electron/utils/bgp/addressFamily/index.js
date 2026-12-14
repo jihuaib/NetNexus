@@ -28,6 +28,7 @@ const {
 } = require('./evpn');
 const { parseSrPolicyNlri } = require('./srPolicy');
 const { parseQpNlri, parseQpNextHop } = require('./qp');
+const { parseMdtNlri } = require('./mdt');
 const { parseMvpnNlri, parseMvpnNextHop } = require('./mvpn');
 
 function isVpnNlri(afi, safi) {
@@ -122,6 +123,10 @@ function parseNlriEntry(buffer, position, afi, safi, isWithdrawn = false) {
             return parseLabeledUnicastWithdrawalNlri(buffer, position, afi);
         }
         return parseLabeledUnicastNlri(buffer, position, afi);
+    }
+
+    if (afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 && safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) {
+        return parseMdtNlri(buffer, position);
     }
 
     if (isMvpnNlri(afi, safi)) {

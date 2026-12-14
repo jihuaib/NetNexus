@@ -15,6 +15,7 @@ BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试�
 - VPNv4 / VPNv6 邻居协商及带 RD、MPLS 标签的路由构造、发送和撤销。
 - EVPN 邻居协商及 Type 1–5 路由构造，支持 MPLS、VXLAN/VNI 和 SRv6 Service SID。
 - Link-State 和 Link-State VPN 邻居协商，支持生成、更新和撤销节点、链路、IPv4 / IPv6 前缀、SR Policy 候选路径和 SRv6 SID。
+- IPv4 Multicast、IPv6 Multicast 和 IPv4 MDT 的能力协商、路由生成和撤回。
 - IPv4 MVPN 和 IPv6 MVPN 路由生成和删除。
 - IPv4 / IPv6 QP 路由生成和删除。
 - IPv4 和 IPv6 SR Policy 候选路径生成、通告、更新和撤销，支持 MPLS Label 和 SRv6 SID。
@@ -297,6 +298,22 @@ VPNv6 下一跳使用 8 字节全零 RD 加 IPv6 地址，IPv4 下一跳转换�
 
 在 **Path Attributes → SR Policy 候选路径** 中设置 Preference 和名称。Segment List 支持一组按顺序排列的 IPv6 SID，例如 `2001:db8:2::1,2001:db8:1::1`，可同时填写 IPv6 Binding SID。也可改用一组 MPLS 标签，例如 `16002,16001`，此时请留空 Binding SID。路由详情和 UPDATE 报文中可以查看候选路径状态及段列表。
 
+### IPv4 / IPv6 Multicast 和 IPv4 MDT
+
+在 **BGP 配置** 和 **邻居配置** 中勾选相应地址族，并开启多协议扩展。对端也要在 OPEN 中声明相同的 AFI/SAFI。三个页签分别保存路由组，均通过 MP_REACH_NLRI 通告、MP_UNREACH_NLRI 撤回。
+
+| 路由页签 | AFI/SAFI | NLRI 示例 |
+| --- | --- | --- |
+| IPv4 Multicast | 1/2 | `192.0.2.0/24` |
+| IPv6 Multicast | 2/2 | `2001:db8:1::/48` |
+| IPv4 MDT | 1/66 | RD `65000:100`，PE Address `192.0.2.1`，MDT Group `232.1.1.1` |
+
+Multicast 用于组播反向路径检查（RPF）。在 **Prefix** 和 **Mask** 中填写到组播源的可达前缀，支持 IPv4 的 /0–32 和 IPv6 的 /0–128。
+
+IPv4 MDT 用于传统 Rosen MVPN 的默认组播分发树自动发现，见 [RFC 6037 §4.4.1](https://www.rfc-editor.org/rfc/rfc6037.html#section-4.4.1)。**PE Address** 填写 PE 的 IPv4 单播地址，**MDT Group** 填写公网组播地址（224.0.0.0–239.255.255.255）。默认按 Count 递增 PE 地址，保持 RD 和组地址不变。修改任一字段都会产生不同的 NLRI。模拟器只发送 BGP 信令，不建立 PIM 树或转发组播流量。
+
+![IPv4 MDT 路由组预览和已生成路由](images/bgp/bgp-route-ipv4-mdt.png)
+
 ### IPv4 和 IPv6 MVPN 路由
 
 **IPv4-MVPN路由** 和 **IPv6-MVPN路由** 分别管理各自地址族的路由组，均支持 Type 1–7。在 **IPv6-MVPN路由** 中，Source IP 和 Group IP 使用 IPv6 地址，例如 `2001:db8::1` 和 `ff3e::100`。要向邻居通告这些路由，在实例和邻居上启用 IPv6-MVPN（AFI 2，SAFI 5）。
@@ -373,6 +390,7 @@ IPv6 QP 路由详情：
 - VPNv4。
 - VPNv6。
 - EVPN。
+- IPv4 Multicast、IPv6 Multicast 和 IPv4 MDT。
 - IPv4 MVPN 和 IPv6 MVPN。
 - IPv4 QP。
 - IPv6 QP。
@@ -427,4 +445,4 @@ A: 操作包含路由生成与校验、SQLite 持久化，以及向已建立的�
 A: 本地路由先在一个事务中批量删除，再向已建立的邻居分批发送撤销报文，每批最多处理 2000 条，并等待发送背压解除后继续。完成提示包含撤销发送所需时间，邻居接收速度会影响耗时。没有已建立的邻居时仅清理本地路由。数据库删除失败会整体回滚，不会发送撤销报文。
 
 **Q: 是否支持所有 BGP 地址族？**  
-A: 地址族范围以当前页面列出的 IPv4/IPv6 单播、VPNv4、VPNv6、EVPN Type 1–5、IPv4/IPv6 MVPN、IPv4/IPv6 QP 为准。
+A: 地址族范围以当前页面列出的 IPv4/IPv6 单播、VPNv4、VPNv6、EVPN Type 1–5、IPv4/IPv6 Multicast、IPv4 MDT、IPv4/IPv6 MVPN、IPv4/IPv6 QP 为准。

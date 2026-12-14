@@ -1328,6 +1328,7 @@ export function getRoutePrefixFields(route, routeTypeLabel) {
     const type = Number(nlri.routeType ?? route.routeType);
     let fields = [];
     if (family === AF.L2VPN_EVPN) fields = ['routeType', ...(evpnPrefixFields[type] || [])];
+    else if (family === AF.IPV4_MDT) fields = ['originatingRouterIp', 'groupIp'];
     else if ([AF.IPV4_MVPN, AF.IPV6_MVPN].includes(family)) fields = ['routeType', ...(mvpnPrefixFields[type] || [])];
     else if (isSrPolicyFamily(family)) fields = ['distinguisher', 'color', 'endpoint'];
     else if ([AF.IPV4_QP, AF.IPV6_QP].includes(family)) fields = ['dqpn', 'dqpnBits'];
@@ -1337,6 +1338,7 @@ export function getRoutePrefixFields(route, routeTypeLabel) {
         let label = friendlyLabel(key);
         if (key === 'routeType')
             value = routeTypeLabel || nlri.routeTypeName || (Number.isInteger(type) ? `Type ${type}` : null);
+        if (family === AF.IPV4_MDT) label = key === 'groupIp' ? 'MDT Group' : 'PE Address';
         if (key === 'sourceIp' && type === 6) label = 'C-RP 地址';
         if (key === 'leafRouteKey' && nlri.leafRoute)
             value = formatRouteDetailPrefix({ ...nlri.leafRoute, afi: family === AF.IPV6_MVPN ? 2 : 1, safi: 5 });
@@ -1363,8 +1365,9 @@ export function getRouteSupplementalCards(route) {
     const rdCard = card('route-rd', '路由区分符');
     const rd = nlri.rd ?? route.rd;
     const vpn =
-        [AF.VPNV4, AF.VPNV6, AF.L2VPN_EVPN, AF.IPV4_MVPN, AF.IPV6_MVPN, AF.LINK_STATE_VPN].includes(family) ||
-        [129, 134].includes(Number(route.safi));
+        [AF.VPNV4, AF.VPNV6, AF.L2VPN_EVPN, AF.IPV4_MDT, AF.IPV4_MVPN, AF.IPV6_MVPN, AF.LINK_STATE_VPN].includes(
+            family
+        ) || [129, 134].includes(Number(route.safi));
     if (vpn || rd !== '0:0') addItem(rdCard, 'RD', rd, 'code');
     const extra = card('route-data', '路由附带字段');
     const labels = nlri.labels ?? route.labels;

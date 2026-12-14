@@ -16,8 +16,11 @@ const AF = {
     QP4: 8,
     QP6: 9,
     LABEL: 12,
+    MULTICAST4: 16,
+    MULTICAST6: 17,
     SR6: 18,
-    SR4: 19
+    SR4: 19,
+    MDT4: 20
 };
 const UINT32 = 0xffffffff;
 const MODES = ['fixed', 'increment', 'random', 'list'];
@@ -49,7 +52,7 @@ function bitsFor(config) {
             : rule?.mode === 'random'
               ? rule.min
               : (config.prefix ?? config.ip ?? config.ipPrefix);
-    return [AF.IPV6, AF.VPNV6, AF.QP6].includes(family(config)) ||
+    return [AF.IPV6, AF.VPNV6, AF.QP6, AF.MULTICAST6].includes(family(config)) ||
         (family(config) === AF.EVPN && String(first).includes(':'))
         ? 128
         : 32;
@@ -112,7 +115,11 @@ function getNlriFields(config) {
             field(key, key === 'endpoint' ? 'ip' : 'number', { modes: ['fixed', 'increment'] })
         );
     }
-    if (isMvpn(af)) {
+    if (af === AF.MDT4) {
+        add('rd', 'rd');
+        add('originatingRouterIp', 'ip', { bits: 32, label: 'PE Address' });
+        add('groupIp', 'ip', { bits: 32, label: 'MDT Group' });
+    } else if (isMvpn(af)) {
         const bits = af === AF.MVPN6 ? 128 : 32;
         if (type !== 4) add('rd', 'rd');
         if ([2, 6, 7].includes(type)) add('sourceAs', 'number', { max: UINT32 });
@@ -134,7 +141,9 @@ function getNlriFields(config) {
             prefixes();
             add('gatewayIp', 'ip', { optional: true, identity: false, bits: bitsFor(config) });
         }
-    } else if ([AF.IPV4, AF.IPV6, AF.VPNV4, AF.VPNV6, AF.QP4, AF.QP6, AF.LABEL].includes(af)) {
+    } else if (
+        [AF.IPV4, AF.IPV6, AF.VPNV4, AF.VPNV6, AF.QP4, AF.QP6, AF.LABEL, AF.MULTICAST4, AF.MULTICAST6].includes(af)
+    ) {
         prefixes();
     } else {
         invalid('addressFamily', '不支持该地址族的 NLRI 生成');
@@ -192,6 +201,7 @@ function defaultPattern(config, key) {
         if (key === 'originatingRouterIp' || (key === 'ipAddress' && present(config.ipAddress)))
             step = config.ipStep ?? 1;
     }
+    if (af === AF.MDT4 && key === 'originatingRouterIp') step = 1;
     if (isMvpn(af) && key === (type === 2 ? 'sourceAs' : [1, 4].includes(type) ? 'originatingRouterIp' : 'groupIp'))
         step = 1;
     const mode =
@@ -661,6 +671,14 @@ function buildNlriSequence(config) {
         const value = config[f.key] ?? defaults[f.key];
         return compileField(f, getNlriPattern(config, f.key), value, config, count);
     });
+    if (af === AF.MDT4) {
+        const pe = axes.find(axis => axis.key === 'originatingRouterIp');
+        const group = axes.find(axis => axis.key === 'groupIp');
+        if (pe.low < 0x01000000n || pe.high >= 0xe0000000n)
+            invalid('originatingRouterIp', 'PE Address 必须为 IPv4 单播地址');
+        if (group.low < 0xe0000000n || group.high >= 0xf0000000n)
+            invalid('groupIp', 'MDT Group 必须为 IPv4 组播地址（224.0.0.0–239.255.255.255）');
+    }
     if (af === AF.MVPN6 && Number(config.routeType) === 4) validateMvpnLeafSize(axes, count);
     if (af === AF.EVPN) validateEvpnRows(config, axes, count);
     const hasPrefix = fields.some(f => f.key === 'prefix');

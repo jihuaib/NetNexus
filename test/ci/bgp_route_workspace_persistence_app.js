@@ -36,6 +36,9 @@ const families = [
     ['Ipv6SrPolicy', 'Ipv6SrPolicy', BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY],
     ['Ipv4Qp', 'Ipv4Qp', BgpConst.BGP_ADDR_FAMILY.IPV4_QP],
     ['Ipv6Qp', 'Ipv6Qp', BgpConst.BGP_ADDR_FAMILY.IPV6_QP],
+    ['Ipv4Multicast', 'Ipv4Multicast', BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST],
+    ['Ipv6Multicast', 'Ipv6Multicast', BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST],
+    ['Ipv4Mdt', 'Ipv4Mdt', BgpConst.BGP_ADDR_FAMILY.IPV4_MDT],
     ['Ipv4Mvpn', 'Ipv4Mvpn', BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN],
     ['Ipv6Mvpn', 'Ipv6Mvpn', BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]
 ];

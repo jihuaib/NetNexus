@@ -22,6 +22,9 @@ const RouteVpnv6 = () => import('../view/bgp/RouteVpnv6.vue');
 const RouteEvpn = () => import('../view/bgp/RouteEvpn.vue');
 const RouteLinkState = () => import('../view/bgp/RouteLinkState.vue');
 const RouteLinkStateVpn = () => import('../view/bgp/RouteLinkStateVpn.vue');
+const RouteIpv4Multicast = () => import('../view/bgp/RouteIpv4Multicast.vue');
+const RouteIpv6Multicast = () => import('../view/bgp/RouteIpv6Multicast.vue');
+const RouteIpv4Mdt = () => import('../view/bgp/RouteIpv4Mdt.vue');
 const RouteIpv4Mvpn = () => import('../view/bgp/RouteIpv4Mvpn.vue');
 const RouteIpv6Mvpn = () => import('../view/bgp/RouteIpv6Mvpn.vue');
 const RouteIpv4Qp = () => import('../view/bgp/RouteIpv4Qp.vue');
@@ -276,6 +279,24 @@ const routes = [
                         meta: { keepAlive: true }
                     },
                     { path: 'route-mvpn', redirect: { name: 'RouteIpv4Mvpn' } },
+                    {
+                        path: 'route-ipv4-multicast',
+                        name: 'RouteIpv4Multicast',
+                        component: RouteIpv4Multicast,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv6-multicast',
+                        name: 'RouteIpv6Multicast',
+                        component: RouteIpv6Multicast,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv4-mdt',
+                        name: 'RouteIpv4Mdt',
+                        component: RouteIpv4Mdt,
+                        meta: { keepAlive: true }
+                    },
                     {
                         path: 'route-ipv4-mvpn',
                         name: 'RouteIpv4Mvpn',

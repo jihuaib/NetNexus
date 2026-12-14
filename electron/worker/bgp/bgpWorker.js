@@ -12,6 +12,7 @@ const WorkerMessageHandler = require('../core/workerMessageHandler');
 const BgpSession = require('./bgpSession');
 const BgpInstance = require('./bgpInstance');
 const CommonUtils = require('../../utils/commonUtils');
+const { makeMdtRouteKey } = require('../../utils/bgp/addressFamily/mdt');
 const BgpRoute = require('./bgpRoute');
 const BgpRouteSqliteStore = require('./bgpRouteSqliteStore');
 const { freezeCanonicalAttr } = require('./bgpPathAttrStore');
@@ -55,7 +56,12 @@ function formatBgpListenError(error, port, platform = process.platform) {
     return `BGP协议启动失败: ${error?.message || '未知监听错误'}`;
 }
 
+function isMulticastSafi(safi) {
+    return safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST || safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT;
+}
+
 function makeRouteLookupKey(addressFamily, route) {
+    if (addressFamily === BgpConst.BGP_ADDR_FAMILY.IPV4_MDT) return makeMdtRouteKey(route);
     if ([BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY, BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(addressFamily))
         return makeSrPolicyRouteKey(route, getAfiAndSafi(addressFamily).afi);
     if (addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV4 || addressFamily === BgpConst.BGP_ADDR_FAMILY.VPNV6) {
@@ -253,6 +259,14 @@ class BgpWorker {
             this.generateVpnEvpnRoutes.bind(this)
         );
         this.messageHandler.registerHandler(BgpConst.BGP_REQ_TYPES.DELETE_VPN_EVPN_ROUTES, this.deleteRoute.bind(this));
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.GENERATE_MULTICAST_ROUTES,
+            this.generateMulticastRoutes.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES,
+            this.deleteRoute.bind(this)
+        );
         this.messageHandler.registerHandler(
             BgpConst.BGP_REQ_TYPES.GENERATE_LINK_STATE_ROUTES,
             this.generateLinkStateRoutes.bind(this)
@@ -1264,7 +1278,12 @@ class BgpWorker {
             for (let i = 0; i < sequence.count; i++) deleteInput(sequence.at(i));
         } else if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS && config.rawNlri !== undefined) {
             deleteInput(config);
-        } else if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS || config.nlriPatterns || config.nlriRules) {
+        } else if (
+            afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
+            isMulticastSafi(safi) ||
+            config.nlriPatterns ||
+            config.nlriRules
+        ) {
             for (const route of iterateTreeRouteInputs(config)) deleteInput(route);
         } else if (isUnicastAddressFamily(addressFamily) && isAddPathGenerationEnabled(config)) {
             for (const route of iterateGeneratedUnicastRoutes(config, ipType)) deleteInput(route);
@@ -1349,7 +1368,14 @@ class BgpWorker {
         const isVpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN;
         const isEvpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN;
         const isLinkState = afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS;
-        if (!isQp && !isVpn && !isEvpn && !isLinkState && safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
+        if (
+            !isQp &&
+            !isVpn &&
+            !isEvpn &&
+            !isLinkState &&
+            !isMulticastSafi(safi) &&
+            safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
+        )
             throw new Error('当前地址族不支持专用树生成');
         const context = buildAttributeRuleContext(config, Math.random, count);
         if (!context.enabled) throw new Error('路由组必须使用树属性配置');
@@ -1360,6 +1386,8 @@ class BgpWorker {
             throw new Error('QP的MP下一跳请通过BSID节点配置');
         if ((isVpn || isEvpn) && !context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('VPN/EVPN路由需要MP Next Hop节点');
+        if (isMulticastSafi(safi) && !context.rules.some(rule => rule.type === 'mpNextHop'))
+            throw new Error('组播路由需要MP Next Hop节点');
         if (isLinkState && !context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('Link-State路由需要MP Next Hop节点');
         const inputs = iterateTreeRouteInputs(config);
@@ -1503,6 +1531,13 @@ class BgpWorker {
                 }
                 route.nlriEncoding = BgpRoute.normalizeNlriEncoding(config.nlriEncoding);
                 route.mpNextHop = BgpRoute.normalizeMpNextHop(generated.mpNextHop);
+                if (
+                    isMulticastSafi(safi) &&
+                    afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
+                    route.mpNextHop &&
+                    !net.isIPv4(route.mpNextHop)
+                )
+                    throw new Error('IPv4 组播路由需要 IPv4 MP Next Hop');
                 if (isQp) route.dqpn = generated.dqpn ?? null;
                 if (
                     isEvpn &&
@@ -1651,14 +1686,23 @@ class BgpWorker {
         }
     }
 
+    generateMulticastRoutes(messageId, config) {
+        const addressFamily = Number(config.addressFamily);
+        if (!isMulticastSafi(getAfiAndSafi(addressFamily).safi)) throw new Error('当前地址族不支持组播路由生成');
+        return this.generateMpTreeRoutes(messageId, { ...config, addressFamily, nlriEncoding: 'mpReach' });
+    }
+
     generateLinkStateRoutes(messageId, config) {
         const addressFamily = Number(config.addressFamily);
         if (![BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
             throw new Error('当前地址族不支持Link-State路由生成');
+        return this.generateMpTreeRoutes(messageId, { ...config, addressFamily });
+    }
+
+    generateMpTreeRoutes(messageId, config) {
         const hop = config.mpNextHop || config.nextHop;
         return this.generateSpecialTreeRoutes(messageId, {
             ...config,
-            addressFamily,
             count: config.count ?? 1,
             attributeRules: config.attributeRules ?? [
                 { type: 'origin', value: config.origin ?? BgpConst.BGP_ORIGIN_TYPE.IGP },
@@ -2172,6 +2216,8 @@ class BgpWorker {
                 key = BgpRoute.makeUnicastKey(route.pathId, route.rd, route.ip, route.mask);
             } else if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
                 key = makeSrPolicyRouteKey(route, instance.afi);
+            } else if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) {
+                key = makeMdtRouteKey(route);
             } else if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
                 key = makeMvpnRouteKey(route);
             } else if (

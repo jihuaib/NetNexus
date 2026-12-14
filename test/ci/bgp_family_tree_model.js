@@ -929,6 +929,40 @@ for (const profile of ['ipv4-mvpn', 'ipv6-mvpn']) {
     }
 }
 
+const mdt = createRouteGroup('ipv4-mdt', 'PEs', { count: 2 });
+const mdtPreview = getRouteNlriPreview(mdt.config);
+assert.deepEqual(
+    mdtPreview.rows.map(route => route.originatingRouterIp),
+    ['192.0.2.1', '192.0.2.2']
+);
+assert.ok(mdtPreview.rows.every(route => route.groupIp === '232.1.1.1'));
+for (const overrides of [{ rd: '65000:101' }, { groupIp: '232.1.1.2' }, { originatingRouterIp: '192.0.2.3' }]) {
+    const other = createRouteGroup('ipv4-mdt', 'other', overrides);
+    assert.equal(findRouteGroupOverlap([mdt, other], mdt.id), null);
+}
+assert.ok(findRouteGroupOverlap([mdt, createRouteGroup('ipv4-mdt')], mdt.id));
+assert.ok(validateRouteConfig({ ...mdt.config, originatingRouterIp: '224.0.0.1' }).originatingRouterIp);
+assert.ok(validateRouteConfig({ ...mdt.config, groupIp: '192.0.2.1' }).groupIp);
+assert.ok(
+    validateRouteConfig({
+        ...mdt.config,
+        groupIp: '239.255.255.255',
+        nlriPatterns: { groupIp: { mode: 'increment', step: 1 } }
+    }).groupIp
+);
+for (const [name, prefix, mask] of [
+    ['ipv4-multicast', '0.0.0.0', 32],
+    ['ipv6-multicast', '::', 128]
+]) {
+    const { config } = createRouteGroup(name, 'default', { prefix, mask: 0, count: 1 });
+    assert.deepEqual(validateRouteConfig(config), {});
+    assert.ok(validateRouteConfig({ ...config, mask: mask + 1 }).mask);
+    assert.deepEqual(
+        getRouteNlriPreview(config).rows.map(route => route.ip),
+        [prefix]
+    );
+}
+
 const ipv6Mvpn = createRouteGroup('ipv6-mvpn', 'IPv6 multicast', {
     routeType: 3,
     originatingRouterIp: '192.0.2.1',

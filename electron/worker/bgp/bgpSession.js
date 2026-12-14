@@ -10,6 +10,9 @@ const BgpInstance = require('./bgpInstance');
 
 // Families that require both local and remote MP capabilities before sending routes.
 const negotiatedFamilies = [
+    BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST,
+    BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST,
+    BgpConst.BGP_ADDR_FAMILY.IPV4_MDT,
     BgpConst.BGP_ADDR_FAMILY.VPNV4,
     BgpConst.BGP_ADDR_FAMILY.VPNV6,
     BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,

@@ -5,6 +5,7 @@ const Database = require('better-sqlite3');
 const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../const/bgpConst');
 const { getAfiAndSafi } = require('../../utils/bgp/bgpUtils');
+const { normalizeMdtRoute, makeMdtRouteKey } = require('../../utils/bgp/addressFamily/mdt');
 const BgpRoute = require('./bgpRoute');
 const { canonicalizeAttr, freezeCanonicalAttr, isImmutableCanonicalAttr } = require('./bgpPathAttrStore');
 const { resetDatabaseIfVersionChanged } = require('./bgpDatabaseVersionCheck');
@@ -71,6 +72,7 @@ const ROUTE_TABLE_FAMILY_NAMES = Object.freeze([
     'L2VPN_EVPN',
     'VPNV4',
     'VPNV6',
+    'IPV4_MDT',
     'IPV4_MVPN',
     'IPV6_MVPN',
     'IPV4_QP',
@@ -104,8 +106,8 @@ const ROUTE_TABLE_DEFINITIONS = Object.freeze(
     })
 );
 const ROUTE_TABLE_BY_FAMILY_KEY = new Map(ROUTE_TABLE_DEFINITIONS.map(definition => [definition.key, definition]));
-const SR_POLICY_TABLE_NAMES = ROUTE_TABLE_DEFINITIONS.filter(
-    def => def.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+const ADDITIVE_V7_TABLE_NAMES = ROUTE_TABLE_DEFINITIONS.filter(def =>
+    [BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY, BgpConst.BGP_SAFI_TYPE.SAFI_MDT].includes(def.safi)
 ).map(def => def.tableName);
 const ROUTE_TABLE_NAMES = new Set(ROUTE_TABLE_DEFINITIONS.map(definition => definition.tableName));
 
@@ -222,6 +224,8 @@ function deriveRouteKey(route, definition) {
         return String(route.routeKey);
     }
     if (definition?.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) return makeBgpLsRouteKey(route);
+    if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) return makeMdtRouteKey(route);
+    if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) return BgpRoute.makeKey(route.ip, route.mask);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) return makeSrPolicyRouteKey(route, definition.afi);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) return makeEvpnRouteKey(route);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) return makeVpnRouteKey(route, definition.afi);
@@ -478,6 +482,7 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
 }
 
 function managedRouteNlriIdentity(route, definition) {
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) return makeMdtRouteKey(route);
     if (definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) return makeBgpLsRouteKey(routeWithExtras(route));
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
         return makeSrPolicyRouteKey(routeWithExtras(route), definition.afi);
@@ -503,7 +508,11 @@ function managedRouteMembership(route, definition, nlriKey) {
         };
     if (
         definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
-        [BgpConst.BGP_SAFI_TYPE.SAFI_MVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(definition.safi)
+        [
+            BgpConst.BGP_SAFI_TYPE.SAFI_MDT,
+            BgpConst.BGP_SAFI_TYPE.SAFI_MVPN,
+            BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+        ].includes(definition.safi)
     ) {
         // The existing membership columns also index non-prefix NLRI identities.
         return { prefix: nlriKey ?? managedRouteNlriIdentity(route, definition), prefixLength: -1, rd: route.rd ?? '' };
@@ -562,6 +571,11 @@ function normalizeManagedRoute(input, definition) {
         canonicalAttributeJson(route.attr);
         return route;
     }
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) {
+        Object.assign(route, normalizeMdtRoute(rawRoute));
+        route.routeKey = makeMdtRouteKey(route);
+        return route;
+    }
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
         normalizeManagedMvpnRoute(route, rawRoute, definition);
         canonicalAttributeJson(route.attr);
@@ -575,6 +589,11 @@ function normalizeManagedRoute(input, definition) {
             definition.afi
         )
     );
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) {
+        route.rd = BgpRoute.normalizeRd();
+        route.routeKey = BgpRoute.makeKey(route.prefix, route.prefixLength);
+        return route;
+    }
     route.rd = canonicalRouteRd(rawRoute.rd);
     const pathId =
         rawRoute.pathId === undefined || rawRoute.pathId === null || rawRoute.pathId === ''
@@ -841,7 +860,7 @@ class BgpRouteSqliteStore {
                     const tableExists = this.db.prepare(
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
                     );
-                    const missing = SR_POLICY_TABLE_NAMES.filter(table => !tableExists.get(table));
+                    const missing = ADDITIVE_V7_TABLE_NAMES.filter(table => !tableExists.get(table));
                     for (const table of missing) this.db.exec(routeTableSchemaSql(table));
                     if (missing.length) this.validateSchema();
                     const groupColumns = this.db.pragma('table_info(bgp_route_groups)');
@@ -963,7 +982,7 @@ class BgpRouteSqliteStore {
         Object.entries(required).forEach(([table, columns]) => {
             const actual = new Set(this.db.pragma(`table_info(${table})`).map(column => column.name));
             // MRT export can read older v7 databases before the first writable open adds the new table.
-            if (this.readOnly && SR_POLICY_TABLE_NAMES.includes(table) && actual.size === 0) return;
+            if (this.readOnly && ADDITIVE_V7_TABLE_NAMES.includes(table) && actual.size === 0) return;
             columns.forEach(column => {
                 if (!actual.has(column)) {
                     throw new Error(`BGP route SQLite schema is missing ${table}.${column}`);
@@ -1368,9 +1387,11 @@ class BgpRouteSqliteStore {
                 try {
                     if (
                         definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
-                        [BgpConst.BGP_SAFI_TYPE.SAFI_EVPN, BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY].includes(
-                            definition.safi
-                        )
+                        [
+                            BgpConst.BGP_SAFI_TYPE.SAFI_MDT,
+                            BgpConst.BGP_SAFI_TYPE.SAFI_EVPN,
+                            BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
+                        ].includes(definition.safi)
                     ) {
                         collision = findPrefix.get({
                             instanceId: instance.instance_id,
@@ -1494,6 +1515,7 @@ class BgpRouteSqliteStore {
                     definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS ||
                     [
                         BgpConst.BGP_SAFI_TYPE.SAFI_QP,
+                        BgpConst.BGP_SAFI_TYPE.SAFI_MDT,
                         BgpConst.BGP_SAFI_TYPE.SAFI_MVPN,
                         BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY
                     ].includes(definition.safi)

@@ -106,6 +106,21 @@ const families = {
             ipRangeStartBit: '112'
         }
     },
+    'ipv4-multicast': {
+        title: 'IPv4 Multicast',
+        addressFamily: AF.IPV4_MULTICAST,
+        defaults: { prefix: '192.0.2.1', mask: '32', count: '10', ipStep: '1' }
+    },
+    'ipv6-multicast': {
+        title: 'IPv6 Multicast',
+        addressFamily: AF.IPV6_MULTICAST,
+        defaults: { prefix: '2001:db8::', mask: '64', count: '10', ipStep: '1' }
+    },
+    'ipv4-mdt': {
+        title: 'IPv4 MDT',
+        addressFamily: AF.IPV4_MDT,
+        defaults: { rd: '65000:100', originatingRouterIp: '192.0.2.1', groupIp: '232.1.1.1', count: '1' }
+    },
     'ipv4-mvpn': {
         title: 'IPv4-MVPN',
         addressFamily: AF.IPV4_MVPN,
@@ -159,8 +174,9 @@ const isRangeIncrementIp = config =>
     (config.nlriPatterns?.prefix?.mode ?? config.ipGenerationMode) === 'rangeIncrement';
 const IPV6_IP_START_BITS = [64, 80, 92, 96, 112];
 const isSrPolicy = config => isSrPolicyFamily(config.addressFamily);
+const isMdt = config => Number(config.addressFamily) === AF.IPV4_MDT;
 const isMvpn = config => [AF.IPV4_MVPN, AF.IPV6_MVPN].includes(Number(config.addressFamily));
-const isIpv6 = config => [AF.IPV6_UNC, AF.IPV6_QP].includes(Number(config.addressFamily));
+const isIpv6 = config => [AF.IPV6_UNC, AF.IPV6_QP, AF.IPV6_MULTICAST].includes(Number(config.addressFamily));
 const isIpv4Route = config => [AF.IPV4_UNC, AF.IPV4_LABEL_UNICAST].includes(Number(config.addressFamily));
 const isIpv4Profile = profile => ['ipv4', 'ipv4-label'].includes(profile.key);
 let sequence = 0;
@@ -221,7 +237,11 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
                 ? ['rd', 'label', 'mpNextHop'].map(type => createAttributeRule(type, normalized.addressFamily))
                 : [createAttributeRule('mpNextHop', normalized.addressFamily, normalized)]
     );
-    if (isLinkStateRoute(normalized) && !normalized.nlriRules.some(rule => rule.type === 'mpNextHop'))
+    if (
+        (isLinkStateRoute(normalized) ||
+            [AF.IPV4_MULTICAST, AF.IPV6_MULTICAST, AF.IPV4_MDT].includes(normalized.addressFamily)) &&
+        !normalized.nlriRules.some(rule => rule.type === 'mpNextHop')
+    )
         normalized.nlriRules.push(createAttributeRule('mpNextHop', normalized.addressFamily));
     if (isVpnRoute(normalized)) {
         for (const type of ['rd', 'label'])
@@ -359,7 +379,14 @@ export function getRouteSections(config, profileKey) {
         ];
     const count = field('count', 'Count', { help: '本组生成的路由总条数。各字段按同一行号取值。' });
     let fields;
-    if (isMvpn(config)) {
+    if (isMdt(config)) {
+        fields = [
+            field('rd', 'RD', { help: 'ASN:数值或 IPv4:数值。' }),
+            field('originatingRouterIp', 'PE Address', { help: '发送 MDT 报文的 PE 的 IPv4 单播地址。' }),
+            field('groupIp', 'MDT Group', { help: '默认 MDT 的公网组播地址，范围为 224.0.0.0–239.255.255.255。' }),
+            count
+        ];
+    } else if (isMvpn(config)) {
         fields = [
             field('routeType', 'Route Type', { type: 'select', options: types }),
             field('rd', 'RD', { visibleWhen: condition([1, 2, 3, 5, 6, 7]), help: 'ASN:数值或 IPv4:数值。' }),
@@ -575,6 +602,8 @@ export function validateRouteConfig(config) {
         }
     } else if (isVpnEvpnRoute(config)) {
         Object.assign(errors, validateVpnEvpnRouteConfig(config));
+    } else if (isMdt(config)) {
+        if (generationError) errors[generationError.field || 'count'] = generationError.message;
     } else if (isMvpn(config)) {
         check('routeType', () => integer(config.routeType, 1, 7), '请选择路由类型');
         for (const field of getRouteSections(config)
@@ -735,6 +764,7 @@ export function findRouteGroupOverlap(groups, groupId) {
             Number(group.config.routeType || 0) === Number(active.config.routeType || 0)
     );
     const usesFieldRules = config =>
+        isMdt(config) ||
         isMvpn(config) ||
         hasNlriPatterns(config) ||
         (config.nlriRules || []).some(rule => ['rd', 'dqpn'].includes(rule.type) && rule.mode === 'random');
@@ -879,7 +909,7 @@ export function getRouteNlriPreview(config) {
     }
 }
 export function describeRouteRange(config) {
-    if (isMvpn(config) || (!isSrPolicy(config) && hasNlriPatterns(config))) {
+    if (isMdt(config) || isMvpn(config) || (!isSrPolicy(config) && hasNlriPatterns(config))) {
         try {
             const sequence = nlriSequence.buildNlriSequence(config);
             const prefixAt = index => formatBgpRoutePrefix(sequence.at(index), config.addressFamily);
@@ -907,6 +937,7 @@ export function describeRouteRange(config) {
     }
 }
 export function describeRouteNlri(config) {
+    if (isMdt(config) && !hasNlriPatterns(config)) return formatBgpRoutePrefix(config, config.addressFamily);
     if (isLinkStateRoute(config)) return describeLinkStateNlri(config);
     if (Object.keys(config.nlriPatterns || {}).length) {
         try {
@@ -969,6 +1000,13 @@ export function getRouteResultColumns(config, rules) {
             column('weight', 'Weight', 100),
             column('bindingSid', 'Binding SID', 200),
             ...getAttributeResultColumns(config, rules).filter(column => column.key !== 'srPolicy')
+        ];
+    if (isMdt(config))
+        return [
+            column('rd', 'RD'),
+            column('originatingRouterIp', 'PE Address', 165),
+            column('groupIp', 'MDT Group', 165),
+            ...getAttributeResultColumns(config, rules)
         ];
     const primary = isMvpn(config)
         ? [

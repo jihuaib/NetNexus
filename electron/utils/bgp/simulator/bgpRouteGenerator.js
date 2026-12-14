@@ -20,6 +20,11 @@ const { buildAttributeRuleContext, getGeneratedAttributeValues } = require('./bg
 const { iterateSrPolicyRoutes } = require('./bgpSrPolicy');
 const { iterateBgpLsRouteInputs } = require('./bgpLs');
 
+const MULTICAST_FAMILIES = [
+    BgpConst.BGP_ADDR_FAMILY.IPV4_MDT,
+    BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST,
+    BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST
+];
 const MAX_QP_DQPN = 0xffffff;
 const MAX_IPV6_INT = (1n << 128n) - 1n;
 const MAX_IPV4_INT = (1n << 32n) - 1n;
@@ -609,6 +614,11 @@ function* iterateTreeRouteInputs(config, sequence) {
     const mvpn = family === IPV4_MVPN || family === IPV6_MVPN;
     if (qp) validateQpIpGenerationMode(config);
     if (Array.isArray(config.routes)) {
+        if (MULTICAST_FAMILIES.includes(family)) {
+            for (const input of config.routes)
+                yield buildNlriSequence({ ...input, addressFamily: family, count: 1 }).at(0);
+            return;
+        }
         if (vpn) yield* iterateVpnRouteInputs(config);
         else if (family === L2VPN_EVPN) yield* iterateEvpnRouteInputs(config);
         else if (mvpn) {
@@ -677,6 +687,8 @@ function collectBgpGeneratedRoutes(config, options = {}) {
         return routes;
     }
 
+    if (MULTICAST_FAMILIES.includes(addressFamily))
+        return Array.from(iterateTreeRouteInputs(config), route => ({ addressFamily, ...route }));
     if (srPolicy) return Array.from(iterateSrPolicyRoutes(config), route => ({ addressFamily, ...route }));
     if ([BgpConst.BGP_ADDR_FAMILY.LINK_STATE, BgpConst.BGP_ADDR_FAMILY.LINK_STATE_VPN].includes(addressFamily))
         return Array.from(iterateTreeRouteInputs(config), route => ({ addressFamily, ...route }));

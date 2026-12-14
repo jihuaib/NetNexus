@@ -71,6 +71,24 @@ class BgpApp {
                 BgpConst.BGP_REQ_TYPES.DELETE_LINK_STATE_ROUTES
             ],
             [
+                'Ipv4Multicast',
+                BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST,
+                BgpConst.BGP_REQ_TYPES.GENERATE_MULTICAST_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES
+            ],
+            [
+                'Ipv6Multicast',
+                BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST,
+                BgpConst.BGP_REQ_TYPES.GENERATE_MULTICAST_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES
+            ],
+            [
+                'Ipv4Mdt',
+                BgpConst.BGP_ADDR_FAMILY.IPV4_MDT,
+                BgpConst.BGP_REQ_TYPES.GENERATE_MULTICAST_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES
+            ],
+            [
                 'Ipv6Mvpn',
                 BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN,
                 BgpConst.BGP_REQ_TYPES.GENERATE_IPV6_MVPN_ROUTES,
@@ -511,6 +529,12 @@ class BgpApp {
                 return this.ipv6UNCRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST:
                 return this.ipv4LabelRouteConfigFileKey;
+            case BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST:
+                return 'ipv4-multicast-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST:
+                return 'ipv6-multicast-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.IPV4_MDT:
+                return 'ipv4-mdt-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
                 return this.ipv4MvpnRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN:
@@ -538,6 +562,9 @@ class BgpApp {
             [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: 'ipv6-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_QP]: 'ipv4-qp-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_QP]: 'ipv6-qp-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST]: 'ipv4-multicast-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST]: 'ipv6-multicast-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_MDT]: 'ipv4-mdt-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: 'ipv4-mvpn-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]: 'ipv6-mvpn-route-workspace'
         }[addressFamily];

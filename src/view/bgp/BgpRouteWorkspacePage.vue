@@ -299,6 +299,30 @@
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_QP,
             routeLabel: 'IPv6-QP'
         },
+        'ipv4-multicast': {
+            load: 'loadIpv4MulticastRouteConfig',
+            save: 'saveIpv4MulticastRouteConfig',
+            generate: 'generateIpv4MulticastRoutes',
+            delete: 'deleteIpv4MulticastRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_MULTICAST,
+            routeLabel: 'IPv4 Multicast'
+        },
+        'ipv6-multicast': {
+            load: 'loadIpv6MulticastRouteConfig',
+            save: 'saveIpv6MulticastRouteConfig',
+            generate: 'generateIpv6MulticastRoutes',
+            delete: 'deleteIpv6MulticastRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_MULTICAST,
+            routeLabel: 'IPv6 Multicast'
+        },
+        'ipv4-mdt': {
+            load: 'loadIpv4MdtRouteConfig',
+            save: 'saveIpv4MdtRouteConfig',
+            generate: 'generateIpv4MdtRoutes',
+            delete: 'deleteIpv4MdtRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_MDT,
+            routeLabel: 'IPv4 MDT'
+        },
         'ipv4-mvpn': {
             load: 'loadIpv4MvpnRouteConfig',
             save: 'saveIpv4MvpnRouteConfig',
@@ -322,6 +346,7 @@
     const generateButtonTestId = api.generateButtonTestId || `${testPrefix}-generate-routes-button`;
     const isSrPolicy = isSrPolicyFamily(profile.addressFamily);
     const isLinkState = isLinkStateRoute(profile);
+    const isMdt = profile.addressFamily === BGP_ADDR_FAMILY.IPV4_MDT;
     const isMvpn = [BGP_ADDR_FAMILY.IPV4_MVPN, BGP_ADDR_FAMILY.IPV6_MVPN].includes(profile.addressFamily);
     const isQp = [BGP_ADDR_FAMILY.IPV4_QP, BGP_ADDR_FAMILY.IPV6_QP].includes(profile.addressFamily);
     const initialWorkspace = restoreRouteWorkspace(profile, null);
@@ -447,6 +472,7 @@
                 ip: route.ip,
                 mask: route.mask
             };
+        if (isMdt) return { rd: route.rd, originatingRouterIp: route.originatingRouterIp, groupIp: route.groupIp };
         if (isMvpn)
             return {
                 rd: route.rd,
@@ -743,7 +769,7 @@
                 ...routeIdentity(route),
                 addressFamily: route.addressFamily || displayAddressFamily.value,
                 count: 1,
-                ...(isMvpn || isSrPolicy || isLinkState || profile.key === 'evpn'
+                ...(isMdt || isMvpn || isSrPolicy || isLinkState || profile.key === 'evpn'
                     ? {}
                     : { prefix: route.ip, mask: Number(route.mask) }),
                 ...(isQp ? { startDqpn: route.dqpn, bsid: route.nextHop || '' } : {})

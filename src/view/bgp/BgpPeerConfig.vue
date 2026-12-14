@@ -755,6 +755,7 @@
     import { notify } from '../../utils/notify';
     import {
         BGP_ADDR_FAMILY,
+        MULTICAST_FAMILY_OPTIONS,
         BGP_PEER_TYPE,
         BGP_EVENT_PAGE_ID,
         BGP_RUNTIME_CHANGED_EVENT,
@@ -840,6 +841,7 @@
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
         { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
         { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
+        ...MULTICAST_FAMILY_OPTIONS,
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -857,6 +859,7 @@
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
         { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
         { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
+        ...MULTICAST_FAMILY_OPTIONS,
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -1096,6 +1099,7 @@
     const ipv4SrPolicyPeerList = ref([]);
     const ipv6SrPolicyPeerList = ref([]);
     const peerListByFamily = {
+        ...Object.fromEntries(MULTICAST_FAMILY_OPTIONS.map(({ value }) => [value, ref([])])),
         [BGP_ADDR_FAMILY.IPV4_SR_POLICY]: ipv4SrPolicyPeerList,
         [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: ipv6SrPolicyPeerList,
         [BGP_ADDR_FAMILY.IPV4_UNC]: ipv4UncPeerList,
@@ -1118,7 +1122,12 @@
         { family: BGP_ADDR_FAMILY.LINK_STATE, label: 'Link-State', peers: linkStatePeerList.value },
         { family: BGP_ADDR_FAMILY.LINK_STATE_VPN, label: 'Link-State VPN', peers: linkStateVpnPeerList.value },
         { family: BGP_ADDR_FAMILY.IPV4_SR_POLICY, label: 'IPv4 SR Policy', peers: ipv4SrPolicyPeerList.value },
-        { family: BGP_ADDR_FAMILY.IPV6_SR_POLICY, label: 'IPv6 SR Policy', peers: ipv6SrPolicyPeerList.value }
+        { family: BGP_ADDR_FAMILY.IPV6_SR_POLICY, label: 'IPv6 SR Policy', peers: ipv6SrPolicyPeerList.value },
+        ...MULTICAST_FAMILY_OPTIONS.map(({ value: family, label }) => ({
+            family,
+            label,
+            peers: peerListByFamily[family].value
+        }))
     ]);
     const peerLists = Object.values(peerListByFamily);
     const rawPacketVisible = ref(false);

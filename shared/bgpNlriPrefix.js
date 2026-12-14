@@ -21,6 +21,10 @@ function formatEvpnPrefix(route, includeRd = true) {
     }
 }
 
+function formatMdtPrefix({ rd, originatingRouterIp, groupIp }) {
+    return [rd, originatingRouterIp, groupIp].filter(Boolean).join(' · ');
+}
+
 function formatSrPolicyPrefix({ distinguisher, color, endpoint }) {
     return `sr-policy:${distinguisher}:${color}:${endpoint}`;
 }
@@ -135,6 +139,11 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
                 ? formatSrPolicyPrefix({ ...fields, endpoint: canonicalIp(fields.endpoint) })
                 : explicit?.trim() || fallback;
         }
+        if (family === AF.IPV4_MDT) {
+            const fields = route.nlriDetail || route;
+            if (fields.originatingRouterIp && fields.groupIp) return formatMdtPrefix(fields);
+            return prefixText(explicit?.trim() || fallback);
+        }
         if ([AF.IPV4_MVPN, AF.IPV6_MVPN].includes(family)) {
             const type = Number(nlri.routeType ?? route.routeType);
             const oldText = explicit?.trim() || fallback;
@@ -181,4 +190,4 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
     };
 }
 
-module.exports = { formatEvpnPrefix, formatSrPolicyPrefix, createRoutePrefixFormatter };
+module.exports = { formatEvpnPrefix, formatMdtPrefix, formatSrPolicyPrefix, createRoutePrefixFormatter };

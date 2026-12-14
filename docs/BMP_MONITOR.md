@@ -28,7 +28,7 @@ BMP 监控器用于接收路由器或测试客户端发送的 BMP 数据，并�
 - BGP session 列表和 session RIB 路由列表。
 - Loc-RIB instance 列表和 Loc-RIB 路由列表。
 - BMP 路由按 AFI/SAFI 归类到页面地址组。
-- IPv4 / IPv6 单播、VPN、Label Unicast、MVPN、FlowSpec、QP、L2VPN EVPN、BGP-LS、BGP-LS VPN 地址组解析。
+- IPv4 / IPv6 单播和组播、IPv4 MDT、VPN、Label Unicast、MVPN、FlowSpec、QP、L2VPN EVPN、BGP-LS、BGP-LS VPN 地址组解析。
 - 路由状态过滤：active、stale、all。
 - 前缀关键字过滤。
 - 路由详情查询。
@@ -42,7 +42,7 @@ BMP 监控器用于接收路由器或测试客户端发送的 BMP 数据，并�
 
 核心亮点：
 
-- 多地址组覆盖：BMP Route Monitoring 和 Loc-RIB 可识别 IPv4-UNC、IPv6-UNC、VPNv4、VPNv6、IPv4/IPv6 Label Unicast、IPv4/IPv6 MVPN、IPv4/IPv6 FlowSpec、IPv4/IPv6 QP、L2VPN EVPN、BGP-LS 和 BGP-LS VPN。
+- 多地址组覆盖：BMP Route Monitoring 和 Loc-RIB 可识别 IPv4-UNC、IPv6-UNC、VPNv4、VPNv6、IPv4/IPv6 Label Unicast、IPv4/IPv6 Multicast、IPv4 MDT、IPv4/IPv6 MVPN、IPv4/IPv6 FlowSpec、IPv4/IPv6 QP、L2VPN EVPN、BGP-LS 和 BGP-LS VPN。
 - Add-Path 友好：路由 key 和列表字段包含 `pathId`，同一 RD、前缀、掩码下的多路径可以分开查看。
 - BMPv4 TLV：支持 draft-19 / draft-20 切换，Route Monitoring、Statistics Report 和 Path Marking TLV 可在列表或详情中查看。
 - Loc-RIB instance：Local-RIB 按 instance 维度拆分，便于查看不同路由表实例的路由与统计项。

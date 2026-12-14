@@ -392,6 +392,12 @@ function checkValue(rule, value, definition, config = {}) {
         const address = ipNumber(value);
         if (
             rule.type === 'mpNextHop' &&
+            [BGP_ADDR_FAMILY.IPV4_MULTICAST, BGP_ADDR_FAMILY.IPV4_MDT].includes(Number(config.addressFamily)) &&
+            address.bits !== 32
+        )
+            throw new Error('IPv4 组播路由需要 IPv4 MP Next Hop');
+        if (
+            rule.type === 'mpNextHop' &&
             config.encapsulationType === 'srv6' &&
             Number(config.addressFamily) === BGP_ADDR_FAMILY.L2VPN_EVPN &&
             address.bits !== 128

@@ -29,6 +29,18 @@ const ADDRESS_FAMILY_CAPS = {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST
     },
+    'ipv4-multicast': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST
+    },
+    'ipv6-multicast': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST
+    },
+    'ipv4-mdt': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_MDT
+    },
     'ipv4-mvpn': {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_MVPN

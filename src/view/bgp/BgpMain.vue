@@ -19,6 +19,9 @@
                 <nn-tab-pane key="route-ipv6-mvpn" tab="IPv6-MVPN路由" />
                 <nn-tab-pane key="route-ipv4-qp" tab="IPv4 QP路由" />
                 <nn-tab-pane key="route-ipv6-qp" tab="IPv6 QP路由" />
+                <nn-tab-pane key="route-ipv4-multicast" tab="IPv4 Multicast路由" />
+                <nn-tab-pane key="route-ipv6-multicast" tab="IPv6 Multicast路由" />
+                <nn-tab-pane key="route-ipv4-mdt" tab="IPv4 MDT路由" />
             </nn-tabs>
         </div>
 
@@ -60,7 +63,10 @@
         'route-ipv4-mvpn',
         'route-ipv6-mvpn',
         'route-ipv4-qp',
-        'route-ipv6-qp'
+        'route-ipv6-qp',
+        'route-ipv4-multicast',
+        'route-ipv6-multicast',
+        'route-ipv4-mdt'
     ]);
 
     const handleTabChange = key => {

@@ -453,8 +453,8 @@
             "section": "nlri",
             "editorSection": "attributes",
             "requiresMpReach": true,
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 14, 15, 18, 19],
-            "requiredAddressFamilies": [14, 15],
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 14, 15, 16, 17, 18, 19, 20],
+            "requiredAddressFamilies": [14, 15, 16, 17, 20],
             "familyDefaults": {
                 "7": {
                     "value": "2001:db8::1",
@@ -462,7 +462,16 @@
                     "min": "2001:db8::1",
                     "max": "2001:db8::ffff",
                     "values": ["2001:db8::1", "2001:db8::2"]
-                }
+                },
+                "16": { "values": ["192.0.2.1", "192.0.2.2"] },
+                "17": {
+                    "value": "2001:db8::1",
+                    "start": "2001:db8::1",
+                    "min": "2001:db8::1",
+                    "max": "2001:db8::ffff",
+                    "values": ["2001:db8::1", "2001:db8::2"]
+                },
+                "20": { "values": ["192.0.2.1", "192.0.2.2"] }
             },
             "contextDefaults": [
                 {
@@ -2219,6 +2228,7 @@
                 "5": { "endpointBehavior": 18 },
                 "7": { "endpointBehavior": 18 },
                 "9": { "endpointBehavior": 18 },
+                "17": { "endpointBehavior": 18 },
                 "18": { "endpointBehavior": 18 }
             },
             "default": {
@@ -2341,7 +2351,7 @@
             "valueType": "srPolicy",
             "label": "Tunnel Encapsulation",
             "description": "使用 SR Policy 隧道（Type 15）生成 Tunnel Encapsulation 属性（Type 23）。",
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15],
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 20],
             "defaultNode": false,
             "repeatable": false,
             "modes": ["fixed"],
@@ -2353,7 +2363,8 @@
                 "2": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
                 "5": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
                 "7": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
-                "9": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } }
+                "9": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
+                "17": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } }
             },
             "summary": { "fixed": "SR Policy · {value.segments.length} 个段" },
             "resultColumn": { "title": "Tunnel Encapsulation", "key": "srPolicy", "width": 260 }

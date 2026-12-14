@@ -193,6 +193,17 @@ const cases = [
         })
     },
     {
+        name: 'IPv4 MDT',
+        afi: AFI.AFI_IPV4,
+        safi: SAFI.SAFI_MDT,
+        pair: parseNlriPair({
+            afi: AFI.AFI_IPV4,
+            safi: SAFI.SAFI_MDT,
+            nlri: Buffer.from('800000fde800000064c0000201e8010101', 'hex'),
+            nextHop: ipBytes('192.0.2.1')
+        })
+    },
+    {
         name: 'IPv4 multicast ADD-PATH',
         afi: AFI.AFI_IPV4,
         safi: SAFI.SAFI_MULTICAST,

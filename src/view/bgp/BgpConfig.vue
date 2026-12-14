@@ -130,6 +130,7 @@
     import EventBus from '../../utils/eventBus';
     import {
         BGP_ADDR_FAMILY,
+        MULTICAST_FAMILY_OPTIONS,
         BGP_EVENT_PAGE_ID,
         BGP_RUNTIME_CHANGED_EVENT,
         DEFAULT_VALUES
@@ -153,6 +154,7 @@
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
         { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
         { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
+        ...MULTICAST_FAMILY_OPTIONS,
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },

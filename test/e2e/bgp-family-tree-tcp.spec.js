@@ -1,5 +1,6 @@
 const { test, expect } = require('../../scripts/e2e-support/electron-test');
 const { BgpE2eController, getBrowserMockScript } = require('../../scripts/e2e-support');
+const { selectTabsItem } = require('../../scripts/e2e-support/page-test-helper');
 const BgpConst = require('../../electron/const/bgpConst');
 const ipaddr = require('ipaddr.js');
 
@@ -150,6 +151,55 @@ test.describe('BGP family trees over actual TCP', () => {
     test.afterEach(async () => {
         if (controller) await controller.cleanup();
     });
+
+    for (const [family, clientFamily, label, afi, safi, sample] of [
+        [AF.IPV4_MULTICAST, 'ipv4-multicast', 'IPv4 Multicast', 1, 2, '192.0.2.2'],
+        [AF.IPV6_MULTICAST, 'ipv6-multicast', 'IPv6 Multicast', 2, 2, '2001:db8:0:1::'],
+        [AF.IPV4_MDT, 'ipv4-mdt', 'IPv4 MDT', 1, 66, '232.1.1.1']
+    ]) {
+        test(label + ' negotiates and withdraws multicast routes over TCP', async ({ page }) => {
+            await page.setViewportSize({ width: 1640, height: 960 });
+            controller.setBgpPort(await BgpE2eController.getFreePort());
+            const selectFamily = async testId => {
+                await page.getByTestId(testId).click();
+                await page.getByRole('option', { name: label, exact: true }).click();
+                await page.keyboard.press('Escape');
+            };
+            await page.getByTestId('bgp-local-as-input').fill('65000');
+            await selectFamily('bgp-address-family-select');
+            await page.getByTestId('bgp-start-button').click();
+            await expect(page.getByTestId('bgp-stop-button')).toBeEnabled();
+            await page.getByRole('tab', { name: '邻居配置', exact: true }).click();
+            await page.getByTestId('bgp-ipv4-peer-ip-input').fill('127.0.0.1');
+            await page.getByTestId('bgp-ipv4-peer-as-input').fill('65000');
+            await selectFamily('bgp-ipv4-peer-address-family-select');
+            await page.getByTestId('bgp-config-ipv4-peer-button').click();
+            await selectTabsItem(page, page.locator('.bgp-peer-info-tabs'), label + '邻居');
+            const peers = page.getByTestId('bgp-' + clientFamily + '-peer-table');
+            await expect(peers).toContainText('127.0.0.1');
+            await controller.startMockClient({ localAs: 65000, addressFamilies: [clientFamily] });
+            await expect(peers).toContainText('Established');
+            const open = await controller.waitForClientEvent('received-packet', packet => packet.type === 1);
+            expect(open.capabilities).toContainEqual(expect.objectContaining({ code: 1, afi, safi }));
+            await selectTabsItem(page, page.locator('.fixed-tabs'), label + '路由');
+            const control = name => page.getByTestId('bgp-' + clientFamily + '-' + name);
+            await expect(control('generate-routes-button')).toBeEnabled();
+            const group = await control('route-workspace').getAttribute('data-active-group-id');
+            await control('tree-nlri-' + group).click();
+            await control('route-count-input').fill('2');
+            await expect(control('nlri-preview')).toContainText(sample);
+            const mark = controller.getClientUpdates().length;
+            await control('generate-routes-button').click();
+            await announced(controller, mark, afi, safi, 2);
+            await expect(control('route-table')).toContainText(sample);
+            await closeToasts(page);
+            await page.screenshot({ path: test.info().outputPath(clientFamily + '.png'), fullPage: true });
+            await control('tree-group-' + group).click({ button: 'right' });
+            await control('withdraw-group-button').click();
+            await withdrawn(controller, mark, afi, safi, 2);
+            expect((await snapshot(controller, family)).total).toBe(0);
+        });
+    }
 
     test('Link-State negotiates from the peer form and updates numbered links in place', async ({ page }) => {
         await page.setViewportSize({ width: 1640, height: 960 });

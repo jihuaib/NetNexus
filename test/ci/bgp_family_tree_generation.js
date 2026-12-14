@@ -57,6 +57,8 @@ function fixture(dbPath, addressFamily) {
         [safiType.SAFI_UNICAST]: 'generateRoutes',
         [safiType.SAFI_LABEL_UNICAST]: 'generateRoutes',
         [safiType.SAFI_QP]: 'generateQpRoutes',
+        [safiType.SAFI_MULTICAST]: 'generateMulticastRoutes',
+        [safiType.SAFI_MDT]: 'generateMulticastRoutes',
         [safiType.SAFI_MVPN]: 'generateMvpnRoutes',
         [safiType.SAFI_VPN]: 'generateVpnEvpnRoutes',
         [safiType.SAFI_EVPN]: 'generateVpnEvpnRoutes',
@@ -170,6 +172,56 @@ async function testCommonTunnelAttributes(directory) {
     assert.throws(() => compile([]), /段/);
     assert.throws(() => compile([16000, '2001:db8::1']), /段/);
     assert.throws(() => compile([16000], [16001]), /重复/);
+}
+
+async function testMulticast(directory) {
+    const mdt = { rd: '65000:100', originatingRouterIp: '192.0.2.1', groupIp: '232.1.1.1' };
+    for (const [addressFamily, afi, safi, fields, wire] of [
+        [family.IPV4_MULTICAST, 1, 2, { prefix: '192.0.2.5', mask: 24 }, '18c0000218c00003'],
+        [family.IPV6_MULTICAST, 2, 2, { prefix: '2001:db8::1', mask: 48 }, '3020010db800003020010db80001'],
+        [family.IPV4_MDT, 1, 66, mdt, '800000fde800000064c0000201e8010101800000fde800000064c0000202e8010101']
+    ]) {
+        const dbPath = path.join(directory, 'multicast-' + addressFamily + '.sqlite');
+        let f = fixture(dbPath, addressFamily);
+        const config = { ...fields, count: 2, nlriRules: [{ type: 'mpNextHop', mode: 'auto' }] };
+        try {
+            await f.generate('multicast', config);
+            const [reach] = attrs(f, type.MP_REACH_NLRI);
+            assert.equal(reach.mpReach.afi, afi);
+            assert.equal(reach.mpReach.safi, safi);
+            assert.equal(reach.value[3], afi === 2 ? 16 : 4);
+            assert.equal(rawReached(f)[0].toString('hex'), wire);
+            assert.equal(reached(f).length, 2);
+            f.store.close();
+            f = fixture(dbPath, addressFamily);
+            f.peer.sendRoute();
+            assert.equal(rawReached(f)[0].toString('hex'), wire);
+            const row = f.rows()[0];
+            f.worker.getRouteDetail('detail', { addressFamily, route: row });
+            const detail = f.responses.at(-1);
+            if (safi === 66) {
+                assert.equal(detail.groupIp, mdt.groupIp);
+                await f.generate('another-group', { ...config, groupIp: '232.1.1.2' });
+                assert.equal(f.rows().length, 4);
+                await f.worker.withdrawRouteGroup('remove', { groupId: 'another-group' });
+            } else {
+                assert.equal(detail.ip, reached(f)[0].prefix);
+                assert.equal(detail.mask, fields.mask);
+            }
+            f.sent.length = 0;
+            f.worker.deleteRoute('delete', { ...detail, addressFamily, prefix: detail.ip, count: 1 });
+            assert.equal(f.rows().length, 1);
+            await f.worker.withdrawRouteGroup('clear', { groupId: 'multicast' });
+            assert.equal(f.rows().length, 0);
+            assert.equal(withdrawn(f).length, 2);
+            assert.equal(
+                Buffer.concat(attrs(f, type.MP_UNREACH_NLRI).map(attr => attr.value.subarray(3))).toString('hex'),
+                wire
+            );
+        } finally {
+            f.store.close();
+        }
+    }
 }
 
 async function testPrefixStep(directory, addressFamily) {
@@ -751,13 +803,14 @@ async function main() {
         assert.ok(samples[0] >= 0 && samples[0] <= 0xffffff);
         for (const addressFamily of [family.IPV4_UNC, family.IPV4_LABEL_UNICAST, family.IPV6_UNC])
             await testPrefixStep(directory, addressFamily);
+        await testMulticast(directory);
         await testIpv6(directory);
         await testQp(directory, family.IPV4_QP);
         await testQp(directory, family.IPV6_QP);
         await testMvpn(directory, family.IPV4_MVPN);
         await testMvpn(directory, family.IPV6_MVPN);
         console.log(
-            'IPv6, QP, and MVPN tree generation, ordered wire attributes, node absence, atomic snapshots, ownership, SQLite replay, paging, and actual NLRI withdrawals passed'
+            'IPv6, multicast, MDT, QP, and MVPN tree generation, ordered wire attributes, node absence, atomic snapshots, ownership, SQLite replay, paging, and actual NLRI withdrawals passed'
         );
     } finally {
         fs.rmSync(directory, { recursive: true, force: true });

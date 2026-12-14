@@ -102,6 +102,8 @@ function getBgpSafiName(safi, fallback = `Unknown (${safi})`) {
             return 'Multicast';
         case BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST:
             return 'Labeled Unicast';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_MDT:
+            return 'MDT';
         case BgpConst.BGP_SAFI_TYPE.SAFI_MVPN:
             return 'MVPN';
         case BgpConst.BGP_SAFI_TYPE.SAFI_ENCAP:
@@ -395,6 +397,9 @@ function getAddrFamilyType(afi, safi) {
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
             }
+            if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) {
+                addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_MDT;
+            }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN;
             }
@@ -492,6 +497,10 @@ function getAfiAndSafi(addrFamily) {
         case BgpConst.BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST:
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV6;
             safi = BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST;
+            break;
+        case BgpConst.BGP_ADDR_FAMILY.IPV4_MDT:
+            afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
+            safi = BgpConst.BGP_SAFI_TYPE.SAFI_MDT;
             break;
         case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
