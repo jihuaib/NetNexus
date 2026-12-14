@@ -110,18 +110,25 @@ function normalizeNetworkAddress(address, prefixLength) {
 }
 
 function getRouteNetwork(route) {
-    const rawIp = route?.ip;
-    const rawMask = route?.mask;
-    const prefixLength = Number(rawMask);
-    if (!ipaddr.isValid(String(rawIp || '')) || !Number.isInteger(prefixLength)) {
+    const ip = String(route?.ip || '');
+    const prefixLength = Number(route?.mask);
+    if (!ip || !Number.isInteger(prefixLength)) {
         return null;
     }
-    const address = ipaddr.parse(String(rawIp));
+    let address;
+    try {
+        address = ip.includes(':') ? ipaddr.IPv6.parse(ip) : ipaddr.IPv4.parse(ip);
+    } catch {
+        return null;
+    }
     const maxLength = address.kind() === 'ipv4' ? 32 : 128;
     if (prefixLength < 0 || prefixLength > maxLength) {
         return null;
     }
-    const network = normalizeNetworkAddress(address, prefixLength);
+    const network =
+        prefixLength === maxLength && !address.zoneId
+            ? address.toString()
+            : normalizeNetworkAddress(address, prefixLength);
     return {
         address,
         family: address.kind(),
@@ -166,16 +173,12 @@ function getRouteIdentity(route) {
     return baseIdentity;
 }
 
-function getRouteLensQuery(route) {
-    return getRouteIdentity(route);
-}
-
-function makeNlriKey(route, vrfTableNames = []) {
+function makeNlriKey(route, vrfTableNames, identity) {
     const rd = route?.nlriDetail?.rd || route?.rd || '0:0';
     const dqpn = route?.nlriDetail?.dqpn ?? route?.dqpn ?? '';
     const routeType = route?.nlriDetail?.routeType ?? route?.routeType ?? '';
     const vrf = vrfTableNames.map(normalizedText).sort().join(',') || '-';
-    return [route?.afi ?? '', route?.safi ?? '', rd, vrf, getRouteIdentity(route), dqpn, routeType].join('|');
+    return [route?.afi ?? '', route?.safi ?? '', rd, vrf, identity, dqpn, routeType].join('|');
 }
 
 function getVrfNames(route, owner) {
@@ -249,7 +252,8 @@ function makeEntry({ client, ownerKey, owner, peer, stage, ribType, route, sourc
     const af = routeInfo.addrFamilyType ?? getAddrFamilyType(afi, safi);
     const afLabel = `${getBgpAfiName(afi)} ${getBgpSafiName(safi)}`;
     const vrfTableNames = getVrfNames(routeInfo, owner);
-    const nlriKey = makeNlriKey(routeInfo, vrfTableNames);
+    const identity = getRouteIdentity(routeInfo);
+    const nlriKey = makeNlriKey(routeInfo, vrfTableNames, identity);
     return {
         stage,
         ribType,
@@ -262,7 +266,7 @@ function makeEntry({ client, ownerKey, owner, peer, stage, ribType, route, sourc
         afLabel,
         nlriKey,
         displayPrefix: formatBgpRoutePrefix(routeInfo),
-        routeLensQuery: getRouteLensQuery(routeInfo),
+        routeLensQuery: identity,
         vrfTableNames,
         route: retainFullRoute ? route : makeRetainedRoute(routeInfo),
         sourceKey: sourceKey || null

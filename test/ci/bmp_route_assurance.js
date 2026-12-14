@@ -4,7 +4,7 @@ const BgpConst = require('../../electron/const/bgpConst');
 const BmpBgpSession = require('../../electron/worker/bmp/bmpBgpSession');
 const BmpBgpInstance = require('../../electron/worker/bmp/bmpBgpInstance');
 const BmpBgpRoute = require('../../electron/worker/bmp/bmpBgpRoute');
-const { buildBmpRouteAssurance } = require('../../electron/utils/bmp/bmpRouteAssurance');
+const { buildBmpRouteAssurance, makeRouteAssuranceEntry } = require('../../electron/utils/bmp/bmpRouteAssurance');
 
 const clientInfo = {
     localIp: '127.0.0.1',
@@ -297,6 +297,24 @@ function makePlainRoute(info) {
             routeKey: info.routeKey || `${info.pathId || 0}|${info.rd || '0:0'}|${info.ip}|${info.mask}`
         })
     };
+}
+
+for (const [afi, ip, mask, expected] of [
+    [1, '192.0.2.15', 32, '192.0.2.15/32'],
+    [2, '2001:0DB8:0:0:0:0:0:1', 128, '2001:db8::1/128'],
+    [1, '192.0.2.15', 24, '192.0.2.0/24'],
+    [2, '2001:db8::1', 64, '2001:db8::/64'],
+    [1, '192.0.2.256', 32, '192.0.2.256']
+]) {
+    const entry = makeRouteAssuranceEntry({
+        clientKey: 'plain-client',
+        ownerKey: 'plain-peer',
+        ribType: BmpConst.BMP_BGP_RIB_TYPE.PRE_ADJ_RIB_IN,
+        route: makePlainRoute({ afi, safi: 1, ip, mask })
+    });
+    assert.equal(entry.routeLensQuery, expected);
+    assert.equal(entry.nlriKey, `${afi}|1|0:0|-|${expected}||`);
+    assert.equal(entry.displayPrefix, expected);
 }
 
 function makePlainBmpSession(sessionDefinitions) {

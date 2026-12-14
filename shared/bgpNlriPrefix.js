@@ -54,7 +54,10 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
         const length = Number(mask);
         if (!present(mask) || !Number.isInteger(length) || length < 0 || length > (ipv6 ? 128 : 32))
             return canonicalIp(ip);
-        const network = (ipv6 ? ipaddr.IPv6 : ipaddr.IPv4).networkAddressFromCIDR(`${ip}/${length}`);
+        const network =
+            length === (ipv6 ? 128 : 32) && !address.zoneId
+                ? address
+                : (ipv6 ? ipaddr.IPv6 : ipaddr.IPv4).networkAddressFromCIDR(`${ip}/${length}`);
         return `${ipv6 ? network.toRFC5952String() : network.toString()}/${length}`;
     }
 
