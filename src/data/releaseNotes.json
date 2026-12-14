@@ -1,11 +1,30 @@
 {
     "5.0.9": {
-        "summary": "临时版本。",
+        "summary": "新增 HWTACACS+ 服务器，扩展 BGP 组播、BGP-LS 和 SR Policy 路由模拟能力，完善 BMP 路由详情并加快大规模路由聚合。",
         "sections": [
             {
-                "title": "临时版本",
+                "title": "BGP",
                 "items": [
-                    "临时版本。"
+                    "新增 IPv4 MDT、IPv4 Multicast 和 IPv6 Multicast 地址族，支持邻居能力协商、批量生成、通告和撤销路由。",
+                    "支持 BGP-LS 和 BGP-LS VPN，可模拟节点、链路、IPv4 和 IPv6 前缀、SR Policy 候选路径及 SRv6 SID。",
+                    "新增 IPv4 和 IPv6 SR Policy 路由。各路由页均可配置 SRv6 Prefix-SID 和 SR Policy 隧道封装属性，支持 MPLS 标签与 SRv6 SID。",
+                    "统一各地址族的 NLRI 编辑和预览，扩展 AS_PATH 与 Community 属性配置，在小窗口中也能查看预览并操作路由。",
+                    "修复建立会话时四字节 AS 号丢失的问题，双方协商 AS4 后按实际 AS 号判断 iBGP 和 eBGP。"
+                ]
+            },
+            {
+                "title": "BMP",
+                "items": [
+                    "Route Monitoring 和 Loc-RIB 支持 IPv4 MDT、IPv4 和 IPv6 组播路由。路由列表与 BGP 模拟器采用一致的前缀格式，详情中可分别查看 NLRI 字段和路径属性。",
+                    "路由详情显示常用 Community 的名称与含义，并解析 Route Target、Color、链路带宽和 EVPN 等扩展团体。",
+                    "减少路由分析中重复的标识计算和地址解析，加快百万级路径的首次聚合。"
+                ]
+            },
+            {
+                "title": "HWTACACS+",
+                "items": [
+                    "新增面向华为设备联调的 HWTACACS+ 服务器，支持 ASCII、PAP 和 CHAP 认证、按用户配置命令授权规则及计费。",
+                    "支持 IPv4 和 IPv6 监听、按客户端设置共享密钥，可实时查看请求日志、报文详情和活动计费会话。"
                 ]
             }
         ]
