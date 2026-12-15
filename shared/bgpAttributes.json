@@ -212,7 +212,7 @@
             "type": "asPath",
             "valueType": "asPath",
             "label": "AS Path",
-            "description": "每个节点可选择路径段类型。发送给 eBGP 邻居时默认在路径前追加本地 AS，iBGP 保持配置的路径。",
+            "description": "一个 AS Path 节点生成一条 AS_PATH 属性。添加路径段可组合不同段类型，每段独立选择生成方式。",
             "defaultNode": true,
             "modes": ["fixed", "increment", "random", "list"],
             "default": {
@@ -239,7 +239,7 @@
                         "key": "value",
                         "label": "属性值",
                         "type": "input",
-                        "help": "ASN 用空格分隔，默认 eBGP 自动追加本地 AS，无需手动填写；可关闭此节点开关，关闭后按配置发送，留空即为空 AS Path。"
+                        "help": "每段最多 255 个 ASN，用空格分隔。留空会跳过该段，所有段留空时本地路径为空。"
                     }
                 ],
                 "increment": [
@@ -282,7 +282,7 @@
                         "label": "值列表",
                         "type": "textarea",
                         "array": true,
-                        "help": "每行一条 AS 路径，ASN 用空格分隔。"
+                        "help": "每行填写该段的一组 ASN，用空格分隔。按路由顺序循环取值。"
                     }
                 ],
                 "common": [
@@ -296,13 +296,13 @@
                             { "label": "AS_CONFED_SEQUENCE", "value": 3 },
                             { "label": "AS_CONFED_SET", "value": 4 }
                         ],
-                        "help": "选择有序序列、无序集合、联盟序列或联盟集合。eBGP 追加的本地 AS 始终放在 AS_SEQUENCE 中。"
+                        "help": "可选普通序列、集合、联盟序列或联盟集合。各段按照从上到下的顺序组成路径。"
                     },
                     {
                         "key": "prependLocalAs",
                         "label": "eBGP 追加本地 AS",
                         "type": "switch",
-                        "help": "默认启用，在本节点的 AS Path 前追加本地 AS；关闭此节点开关后按本节点配置发送。仅对 eBGP 生效。"
+                        "help": "仅在整条路径开头追加一次。联盟 eBGP 追加成员 AS，联盟外 eBGP 追加联盟 ID。关闭后向联盟外发送时仍会移除联盟段。"
                     }
                 ]
             },
@@ -312,7 +312,7 @@
             "resultColumn": {
                 "title": "AS 路径",
                 "key": "asPath",
-                "width": 180
+                "width": 250
             },
             "repeatable": true
         },

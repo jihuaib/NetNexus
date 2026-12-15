@@ -1,4 +1,4 @@
-const { BGP_AS_PATH_TYPE: TYPE } = require('../../const/bgpConst');
+const { BGP_AS_PATH_TYPE: TYPE, formatAsPath } = require('../../../shared/bgpAsPath');
 const { getBgpAsPathTypeName } = require('./bgpUtils');
 
 function normalizeAsPathSegmentType(value = TYPE.AS_SEQUENCE) {
@@ -46,18 +46,6 @@ function parseAsPath(buffer, asnSize) {
     // when every segment fits the two-octet encoding.
     const legacy = parseAsPathSegments(buffer, 2);
     return legacy.errors.length ? parsed : legacy;
-}
-
-function formatAsPath(segments) {
-    return segments
-        .map(({ type, asNumbers }) => {
-            const text = asNumbers.join(' ');
-            if (type === TYPE.AS_SET) return `{${text}}`;
-            if (type === TYPE.AS_CONFED_SEQUENCE) return `(${text})`;
-            if (type === TYPE.AS_CONFED_SET) return `[${text}]`;
-            return text;
-        })
-        .join(' ');
 }
 
 function isConfederation(segment) {

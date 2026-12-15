@@ -47,6 +47,46 @@ const BgpPeer = require('./bgpPeer');
 const { parsePathAttributes } = require('../../utils/bgp/bgpPacketParser');
 const { isEvpnPerEs } = require('../../../shared/bgpEvpnSrv6');
 const { extendedCommunityHex } = require('../../../shared/bgpExtendedCommunities');
+const { normalizeConfederation, normalizeConfederationAsn } = require('../../../shared/bgpConfederation');
+
+// RFC 6793 §7: a four-octet member ASN requires AS4 throughout the confederation.
+function membersRequireAs4(localAs, confederation) {
+    return Number(localAs) > 65535 || confederation.peers.some(asn => asn > 65535);
+}
+
+function resolvePeerIdentity(config, peerAs, capabilities) {
+    const { localAs, confederation } = config;
+    const types = BgpConst.BGP_PEER_TYPE;
+    if (!confederation?.enabled) {
+        // Non-confederation sessions determine the peer type from the received OPEN.
+        return {
+            localAs,
+            peerAs,
+            advertisedAs: localAs,
+            peerType: types.PEER_TYPE_INVALID,
+            confederationId: 0,
+            requiresConfedAs4: false
+        };
+    }
+
+    const member = Number(localAs);
+    const remote = normalizeConfederationAsn(peerAs, 'peerAs', 'Peer AS');
+    const { identifier, peers } = confederation;
+    if (remote === identifier) throw new Error('Peer AS 不能与本地联盟 ID 相同，联盟内邻居请填写成员 AS');
+    let peerType = types.PEER_TYPE_EBGP;
+    if (remote === member) peerType = types.PEER_TYPE_CONFED_IBGP;
+    else if (peers.includes(remote)) peerType = types.PEER_TYPE_CONFED_EBGP;
+    const external = peerType === types.PEER_TYPE_EBGP;
+    const advertisedAs = external ? identifier : member;
+    const requiresConfedAs4 = !external && membersRequireAs4(member, confederation);
+    if (
+        (requiresConfedAs4 || advertisedAs > 65535 || remote > 65535) &&
+        !capabilities.includes(BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS)
+    ) {
+        throw new Error('使用四字节 AS 时请启用邻居的 AS4 能力');
+    }
+    return { localAs: member, peerAs: remote, advertisedAs, peerType, confederationId: identifier, requiresConfedAs4 };
+}
 
 function formatBgpListenError(error, port, platform = process.platform) {
     if (error?.code === 'EADDRINUSE') return `BGP监听端口${port}已被其他进程占用`;
@@ -468,7 +508,13 @@ class BgpWorker {
     }
 
     startBgp(messageId, bgpConfigData) {
-        this.bgpConfigData = bgpConfigData;
+        try {
+            const confederation = normalizeConfederation(bgpConfigData.localAs, bgpConfigData.confederation);
+            this.bgpConfigData = { ...bgpConfigData, confederation };
+        } catch (error) {
+            this.messageHandler.sendErrorResponse(messageId, error.message);
+            return;
+        }
 
         try {
             this.routeStore = new BgpRouteSqliteStore({ dbPath: bgpConfigData.routeDatabasePath || ':memory:' });
@@ -498,157 +544,72 @@ class BgpWorker {
         this.startTcpServer(messageId);
     }
 
-    configIpv4Peer(messageId, ipv4PeerConfigData) {
-        let isExist = false;
-        let errorFamily = '';
-        for (let i = 0; i < ipv4PeerConfigData.addressFamily.length; i++) {
-            const family = ipv4PeerConfigData.addressFamily[i];
-            const { afi, safi } = getAfiAndSafi(family);
-            const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            if (!bgpInstance) {
-                // 有地址组实例没创建
-                isExist = false;
-                errorFamily = family;
-                break;
-            }
-            isExist = true;
+    configIpv4Peer(messageId, config) {
+        if (this.configurePeer(messageId, config)) {
+            this.ipv4PeerConfigData = config;
+            this.messageHandler.sendSuccessResponse(messageId, null, 'ipv4 邻居配置成功');
         }
-
-        if (!isExist) {
-            logger.error(`bgp实例不存在: ${errorFamily}`);
-            this.messageHandler.sendErrorResponse(messageId, `bgp实例不存在: ${errorFamily}`);
-            return;
-        }
-
-        // 创建session结构
-        const sessKey = BgpSession.makeKey(0, ipv4PeerConfigData.peerIp);
-        let bgpSession = null;
-        if (this.bgpSessionMap.has(sessKey)) {
-            bgpSession = this.bgpSessionMap.get(sessKey);
-            bgpSession.clearSession();
-            bgpSession.resetSession();
-            // 清空peer
-            bgpSession.instanceMap.forEach((instance, _) => {
-                instance.peerMap.delete(bgpSession.peerIp);
-            });
-        } else {
-            bgpSession = new BgpSession(0, ipv4PeerConfigData.peerIp, this.bgpInstanceMap, this.messageHandler);
-        }
-        bgpSession.localAs = this.bgpConfigData.localAs;
-        bgpSession.peerAs = ipv4PeerConfigData.peerAs;
-        bgpSession.routerId = this.bgpConfigData.routerId;
-        bgpSession.holdTime = ipv4PeerConfigData.holdTime;
-        this.bgpSessionMap.set(sessKey, bgpSession);
-        // 设置本地能力标志
-        ipv4PeerConfigData.openCap.forEach(cap => {
-            if (cap === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS
-                );
-                // 设置本地地址族标志
-                ipv4PeerConfigData.addressFamily.forEach(family => {
-                    const familyFlag = getAddressFamilyFlag(family);
-                    if (familyFlag)
-                        bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
-                            bgpSession.localAddrFamilyFlags,
-                            familyFlag
-                        );
-                });
-            } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.ROUTE_REFRESH
-                );
-            } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS
-                );
-            } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.BGP_ROLE) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.BGP_ROLE
-                );
-                bgpSession.localRole = ipv4PeerConfigData.role;
-            } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.EXTENDED_NEXT_HOP_ENCODING
-                );
-            } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
-                bgpSession.localCapFlags = CommonUtils.BIT_SET(
-                    bgpSession.localCapFlags,
-                    BgpConst.BGP_CAP_FLAGS.ADD_PATH
-                );
-                enableLocalAddPathForFamilies(bgpSession, ipv4PeerConfigData, ipv4PeerConfigData.addressFamily);
-            }
-        });
-        bgpSession.openCapCustom = ipv4PeerConfigData.openCapCustom;
-
-        // 获取bgp实例
-        ipv4PeerConfigData.addressFamily.forEach(family => {
-            const { afi, safi } = getAfiAndSafi(family);
-            const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            bgpInstance.addPeer(bgpSession);
-        });
-
-        this.ipv4PeerConfigData = ipv4PeerConfigData;
-
-        logger.info(`ipv4 邻居配置成功`);
-        this.messageHandler.sendSuccessResponse(messageId, null, `ipv4 邻居配置成功`);
     }
 
-    configIpv6Peer(messageId, ipv6PeerConfigData) {
-        let isExist = false;
-        let errorFamily = '';
-        for (let i = 0; i < ipv6PeerConfigData.addressFamilyIpv6.length; i++) {
-            const family = ipv6PeerConfigData.addressFamilyIpv6[i];
-            const { afi, safi } = getAfiAndSafi(family);
-            const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            if (!bgpInstance) {
-                // 有地址组实例没创建
-                isExist = false;
-                errorFamily = family;
-                break;
+    configIpv6Peer(messageId, config) {
+        if (
+            this.configurePeer(messageId, {
+                peerIp: config.peerIpv6,
+                peerAs: config.peerIpv6As,
+                holdTime: config.holdTimeIpv6,
+                addressFamily: config.addressFamilyIpv6,
+                addressFamilyConfig: config.addressFamilyConfig,
+                openCap: config.openCapIpv6,
+                openCapCustom: config.openCapCustomIpv6,
+                role: config.roleIpv6
+            })
+        ) {
+            this.ipv6PeerConfigData = config;
+            this.messageHandler.sendSuccessResponse(messageId, null, 'ipv6 邻居配置成功');
+        }
+    }
+
+    configurePeer(messageId, config) {
+        // Validate before closing a working session on an edit.
+        const instances = [];
+        let identity;
+        try {
+            if (!config.addressFamily?.length) throw new Error('请选择邻居地址族');
+            for (const family of config.addressFamily) {
+                const { afi, safi } = getAfiAndSafi(family);
+                const instance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
+                if (!instance) throw new Error(`bgp实例不存在: ${family}`);
+                instances.push(instance);
             }
-            isExist = true;
+            if (!Array.isArray(config.openCap)) throw new Error('邻居 OPEN 能力必须为列表');
+            identity = resolvePeerIdentity(this.bgpConfigData, config.peerAs, config.openCap);
+        } catch (error) {
+            this.messageHandler.sendErrorResponse(messageId, error.message);
+            return false;
         }
 
-        if (!isExist) {
-            logger.error(`bgp实例不存在: ${errorFamily}`);
-            this.messageHandler.sendErrorResponse(messageId, `bgp实例不存在: ${errorFamily}`);
-            return;
-        }
-
-        // 创建session结构
-        const sessKey = BgpSession.makeKey(0, ipv6PeerConfigData.peerIpv6);
-        let bgpSession = null;
-        if (this.bgpSessionMap.has(sessKey)) {
-            bgpSession = this.bgpSessionMap.get(sessKey);
+        const sessKey = BgpSession.makeKey(0, config.peerIp);
+        let bgpSession = this.bgpSessionMap.get(sessKey);
+        if (bgpSession) {
             bgpSession.clearSession();
             bgpSession.resetSession();
-            // 清空peer
-            bgpSession.instanceMap.forEach((instance, _) => {
-                instance.peerMap.delete(bgpSession.peerIp);
-            });
+            for (const instance of bgpSession.instanceMap.values()) instance.peerMap.delete(bgpSession.peerIp);
         } else {
-            bgpSession = new BgpSession(0, ipv6PeerConfigData.peerIpv6, this.bgpInstanceMap, this.messageHandler);
+            bgpSession = new BgpSession(0, config.peerIp, this.bgpInstanceMap, this.messageHandler);
         }
-        bgpSession.localAs = this.bgpConfigData.localAs;
-        bgpSession.peerAs = ipv6PeerConfigData.peerIpv6As;
+        Object.assign(bgpSession, identity);
         bgpSession.routerId = this.bgpConfigData.routerId;
-        bgpSession.holdTime = ipv6PeerConfigData.holdTimeIpv6;
+        bgpSession.holdTime = config.holdTime;
         this.bgpSessionMap.set(sessKey, bgpSession);
         // 设置本地能力标志
-        ipv6PeerConfigData.openCapIpv6.forEach(cap => {
+        config.openCap.forEach(cap => {
             if (cap === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
                 bgpSession.localCapFlags = CommonUtils.BIT_SET(
                     bgpSession.localCapFlags,
                     BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS
                 );
                 // 设置本地地址族标志
-                ipv6PeerConfigData.addressFamilyIpv6.forEach(family => {
+                config.addressFamily.forEach(family => {
                     const familyFlag = getAddressFamilyFlag(family);
                     if (familyFlag)
                         bgpSession.localAddrFamilyFlags = CommonUtils.BIT_SET(
@@ -671,7 +632,7 @@ class BgpWorker {
                     bgpSession.localCapFlags,
                     BgpConst.BGP_CAP_FLAGS.BGP_ROLE
                 );
-                bgpSession.localRole = ipv6PeerConfigData.roleIpv6;
+                bgpSession.localRole = config.role;
             } else if (cap === BgpConst.BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING) {
                 bgpSession.localCapFlags = CommonUtils.BIT_SET(
                     bgpSession.localCapFlags,
@@ -682,22 +643,13 @@ class BgpWorker {
                     bgpSession.localCapFlags,
                     BgpConst.BGP_CAP_FLAGS.ADD_PATH
                 );
-                enableLocalAddPathForFamilies(bgpSession, ipv6PeerConfigData, ipv6PeerConfigData.addressFamilyIpv6);
+                enableLocalAddPathForFamilies(bgpSession, config, config.addressFamily);
             }
         });
-        bgpSession.openCapCustom = ipv6PeerConfigData.openCapCustomIpv6;
+        bgpSession.openCapCustom = config.openCapCustom;
 
-        // 获取bgp实例
-        ipv6PeerConfigData.addressFamilyIpv6.forEach(family => {
-            const { afi, safi } = getAfiAndSafi(family);
-            const bgpInstance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
-            bgpInstance.addPeer(bgpSession);
-        });
-
-        this.ipv6PeerConfigData = ipv6PeerConfigData;
-
-        logger.info(`ipv6 邻居配置成功`);
-        this.messageHandler.sendSuccessResponse(messageId, null, `ipv6 邻居配置成功`);
+        for (const instance of instances) instance.addPeer(bgpSession);
+        return true;
     }
 
     async sendRawPacket(messageId, config = {}) {
@@ -1647,12 +1599,25 @@ class BgpWorker {
         probeSession.localAs = this.bgpConfigData?.localAs || 65000;
         probeSession.localCapFlags = BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS;
         const probePeer = new BgpPeer(probeSession, instance);
+        const types = BgpConst.BGP_PEER_TYPE;
+        const confederation = this.bgpConfigData?.confederation;
+        const peerTypes = confederation?.enabled
+            ? [types.PEER_TYPE_CONFED_IBGP, types.PEER_TYPE_EBGP]
+            : [types.PEER_TYPE_IBGP, types.PEER_TYPE_EBGP];
+        if (confederation?.enabled && confederation.peers.length) peerTypes.push(types.PEER_TYPE_CONFED_EBGP);
+        probeSession.confederationId = confederation?.enabled ? confederation.identifier : 0;
+        const requireInternalAs4 = confederation?.enabled && membersRequireAs4(probeSession.localAs, confederation);
         return route => {
-            // Account for LOCAL_PREF on iBGP and for the four-octet local ASN prepended on eBGP.
-            for (const peerType of [BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP, BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP]) {
+            // Inter-member updates can carry both LOCAL_PREF and an AS_CONFED_SEQUENCE.
+            for (const peerType of peerTypes) {
                 probeSession.peerType = peerType;
+                probeSession.advertisedAs =
+                    probeSession.confederationId && peerType === types.PEER_TYPE_EBGP
+                        ? probeSession.confederationId
+                        : probeSession.localAs;
                 // Either representation can be larger. Legacy peers may need a second AS4_PATH.
                 for (const capabilities of [0, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS]) {
+                    if (requireInternalAs4 && peerType !== types.PEER_TYPE_EBGP && !capabilities) continue;
                     probeSession.peerCapFlags = capabilities;
                     if (probePeer.buildUpdateMpMsg([route], 0).index !== 1)
                         throw new Error(`${familyName} 无法编码到 ${BgpConst.BGP_MAX_PKT_SIZE} 字节的 BGP UPDATE 中`);

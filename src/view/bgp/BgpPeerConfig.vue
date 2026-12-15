@@ -1152,7 +1152,7 @@
         rawPacketVisible.value = true;
     };
     const activePeerInfoTabKey = ref(BGP_ADDR_FAMILY.IPV4_UNC);
-    const PeerInfoColumns = [
+    const peerColumns = [
         {
             title: 'Local IP',
             dataIndex: 'localIp',
@@ -1161,6 +1161,11 @@
         {
             title: 'Local AS',
             dataIndex: 'localAs',
+            ellipsis: true
+        },
+        {
+            title: '宣告 AS',
+            dataIndex: 'advertisedAs',
             ellipsis: true
         },
         {
@@ -1178,14 +1183,12 @@
             title: 'Peer Type',
             dataIndex: 'peerType',
             ellipsis: true,
-            customRender: ({ text }) => {
-                if (text === BGP_PEER_TYPE.PEER_TYPE_IBGP) {
-                    return 'IBGP';
-                } else if (text === BGP_PEER_TYPE.PEER_TYPE_EBGP) {
-                    return 'EBGP';
-                } else {
-                    return 'UNKNOWN';
-                }
+            customRender: ({ text, record }) => {
+                if (text === BGP_PEER_TYPE.PEER_TYPE_CONFED_IBGP) return '联盟 iBGP';
+                if (text === BGP_PEER_TYPE.PEER_TYPE_CONFED_EBGP) return '联盟 eBGP';
+                if (text === BGP_PEER_TYPE.PEER_TYPE_IBGP) return 'IBGP';
+                if (text === BGP_PEER_TYPE.PEER_TYPE_EBGP) return record.confederationId ? '外部 eBGP' : 'EBGP';
+                return 'UNKNOWN';
             }
         },
         {
@@ -1210,6 +1213,11 @@
             width: 210
         }
     ];
+    const PeerInfoColumns = computed(() =>
+        peerLists.some(list => list.value.some(peer => peer.confederationId))
+            ? peerColumns
+            : peerColumns.filter(column => column.dataIndex !== 'advertisedAs')
+    );
 
     const onPeerChange = result => {
         const data = result.data;

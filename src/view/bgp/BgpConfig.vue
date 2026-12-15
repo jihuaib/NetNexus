@@ -51,7 +51,7 @@
                     </nn-col>
                 </nn-row>
                 <nn-row>
-                    <nn-col :span="12">
+                    <nn-col :span="16">
                         <nn-form-item label="地址族" name="addressFamily">
                             <nn-select
                                 v-model:value="bgpConfigData.addressFamily"
@@ -61,6 +61,52 @@
                                 style="width: 100%"
                                 :options="bgpAddressFamilyOptions"
                             />
+                        </nn-form-item>
+                    </nn-col>
+                    <nn-col :span="8">
+                        <nn-form-item label="BGP 联盟">
+                            <nn-switch
+                                v-model:checked="confederation.enabled"
+                                data-testid="bgp-confederation-toggle"
+                                aria-label="启用 BGP 联盟"
+                                :disabled="bgpRunning"
+                            />
+                        </nn-form-item>
+                    </nn-col>
+                </nn-row>
+                <nn-row v-if="confederation.enabled">
+                    <nn-col :span="8">
+                        <nn-form-item label="联盟 ID">
+                            <nn-tooltip
+                                :title="bgpConfigvalidationErrors.identifier"
+                                :open="!!bgpConfigvalidationErrors.identifier"
+                            >
+                                <nn-input
+                                    v-model:value="confederation.identifier"
+                                    data-testid="bgp-confederation-id-input"
+                                    aria-label="联盟 ID"
+                                    placeholder="向联盟外宣告的 AS"
+                                    :disabled="bgpRunning"
+                                    :status="bgpConfigvalidationErrors.identifier ? 'error' : ''"
+                                />
+                            </nn-tooltip>
+                        </nn-form-item>
+                    </nn-col>
+                    <nn-col :span="16">
+                        <nn-form-item label="联盟成员 AS">
+                            <nn-tooltip
+                                :title="bgpConfigvalidationErrors.peers"
+                                :open="!!bgpConfigvalidationErrors.peers"
+                            >
+                                <nn-input
+                                    v-model:value="confederation.peers"
+                                    data-testid="bgp-confederation-peers-input"
+                                    aria-label="联盟成员 AS"
+                                    placeholder="填写其他成员 AS，多个 AS 用空格或逗号分隔"
+                                    :disabled="bgpRunning"
+                                    :status="bgpConfigvalidationErrors.peers ? 'error' : ''"
+                                />
+                            </nn-tooltip>
                         </nn-form-item>
                     </nn-col>
                 </nn-row>
@@ -137,6 +183,7 @@
     } from '../../const/bgpConst';
     import { FormValidator } from '../../utils/validationCommon';
     import { createBgpConfigValidationRules } from '../../utils/bgp/validationRules';
+    import bgpConfederation from '../../../shared/bgpConfederation.js';
 
     defineOptions({
         name: 'BgpConfig'
@@ -170,10 +217,13 @@
         addressFamily: [BGP_ADDR_FAMILY.IPV4_UNC]
     });
 
+    const confederation = ref({ enabled: false, identifier: '', peers: '' });
     const bgpConfigvalidationErrors = ref({
         localAs: '',
         routerId: '',
-        port: ''
+        port: '',
+        identifier: '',
+        peers: ''
     });
 
     let bgpValidator = new FormValidator(bgpConfigvalidationErrors);
@@ -239,6 +289,14 @@
                 bgpConfigData.value.addressFamily = Array.isArray(savedBgpConfig.data.addressFamily)
                     ? [...savedBgpConfig.data.addressFamily]
                     : [BGP_ADDR_FAMILY.IPV4_UNC];
+                const saved = savedBgpConfig.data.confederation;
+                if (saved) {
+                    confederation.value = {
+                        enabled: saved.enabled === true,
+                        identifier: String(saved.identifier ?? ''),
+                        peers: Array.isArray(saved.peers) ? saved.peers.join(' ') : ''
+                    };
+                }
             }
         } else {
             console.error('BGP 配置文件加载失败', savedBgpConfig.msg);
@@ -262,8 +320,23 @@
             return;
         }
 
+        const payload = JSON.parse(JSON.stringify(bgpConfigData.value));
+        if (confederation.value.enabled) {
+            const { identifier, peers } = confederation.value;
+            try {
+                payload.confederation = bgpConfederation.normalizeConfederation(payload.localAs, {
+                    enabled: true,
+                    identifier,
+                    peers: peers.split(/[\s,，]+/).filter(Boolean)
+                });
+            } catch (error) {
+                bgpConfigvalidationErrors.value[error.field] = error.message;
+                bgpValidator.startAutoClearTimer(error.field);
+                notify.error(error.message);
+                return;
+            }
+        }
         try {
-            const payload = JSON.parse(JSON.stringify(bgpConfigData.value));
             const saveResult = await window.bgpApi.saveBgpConfig(payload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');

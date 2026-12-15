@@ -62,6 +62,28 @@ assert.deepEqual(paths.map(items), [
     ['(65000 → 65001)', 'AS_CONFED_SEQUENCE'],
     ['[65000, 65001]', 'AS_CONFED_SET']
 ]);
+const mixed = cards({
+    pathAttributes: [
+        {
+            type: 'asPath',
+            segments: [
+                { type: 3, asNumbers: [65003] },
+                { type: 2, asNumbers: [100, 200] },
+                { type: 1, asNumbers: [123, 456] },
+                { type: 4, asNumbers: [65004] }
+            ]
+        }
+    ]
+});
+assert.equal(mixed.length, 1);
+assert.deepEqual(items(mixed[0]), [
+    '(65003) → 100 → 200 → {123, 456} → [65004]',
+    '65003',
+    '100 200',
+    '123 456',
+    '65004'
+]);
+assert.match(mixed[0].items[1].label, /AS_CONFED_SEQUENCE/);
 assert.deepEqual(items(display[2]), ['4294967295', '192.0.2.254']);
 assert.deepEqual(items(display[3]), [['192.0.2.2', '192.0.2.1', '192.0.2.2']]);
 assert.equal(new Set(display.map(group => group.key)).size, display.length);

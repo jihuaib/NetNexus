@@ -125,7 +125,17 @@
                     />
                 </nn-form>
                 <template v-else-if="selectedRule">
-                    <nn-form layout="vertical" class="attribute-rule-form">
+                    <BgpAsPathEditor
+                        v-if="selectedRule.type === 'asPath'"
+                        :key="selectedKey"
+                        class="attribute-rule-form"
+                        :rule="selectedRule"
+                        :test-prefix="testPrefix"
+                        :disabled="disabled"
+                        :error="ruleFieldError('segments')"
+                        @update:rule="replaceRule"
+                    />
+                    <nn-form v-else layout="vertical" class="attribute-rule-form">
                         <div v-if="modeOptions.length" class="generation-fields">
                             <nn-form-item label="生成方式" class="mode-field">
                                 <nn-select
@@ -170,11 +180,7 @@
                         <div class="preview-heading">
                             <strong>生成样例</strong>
                             <span>
-                                {{
-                                    selectedRule.mode === 'random'
-                                        ? '随机范围样例，实际生成时独立取值'
-                                        : '前 3 条路由的节点值'
-                                }}
+                                {{ hasRandomGeneration ? '随机范围样例，实际生成时独立取值' : '前 3 条路由的节点值' }}
                             </span>
                         </div>
                         <div class="preview-values" :class="{ 'community-preview': selectedCatalog.entryFormats }">
@@ -296,6 +302,7 @@
     import { CopyOutlined, DeleteOutlined, PlusOutlined } from 'netnexus-ui/icons';
     import { needsRouteAnalysisWorker, runRouteAnalysis } from '../view/bgp/bgpRouteAnalysisClient';
     import RouteSchemaForm from './RouteSchemaForm.vue';
+    import BgpAsPathEditor from './BgpAsPathEditor.vue';
     import BgpNlriEditor from './BgpNlriEditor.vue';
     import BgpNlriPreview from './BgpNlriPreview.vue';
     import BgpSrPolicyNodeEditor from './BgpSrPolicyNodeEditor.vue';
@@ -651,6 +658,12 @@
         Object.fromEntries(ruleFields.value.map(field => [field.key, ruleFieldError(field.key)]))
     );
     const generationModeHelp = computed(() => getRuleModeHelp(selectedRule.value, activeGroup.value.config));
+    const hasRandomGeneration = computed(() => {
+        const rule = selectedRule.value;
+        return Array.isArray(rule?.segments)
+            ? rule.segments.some(segment => segment?.mode === 'random')
+            : rule?.mode === 'random';
+    });
     const previewValues = computed(() =>
         [0, 1, 2].map(index => {
             try {
@@ -695,6 +708,11 @@
             props.groups.map(group => (group.id === activeGroup.value.id ? { ...group, name } : group))
         );
     };
+    const replaceRule = next => {
+        const storageKey = ruleStorageKey(next);
+        const rules = activeGroup.value.config[storageKey].map(rule => (rule.id === next.id ? next : rule));
+        updateConfig({ ...activeGroup.value.config, [storageKey]: rules });
+    };
     const updateRuleField = (key, value) => {
         if (!selectedRule.value || props.disabled) return;
         const field = ruleFields.value.find(item => item.key === key);
@@ -711,11 +729,7 @@
                   .map(item => item.trim())
                   .filter(Boolean)
             : value;
-        const storageKey = ruleStorageKey(selectedRule.value);
-        const rules = activeGroup.value.config[storageKey].map(rule =>
-            rule.id === selectedRule.value.id ? { ...rule, [key]: parsedValue } : rule
-        );
-        updateConfig({ ...activeGroup.value.config, [storageKey]: rules });
+        replaceRule({ ...selectedRule.value, [key]: parsedValue });
     };
     const updateRuleValues = model => {
         const changedKey = Object.keys(model).find(key => model[key] !== ruleEditorValue.value[key]);

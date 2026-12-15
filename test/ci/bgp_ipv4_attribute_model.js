@@ -44,6 +44,7 @@ const {
     getRuleSection,
     getRuleEditorSection,
     getRuleModeHelp,
+    getRuleModeLabel,
     getAttributeResultColumns,
     getGeneratedRouteCount,
     isMpNlriEncoding,
@@ -71,6 +72,51 @@ for (const mode of ['fixed', 'increment', 'random', 'list']) {
     const [column] = getAttributeResultColumns({ attributeRules: [rule] });
     const record = { pathAttributes: [{ type: 'asPath', segmentType: 4, value: '65002' }] };
     assert.equal(column.customRender({ record }), 'AS_CONFED_SET · 65002');
+}
+{
+    const mixed = {
+        type: 'asPath',
+        prependLocalAs: false,
+        segments: [
+            { segmentType: '3', mode: 'fixed', value: '65003' },
+            { segmentType: 4, mode: 'list', values: ['65004 65005', '65006'] },
+            { segmentType: 2, mode: 'increment', start: '64512', step: 1 },
+            { segmentType: 1, mode: 'random', min: 70000, max: 70000, minLength: 1, maxLength: 1 }
+        ]
+    };
+    const group = createIpv4RouteGroup('混合 AS Path', { attributeRules: [mixed], count: 3 });
+    const config = restoreIpv4RouteWorkspace(serializeIpv4RouteWorkspace([group], group.id)).groups[0].config;
+    const [rule] = config.attributeRules;
+    assert.equal(rule.segments[0].segmentType, 3);
+    assert.equal(rule.prependLocalAs, false);
+    assert.equal(getRuleModeLabel(rule), '4 段');
+    assert.equal(validateAttributeRule(rule, config), '');
+    const context = buildAttributeRuleContext(compileRouteRulePayload(config));
+    const [column] = getAttributeResultColumns(config);
+    const paths = [
+        '(65003) [65004 65005] 64512 {70000}',
+        '(65003) [65006] 64513 {70000}',
+        '(65003) [65004 65005] 64514 {70000}'
+    ];
+    assert.equal(describeAttributeRule(rule), paths[0]);
+    paths.forEach((path, index) => {
+        const record = getGeneratedAttributeValues(context, index).attr;
+        assert.equal(record.pathAttributes.length, 1);
+        assert.equal(previewAttributeRule(rule, index, config), path);
+        assert.equal(column.customRender({ record }), path);
+    });
+    for (const invalid of [
+        { mode: 'list', values: ['65001', 'x', '65002'] },
+        { mode: 'increment', start: 4294967294, step: 1 },
+        { mode: 'fixed', value: Array(256).fill('1').join(' ') },
+        { segmentType: 5 },
+        { segments: [] }
+    ]) {
+        const bad = { ...rule, segments: [rule.segments[0], invalid] };
+        assert.match(validateAttributeRule(bad, config), /第 2 段/);
+    }
+    assert.match(validateAttributeRule({ ...rule, segments: [] }), /至少/);
+    assert.equal(previewAttributeRule({ ...rule, segments: [{ value: '' }, { value: '' }] }), '空 AS 路径');
 }
 assert.deepEqual(
     defaultGroup.config.attributeRules.map(rule => rule.type),

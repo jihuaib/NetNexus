@@ -1,5 +1,6 @@
 import ipaddr from 'ipaddr.js';
 import registry from '../../../shared/bgpAttributes.json';
+import asPath from '../../../shared/bgpAsPath.js';
 import nlriSequence from '../../../shared/bgpNlriSequence.js';
 import extendedCommunity from '../../../shared/bgpExtendedCommunities.js';
 import communityParser from '../../../shared/bgpCommunityParser.js';
@@ -43,6 +44,7 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const definitionFor = type => ATTRIBUTE_CATALOG.find(entry => entry.type === type);
 const asPathDefinition = definitionFor('asPath');
 const segmentTypes = asPathDefinition.fields.common.find(field => field.key === 'segmentType').options;
+const hasPathSegments = rule => rule?.type === 'asPath' && rule.segments !== undefined;
 function asPathSegmentType({ segmentType = asPathDefinition.default.segmentType }) {
     const type = typeof segmentType === 'string' ? Number(segmentType) : segmentType;
     return segmentTypes.find(option => option.value === type);
@@ -135,7 +137,17 @@ export function normalizeAttributeRules(rules) {
             if (result.type === 'srPolicy') result.value = normalizeSrPolicyEditorConfig(result.value);
             if (result.type === 'asPath') {
                 result.prependLocalAs = result.prependLocalAs !== false;
-                result.segmentType = asPathSegmentType(result)?.value ?? result.segmentType;
+                if (Array.isArray(result.segments)) {
+                    result.segments = result.segments.map(segment =>
+                        segment && typeof segment === 'object' && !Array.isArray(segment)
+                            ? {
+                                  ...segment,
+                                  mode: segment.mode || 'fixed',
+                                  segmentType: asPathSegmentType(segment)?.value ?? segment.segmentType
+                              }
+                            : segment
+                    );
+                } else result.segmentType = asPathSegmentType(result)?.value ?? result.segmentType;
             }
             if (definition?.valueCountValidation && result.valueCount === undefined)
                 result.valueCount = definition.default.valueCount;
@@ -183,8 +195,10 @@ export function getAttributeRuleFields(rule, config = {}) {
         return result;
     });
 }
-export const getRuleModeLabel = rule =>
-    ATTRIBUTE_MODES.find(mode => mode.value === rule?.mode)?.label || definitionFor(rule?.type)?.label || '';
+export function getRuleModeLabel(rule) {
+    if (hasPathSegments(rule)) return `${rule.segments?.length || 0} 段`;
+    return ATTRIBUTE_MODES.find(mode => mode.value === rule?.mode)?.label || definitionFor(rule?.type)?.label || '';
+}
 const pathValue = (object, path) => path.split('.').reduce((value, key) => value?.[key], object);
 export function getRuleModeHelp(rule, config = {}) {
     const definition = definitionFor(rule?.type);
@@ -204,6 +218,7 @@ export function getRuleModeHelp(rule, config = {}) {
     );
 }
 export function describeAttributeRule(rule) {
+    if (hasPathSegments(rule)) return previewAttributeRule(rule);
     const definition = definitionFor(rule.type);
     if (definition?.valueCountValidation) rule = communityEditorValues(rule);
     const template =
@@ -285,6 +300,8 @@ export function getAttributeResultColumns(
                     );
                     const instance = (rule.id && instances.find(item => item.ruleId === rule.id)) || instances[ordinal];
                     text = instance?.type === 'rt' ? typedRouteTargets(instance.value) : instance?.value;
+                    if (hasPathSegments(instance))
+                        return text || asPath.formatAsPath(instance.segments) || '空 AS 路径';
                     if (instance?.type === 'asPath' && text) return describeAsPath(instance, text);
                 }
                 if (rule.type === 'extendedCommunities' && (text === undefined || text?.length === 0) && record?.rt) {
@@ -441,11 +458,50 @@ function checkValue(rule, value, definition, config = {}) {
     return integer(value, ...boundsFor(rule, definition));
 }
 
+function previewAsPathSegment(rule, index) {
+    const definition = asPathDefinition;
+    const bounds = boundsFor(rule, definition);
+    let value;
+    if (rule.mode === 'fixed') value = rule.value;
+    else if (rule.mode === 'list') {
+        if (!Array.isArray(rule.values) || !rule.values.length) throw new Error('值列表为空');
+        value = rule.values[index % rule.values.length];
+    } else if (rule.mode === 'increment') {
+        value =
+            integer(rule.start, ...bounds) +
+            index * integer(rule.step ?? definition.default.step, -0xffffffff, 0xffffffff);
+    } else if (rule.mode === 'random') {
+        const sample = [0.15, 0.52, 0.91][index % 3];
+        const min = integer(rule.min, ...bounds);
+        const max = integer(rule.max, min, bounds[1]);
+        const minLength = integer(rule.minLength ?? definition.default.minLength, 1, definition.validation.maxLength);
+        const maxLength = integer(rule.maxLength ?? minLength, minLength, definition.validation.maxLength);
+        const length = minLength + Math.floor(sample * (maxLength - minLength + 1));
+        value = Array.from(
+            { length },
+            (_, offset) => min + Math.floor(((sample + offset * 0.31) % 1) * (max - min + 1))
+        ).join(' ');
+    } else throw new Error('不支持的节点生成方式');
+    return checkValue(rule, value, definition);
+}
+
 // Stable preview samples. The worker independently generates the actual route values.
 export function previewAttributeRule(rule, index = 0, config = {}, throwErrors = false) {
     try {
         const definition = definitionFor(rule.type);
         if (!definition) throw new Error('不支持的属性类型');
+        if (hasPathSegments(rule)) {
+            const segments = asPath.mapAsPathSegments(rule.segments, segment => {
+                const value = previewAsPathSegment(segment, index);
+                if (!value) return null;
+                return { type: asPathSegmentType(segment).value, asNumbers: value.split(' ').map(Number) };
+            });
+            return asPath.formatAsPath(segments.filter(Boolean)) || '空 AS 路径';
+        }
+        if (rule.type === 'asPath') {
+            const value = previewAsPathSegment(rule, index);
+            return value ? describeAsPath(rule, value) : '空值';
+        }
         if (nlriSequence.isNlriSequenceRule(rule.type)) {
             const count = Math.max(index + 1, getGeneratedRouteCount(config));
             const field = nlriSequence.compileNlriRule(rule, config, count);
@@ -515,18 +571,6 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
             if (step < 0n || (step === 0n && !['srv6L2', 'srv6L3'].includes(rule.type)))
                 throw new Error('SID 步长必须为正整数；EVPN 允许 0 表示固定 SID');
             value = ipv6String(ipv6Number(rule.start) + BigInt(index) * step);
-        } else if (definition.valueType === 'asPath' && rule.mode === 'random') {
-            integer(rule.min, ...boundsFor(rule, definition));
-            integer(rule.max, Number(rule.min), boundsFor(rule, definition)[1]);
-            const minLength = integer(rule.minLength, 1, definition.validation.maxLength);
-            const maxLength = integer(rule.maxLength, minLength, definition.validation.maxLength);
-            const length = minLength + Math.floor(sample * (maxLength - minLength + 1));
-            value = Array.from(
-                { length },
-                (_, offset) =>
-                    Number(rule.min) +
-                    Math.floor(((sample + offset * 0.31) % 1) * (Number(rule.max) - Number(rule.min) + 1))
-            ).join(' ');
         } else {
             const ip = definition.valueType === 'ipv4';
             const number =
@@ -537,7 +581,6 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
             value = ip ? ipv4String(number) : number;
         }
         value = checkValue(rule, value, definition, config);
-        if (rule.type === 'asPath' && value) return describeAsPath(rule, value);
         const option = definition.fields?.fixed
             ?.find(field => field.key === 'value')
             ?.options?.find(item => String(item.value) === String(value));
@@ -550,6 +593,13 @@ export function previewAttributeRule(rule, index = 0, config = {}, throwErrors =
 
 export function getAttributeRuleError(rule, config = {}) {
     try {
+        if (hasPathSegments(rule)) {
+            asPath.mapAsPathSegments(rule.segments, segment => {
+                const error = getAttributeRuleError(segment, config);
+                if (error) throw error;
+            });
+            return null;
+        }
         const definition = definitionFor(rule.type);
         const oldPathCount = rule.type === 'addPath' && rule.count !== undefined && rule.value === undefined;
         if (!definition || (!oldPathCount && definition.modes.length && !definition.modes.includes(rule.mode)))

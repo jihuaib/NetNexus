@@ -1,3 +1,5 @@
+const { BGP_AS_PATH_TYPE } = require('../../shared/bgpAsPath');
+
 // BGP default port number
 const BGP_DEFAULT_PORT = 179;
 
@@ -262,13 +264,6 @@ const BGP_ORIGIN_TYPE = {
     INCOMPLETE: 2
 };
 
-const BGP_AS_PATH_TYPE = {
-    AS_SET: 1,
-    AS_SEQUENCE: 2,
-    AS_CONFED_SEQUENCE: 3,
-    AS_CONFED_SET: 4
-};
-
 const BGP_ERROR_CODE = {
     MESSAGE_HEADER_ERROR: 1,
     OPEN_MESSAGE_ERROR: 2,
@@ -323,7 +318,9 @@ const BGP_ERROR_CONNECTION_REJECTED_SUBCODE = {
 const BGP_PEER_TYPE = {
     PEER_TYPE_INVALID: 0,
     PEER_TYPE_IBGP: 1,
-    PEER_TYPE_EBGP: 2
+    PEER_TYPE_EBGP: 2,
+    PEER_TYPE_CONFED_IBGP: 3,
+    PEER_TYPE_CONFED_EBGP: 4
 };
 
 // 事件类型

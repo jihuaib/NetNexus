@@ -1,6 +1,7 @@
 const ipaddr = require('ipaddr.js');
 const { ATTRIBUTE_BY_TYPE, ATTRIBUTE_DEFAULTS } = require('../bgpAttributeRegistry');
 const { normalizeAsPathSegmentType } = require('../bgpAsPath');
+const { formatAsPath, mapAsPathSegments } = require('../../../../shared/bgpAsPath');
 const { BGP_AS_PATH_TYPE } = require('../../../const/bgpConst');
 const {
     normalizeRouterId,
@@ -180,6 +181,14 @@ function getNumericRange(rule) {
 function compileRule(source, routeCount, addressFamily, config) {
     const metadata = ATTRIBUTE_BY_TYPE.get(source?.type);
     if (!metadata) throw new Error(`不支持的属性类型: ${source?.type}`);
+    if (source.type === 'asPath' && source.segments !== undefined) {
+        const segments = mapAsPathSegments(source.segments, segment =>
+            compileRule(segment, routeCount, addressFamily, config)
+        );
+        // Family-specific generators reuse the first route's attributes only for fixed rules.
+        const mode = segments.every(segment => segment.mode === 'fixed') ? 'fixed' : 'mixed';
+        return { type: 'asPath', mode, segments, prependLocalAs: source.prependLocalAs };
+    }
     const rule = { ...source, mode: source.mode || metadata.default.mode || 'fixed' };
     delete rule.enabled;
     if (isNlriSequenceRule(rule.type)) {
@@ -430,6 +439,19 @@ function getGeneratedAttributeValues(context, routeIndex) {
     let mpNextHop = null;
     let dqpn = null;
     for (const rule of context.rules) {
+        if (rule.type === 'asPath' && rule.segments) {
+            const segments = [];
+            for (const segment of rule.segments) {
+                const path = resolveRuleValue(segment, routeIndex, context.random);
+                // An empty AS_PATH is legal, but an encoded segment must contain at least one ASN.
+                if (path) segments.push({ type: segment.segmentType, asNumbers: path.split(' ').map(Number) });
+            }
+            attr.asPath = formatAsPath(segments);
+            const entry = { type: 'asPath', value: attr.asPath, segments };
+            if (rule.prependLocalAs === false) entry.prependLocalAs = false;
+            attr.pathAttributes.push(entry);
+            continue;
+        }
         const value = resolveRuleValue(rule, routeIndex, context.random);
         if (rule.type === 'addPath') {
             pathId = value;

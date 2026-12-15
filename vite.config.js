@@ -32,6 +32,8 @@ const bgpSharedHelpers = () => ({
         if (
             [
                 '/shared/bgpExtendedCommunities.js',
+                '/shared/bgpConfederation.js',
+                '/shared/bgpAsPath.js',
                 '/shared/bgpCommunityParser.js',
                 '/shared/bgpNlriPrefix.js',
                 '/shared/bgpLsPrefix.js',

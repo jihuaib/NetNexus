@@ -88,7 +88,9 @@ export { IP_TYPE } from './ipConst';
 export const BGP_PEER_TYPE = {
     PEER_TYPE_INVALID: 0,
     PEER_TYPE_IBGP: 1,
-    PEER_TYPE_EBGP: 2
+    PEER_TYPE_EBGP: 2,
+    PEER_TYPE_CONFED_IBGP: 3,
+    PEER_TYPE_CONFED_EBGP: 4
 };
 
 export const ADDRESS_FAMILY_NAME = {

@@ -284,6 +284,45 @@ class BgpSession {
         });
     }
 
+    rejectOpen(subcode, data) {
+        const socket = this.socket;
+        this.sendNotification(BgpConst.BGP_ERROR_CODE.OPEN_MESSAGE_ERROR, subcode, data);
+        socket?.destroy();
+        this.handleSocketClosed(socket);
+        return false;
+    }
+
+    acceptOpenPeer(packet) {
+        if (!packet.valid) return this.rejectOpen(0);
+        // RFC 6793: negotiated AS4 carries the peer's actual ASN in place of My AS.
+        const as4Capability =
+            CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS) &&
+            packet.capabilities.find(cap => cap.code === BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS);
+        const peerAs = as4Capability ? as4Capability.as4 : packet.asn;
+        if (!this.confederationId) {
+            this.peerType =
+                Number(this.localAs) === peerAs
+                    ? BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP
+                    : BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP;
+            return true;
+        }
+
+        // The configured confederation relationship already determined our outbound OPEN.
+        if (Number(this.peerAs) !== peerAs) {
+            logger.warn(`${this.peerIp} expected peer AS ${this.peerAs}, received ${peerAs}`);
+            return this.rejectOpen(BgpConst.BGP_ERROR_OPEN_MESSAGE_SUBCODE.BAD_PEER_AS);
+        }
+        if (this.requiresConfedAs4 && !as4Capability) {
+            // RFC 5492 section 5: include the missing capability TLV in the NOTIFICATION.
+            return this.rejectOpen(BgpConst.BGP_ERROR_OPEN_MESSAGE_SUBCODE.UNSUPPORTED_CAPABILITY, [
+                BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS,
+                4,
+                ...writeUInt32(this.advertisedAs)
+            ]);
+        }
+        return true;
+    }
+
     handleBgpPacket(buffer) {
         // 将新接收的数据追加到缓冲区
         this.packetBuffer = Buffer.concat([this.packetBuffer, buffer]);
@@ -305,6 +344,7 @@ class BgpSession {
             if (header.type === BgpConst.BGP_PACKET_TYPE.OPEN) {
                 logger.info(`${this.peerIp} recv open message ${JSON.stringify(parsedPacket)}`);
                 logger.info(`${this.peerIp} recv open message ${getBgpPacketSummary(parsedPacket)}`);
+                if (!this.acceptOpenPeer(parsedPacket)) return;
 
                 // 解析远端能力并设置位标志
                 parsedPacket.capabilities.forEach(cap => {
@@ -452,19 +492,6 @@ class BgpSession {
 
                 this.sendKeepAliveMsg();
                 this.changeSessionFsmState(BgpConst.BGP_PEER_STATE.OPEN_CONFIRM);
-
-                const as4Capability = parsedPacket.capabilities.find(
-                    cap => cap.code === BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS
-                );
-                // RFC 6793: negotiated AS4 carries the peer's actual ASN in place of My AS.
-                const peerAs =
-                    CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS) && as4Capability
-                        ? as4Capability.as4
-                        : parsedPacket.asn;
-                this.peerType =
-                    Number(this.localAs) === Number(peerAs)
-                        ? BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP
-                        : BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP;
             } else if (header.type === BgpConst.BGP_PACKET_TYPE.KEEPALIVE) {
                 if (this.sessState !== BgpConst.BGP_PEER_STATE.ESTABLISHED) {
                     logger.info(`${this.peerIp} recv keepalive message ${getBgpPacketSummary(parsedPacket)}`);
@@ -529,7 +556,7 @@ class BgpSession {
         return capability;
     }
 
-    buildOpenMessageOptionalParams() {
+    buildOpenMessageOptionalParams(advertisedAs) {
         const optParams = [];
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS)) {
@@ -668,7 +695,7 @@ class BgpSession {
                     0x06,
                     BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS,
                     0x04,
-                    [...writeUInt32(this.localAs)]
+                    writeUInt32(advertisedAs)
                 )
             );
         }
@@ -778,7 +805,8 @@ class BgpSession {
         // 版本号
         openHeadMsg.push(BgpConst.BGP_VERSION);
         // 四字节 ASN 在两字节字段中使用 AS_TRANS，真实值由 AS4 能力携带。
-        const openAs = Number(this.localAs) > 0xffff ? BgpConst.BGP_AS_TRANS : this.localAs;
+        const advertisedAs = Number(this.confederationId ? this.advertisedAs : this.localAs);
+        const openAs = advertisedAs > 0xffff ? BgpConst.BGP_AS_TRANS : advertisedAs;
         openHeadMsg.push(...writeUInt16(openAs));
         // holdTime
         openHeadMsg.push(...writeUInt16(this.holdTime));
@@ -789,7 +817,7 @@ class BgpSession {
         openHeadMsgBuf.set(openHeadMsg, 0);
 
         // 构建可选参数
-        const optParams = this.buildOpenMessageOptionalParams();
+        const optParams = this.buildOpenMessageOptionalParams(advertisedAs);
         const optParamsBuf = Buffer.alloc(optParams.length + 1);
         optParamsBuf.writeUInt8(optParams.length, 0);
         optParamsBuf.set(optParams, 1);
@@ -803,21 +831,13 @@ class BgpSession {
         return buffer;
     }
 
-    buildNotificationMsg(errorCode, errorSubcode) {
-        const buffer = Buffer.alloc(BgpConst.BGP_HEAD_LEN + 2);
-
-        // 填充 Marker（16 字节 0xff）
-        buffer.fill(0xff, 0, BgpConst.BGP_MARKER_LEN);
-        // Length (2 bytes)
-        buffer.writeUInt16BE(BgpConst.BGP_HEAD_LEN + 2, BgpConst.BGP_MARKER_LEN);
-        // Type (1 byte)
-        buffer.writeUInt8(BgpConst.BGP_PACKET_TYPE.NOTIFICATION, BgpConst.BGP_MARKER_LEN + 2);
-        // Error Code (1 byte)
-        buffer.writeUInt8(errorCode, BgpConst.BGP_MARKER_LEN + 3);
-        // Error Subcode (1 byte)
-        buffer.writeUInt8(errorSubcode, BgpConst.BGP_MARKER_LEN + 4);
-
-        return buffer;
+    buildNotificationMsg(errorCode, errorSubcode, data = []) {
+        const body = Buffer.from([errorCode, errorSubcode, ...data]);
+        const header = this.buildBgpMessageHeader(
+            BgpConst.BGP_HEAD_LEN + body.length,
+            BgpConst.BGP_PACKET_TYPE.NOTIFICATION
+        );
+        return Buffer.concat([header, body]);
     }
 
     buildKeepAliveMsg() {
@@ -842,12 +862,12 @@ class BgpSession {
         }
     }
 
-    sendNotification(errorCode, errorSubcode) {
+    sendNotification(errorCode, errorSubcode, data) {
         if (!this.socket || this.socket.destroyed) {
             return;
         }
 
-        const buffer = this.buildNotificationMsg(errorCode, errorSubcode);
+        const buffer = this.buildNotificationMsg(errorCode, errorSubcode, data);
         this.socket.write(buffer);
         const parsedPacket = parseBgpPacket(buffer);
         logger.info(`${this.peerIp} send notification msg ${getBgpPacketSummary(parsedPacket)}`);

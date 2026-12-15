@@ -141,6 +141,8 @@ function attributeCards(entry, index, route) {
         };
         const service = { serviceType: type === 'srv6L2' ? 'l2' : 'l3', sidInfos: [sidInfo] };
         descriptor = { typeCode: 40, prefixSid: { srv6Services: [service] } };
+    } else if (type === 'asPath' && Array.isArray(entry.segments)) {
+        descriptor = { typeCode: codes.asPath, asPath: entry.segments };
     } else if (type === 'asPath' && entry.segmentType !== undefined && present(value)) {
         descriptor = { typeCode: codes.asPath, asPath: [{ type: entry.segmentType, asNumbers: words(value) }] };
     } else {
@@ -152,9 +154,17 @@ function attributeCards(entry, index, route) {
     if (type === 'asPath') {
         const definition = definitions.get(type);
         const field = definition.fields.common.find(item => item.key === 'segmentType');
-        const segmentType = entry.segmentType ?? definition.default.segmentType;
-        const name = field.options.find(option => option.value === Number(segmentType))?.label;
-        addDetailItem(groups[0], field.label, name ?? segmentType);
+        const typeName = type => field.options.find(option => option.value === Number(type))?.label ?? type;
+        if (Array.isArray(entry.segments)) {
+            entry.segments.forEach((segment, index) => {
+                addDetailItem(
+                    groups[0],
+                    `第 ${index + 1} 段 · ${typeName(segment.type)}`,
+                    segment.asNumbers.join(' '),
+                    'code'
+                );
+            });
+        } else addDetailItem(groups[0], field.label, typeName(entry.segmentType ?? definition.default.segmentType));
         if (entry.prependLocalAs === false) addDetailItem(groups[0], 'eBGP 追加本地 AS', false);
     }
     return groups;

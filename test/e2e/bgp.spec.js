@@ -319,6 +319,76 @@ test.describe('BGP pages', () => {
         await controller.cleanup();
     });
 
+    test('validates and restores a BGP confederation and displays the advertised AS per neighbor', async ({ page }) => {
+        test.setTimeout(90000);
+        controller.setBgpPort(await BgpE2eController.getFreePort());
+        await page.goto('/#/bgp/bgp-config');
+        const toggle = page.getByTestId('bgp-confederation-toggle');
+        const identifier = page.getByTestId('bgp-confederation-id-input');
+        const members = page.getByTestId('bgp-confederation-peers-input');
+        const start = page.getByTestId('bgp-start-button');
+        const stop = page.getByTestId('bgp-stop-button');
+        await expect(toggle).toHaveAttribute('aria-checked', 'false');
+        await expect(identifier).toBeHidden();
+        await page.getByTestId('bgp-local-as-input').fill('65001');
+        await toggle.click();
+        await identifier.fill('65001');
+        await start.click();
+        await expect(page.locator('.nn-toast')).toContainText('联盟 ID 不能与 Local AS 相同');
+        await expect(stop).toBeDisabled();
+        await identifier.fill('65000');
+        await members.fill('65002, 65002');
+        await start.click();
+        await expect(page.locator('.nn-toast').filter({ hasText: '联盟成员 AS 65002 重复' })).toBeVisible();
+        await expect(stop).toBeDisabled();
+
+        await members.fill('65002, 65003 65004');
+        await start.click();
+        await expect(stop).toBeEnabled();
+        await expect(toggle).toBeDisabled();
+        await expect(members).toBeDisabled();
+        expect(controller.savedBgpConfig.confederation).toEqual({
+            enabled: true,
+            identifier: 65000,
+            peers: [65002, 65003, 65004]
+        });
+
+        await page.goto('/#/bgp/bgp-peer-config');
+        const table = page.getByTestId('bgp-ipv4-unc-peer-table');
+        for (const [ip, asn, relationship, advertised] of [
+            ['127.0.0.2', '65001', '联盟 iBGP', '65001'],
+            ['127.0.0.3', '65100', '外部 eBGP', '65000'],
+            ['127.0.0.1', '65002', '联盟 eBGP', '65001']
+        ]) {
+            await page.getByTestId('bgp-ipv4-peer-ip-input').fill(ip);
+            await page.getByTestId('bgp-ipv4-peer-as-input').fill(asn);
+            await page.getByTestId('bgp-config-ipv4-peer-button').click();
+            const row = table.getByRole('row').filter({ hasText: ip });
+            await expect(row).toContainText(relationship);
+            await expect(row.getByRole('cell').nth(2)).toHaveText(advertised);
+        }
+        await controller.startMockClient({ localAs: 65002, routerId: '192.0.2.2', holdTime: 90 });
+        await controller.waitForClientEvent('established');
+        const established = table.getByRole('row').filter({ hasText: 'Established' });
+        await expect(established).toContainText('联盟 eBGP');
+        const route = managedGroupConfig('confederation', '10.20.0.1');
+        route.attributeRules.find(rule => rule.type === 'asPath').value = '65005';
+        expect((await generateManagedGroup(page, route)).status).toBe('success');
+        const update = await controller.waitForClientEvent('received-update');
+        // One AS_CONFED_SEQUENCE (65001) followed by AS_SEQUENCE (65005) in a single AS_PATH.
+        expect(update.pathAttributes.find(attr => attr.typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH).valueHex).toBe(
+            '03010000fde902010000fded'
+        );
+
+        await page.goto('/#/bgp/bgp-config');
+        await stop.click();
+        await expect(start).toBeEnabled();
+        await page.reload();
+        await expect(toggle).toHaveAttribute('aria-checked', 'true');
+        await expect(identifier).toHaveValue('65000');
+        await expect(members).toHaveValue('65002 65003 65004');
+    });
+
     test('starts BGP, establishes an IPv4 peer, sends routes, and captures UPDATE packets', async ({ page }) => {
         let bgpPort;
         let establishedPeer;
@@ -1135,6 +1205,84 @@ test.describe('BGP pages', () => {
             await controller.cleanup();
             fs.rmSync(tempDirectory, { recursive: true, force: true });
         }
+    });
+
+    test('edits and reloads mixed AS Path segments and sends one AS_PATH per route', async ({ page }) => {
+        test.setTimeout(90000);
+        await page.setViewportSize({ width: 1600, height: 950 });
+        await openAndStartIpv4Bgp(page, controller);
+        await page.goto('/#/bgp/route-ipv4');
+        await openIpv4Section(page);
+        await page.getByTestId('bgp-ipv4-route-prefix-input').fill('10.52.1.1');
+        await page.getByTestId('bgp-ipv4-route-mask-input').fill('32');
+        await page.getByTestId('bgp-ipv4-route-count-input').fill('2');
+        await ensureTreeRule(page, 'asPath');
+        const add = page.getByTestId('bgp-ipv4-as-path-add-segment');
+        const field = (index, name) =>
+            page.getByTestId(`bgp-ipv4-attribute-${index === 1 ? '' : `segment-${index}-`}${name}`);
+        const select = async (index, name, option) => {
+            await field(index, `${name}-select`).click();
+            await page.getByRole('option', { name: option, exact: true }).click();
+        };
+        await select(1, 'mode', '值列表');
+        await field(1, 'values-input').fill('64512 64513\n64514');
+        await add.click();
+        await select(2, 'segmentType', 'AS_CONFED_SET');
+        await select(2, 'mode', '随机');
+        await expect(field(2, 'maxLength-input')).toHaveValue('5');
+        await select(2, 'mode', '递增');
+        await field(2, 'start-input').fill('65002');
+        await page.getByTestId('bgp-ipv4-as-path-segment-2-remove').click();
+        await expect(field(1, 'values-input')).toHaveValue('64512 64513\n64514');
+        await add.click();
+        await select(2, 'segmentType', 'AS_CONFED_SEQUENCE');
+        await field(2, 'value-input').fill('65002');
+        await page.getByTestId('bgp-ipv4-as-path-segment-2-up').click();
+        await expect(field(1, 'segmentType-select')).toContainText('AS_CONFED_SEQUENCE');
+        await expect(field(2, 'values-input')).toHaveValue('64512 64513\n64514');
+        await add.click();
+        await select(3, 'segmentType', 'AS_SET');
+        await field(3, 'value-input').fill('64520 64521');
+        await expect(page.getByTestId('bgp-ipv4-tree-attribute-asPath')).toHaveCount(1);
+        await page.getByTestId('bgp-ipv4-save-workspace-button').click();
+        await expect
+            .poll(() =>
+                controller.savedIpv4RouteConfig?.attributeRules
+                    .find(rule => rule.type === 'asPath')
+                    ?.segments?.map(segment => segment.segmentType)
+            )
+            .toEqual([3, 2, 1]);
+        await page.reload();
+        await page.getByTestId('bgp-ipv4-tree-attribute-asPath').click();
+        await expect(field(1, 'value-input')).toHaveValue('65002');
+        await expect(field(2, 'values-input')).toHaveValue('64512 64513\n64514');
+        await expect(field(3, 'segmentType-select')).toContainText('AS_SET');
+        await expect(field(3, 'value-input')).toHaveValue('64520 64521');
+        const expectedPaths = ['(65002) 64512 64513 {64520 64521}', '(65002) 64514 {64520 64521}'];
+        const preview = page.getByTestId('bgp-ipv4-attribute-preview');
+        for (const path of expectedPaths) await expect(preview).toContainText(path);
+        await ipv4GenerateButton(page).click();
+        const updates = await controller.waitForClientUpdates(items => flattenUpdateNlri(items).length >= 2);
+        expect(updates).toHaveLength(2);
+        expect(
+            flattenUpdateNlri(updates)
+                .map(route => route.prefix)
+                .sort()
+        ).toEqual(['10.52.1.1', '10.52.1.2']);
+        for (const update of updates) {
+            const paths = update.pathAttributes.filter(attr => attr.typeCode === BgpConst.BGP_PATH_ATTR.AS_PATH);
+            expect(paths).toHaveLength(1);
+            // iBGP preserves AS_CONFED_SEQUENCE, per-route AS_SEQUENCE and AS_SET in this exact order.
+            const sequence = updateNlri(update)[0].prefix === '10.52.1.1' ? '02020000fc000000fc01' : '02010000fc02';
+            expect(paths[0].valueHex).toBe(`03010000fdea${sequence}01020000fc080000fc09`);
+        }
+        const table = page.getByTestId('bgp-ipv4-route-table');
+        for (const path of expectedPaths) await expect(table).toContainText(path);
+        await clearToasts(page);
+        await table.getByRole('row').filter({ hasText: '10.52.1.1/32' }).getByRole('button', { name: '详情' }).click();
+        const detail = page.getByTestId('bgp-route-detail-attributes');
+        for (const type of ['AS_CONFED_SEQUENCE', 'AS_SEQUENCE', 'AS_SET']) await expect(detail).toContainText(type);
+        await expect(detail).toContainText('(65002) → 64512 → 64513 → {64520, 64521}');
     });
 
     test('sends ordered duplicate tree attributes with per-node eBGP local AS controls and independent MP next hops', async ({

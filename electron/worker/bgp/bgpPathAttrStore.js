@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const { ATTRIBUTE_DEFAULTS } = require('../../utils/bgp/bgpAttributeRegistry');
-const { normalizeAsPathSegmentType } = require('../../utils/bgp/bgpAsPath');
+const { formatAsPath, normalizeAsPathSegmentType } = require('../../utils/bgp/bgpAsPath');
 const { BGP_AS_PATH_TYPE } = require('../../const/bgpConst');
 const { normalizeExtendedCommunities } = require('../../../shared/bgpExtendedCommunities');
 const immutableCanonicalAttrs = new WeakSet();
@@ -103,9 +103,17 @@ function canonicalizeAttr(attr = {}) {
             };
             if (entry.type === 'aggregator') result.value = { as: entry.value.as, ip: entry.value.ip };
             if (entry.type === 'asPath') {
-                // Keep the canonical hash of pre-existing AS_SEQUENCE descriptors.
-                const type = normalizeAsPathSegmentType(entry.segmentType);
-                if (type !== BGP_AS_PATH_TYPE.AS_SEQUENCE) result.segmentType = type;
+                if (entry.segments) {
+                    result.segments = entry.segments.map(({ type, asNumbers }) => ({
+                        type: normalizeAsPathSegmentType(type),
+                        asNumbers: [...asNumbers]
+                    }));
+                    result.value = formatAsPath(result.segments);
+                } else {
+                    // Keep the canonical hash of pre-existing AS_SEQUENCE descriptors.
+                    const type = normalizeAsPathSegmentType(entry.segmentType);
+                    if (type !== BGP_AS_PATH_TYPE.AS_SEQUENCE) result.segmentType = type;
+                }
                 if (entry.prependLocalAs === false) result.prependLocalAs = false;
             }
             if (['srv6', 'srv6L2', 'srv6L3'].includes(entry.type)) {

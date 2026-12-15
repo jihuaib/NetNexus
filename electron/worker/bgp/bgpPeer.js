@@ -5,7 +5,12 @@ const { encodeBgpLsAttribute } = require('../../utils/bgp/bgpLsAttribute');
 const { encodeSrPolicyNlri, encodeSrPolicyTunnel } = require('../../utils/bgp/addressFamily/srPolicy');
 const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
-const { isConfederation, normalizeAsPathSegmentType } = require('../../utils/bgp/bgpAsPath');
+const { isConfederation } = require('../../utils/bgp/bgpAsPath');
+const {
+    isConfederationExternal,
+    outboundAsPath,
+    prepareConfederationAttributes
+} = require('../../utils/bgp/simulator/bgpOutboundAsPath');
 const { extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
 const { encodeMdtNlri } = require('../../utils/bgp/addressFamily/mdt');
 const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
@@ -163,6 +168,8 @@ class BgpPeer {
             vrfIndex: this.instance.vrfIndex,
             localIp: this.session.localIp,
             localAs: this.session.localAs,
+            advertisedAs: this.session.advertisedAs ?? this.session.localAs,
+            confederationId: this.session.confederationId || 0,
             peerIp: this.session.peerIp,
             peerAs: this.session.peerAs,
             routerId: this.session.routerId,
@@ -285,22 +292,7 @@ class BgpPeer {
     }
 
     buildAsPathAttribute(routeAttr) {
-        const prependLocalAs =
-            this.session.peerType === BgpConst.BGP_PEER_TYPE.PEER_TYPE_EBGP && routeAttr.prependLocalAs !== false;
-        const asNumbers = String(routeAttr.asPath || '')
-            .trim()
-            .split(/\s+/)
-            .map(token => parseInt(token, 10))
-            .filter(Number.isFinite);
-        const type = normalizeAsPathSegmentType(routeAttr.segmentType);
-        const segments = [];
-        if (prependLocalAs) {
-            const localAs = Number(this.session.localAs);
-            if (type === BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE) asNumbers.unshift(localAs);
-            else segments.push({ type: BgpConst.BGP_AS_PATH_TYPE.AS_SEQUENCE, asNumbers: [localAs] });
-        }
-        if (asNumbers.length) segments.push({ type, asNumbers });
-
+        const segments = outboundAsPath(this.session, routeAttr);
         const fourOctet = this.usesFourOctetAs();
         const flags = BgpConst.BGP_PATH_ATTR_FLAGS;
         const types = BgpConst.BGP_PATH_ATTR;
@@ -325,13 +317,15 @@ class BgpPeer {
     }
 
     buildLocalPrefAttribute(routeAttr) {
-        if (
-            (routeAttr.attributePolicy !== 'configured' &&
-                this.session.peerType !== BgpConst.BGP_PEER_TYPE.PEER_TYPE_IBGP) ||
-            (routeAttr.attributePolicy === 'configured' && !routeAttr.configuredAttributes?.includes('localPref'))
-        ) {
-            return [];
-        }
+        const peers = BgpConst.BGP_PEER_TYPE;
+        const internal =
+            this.session.peerType === peers.PEER_TYPE_IBGP ||
+            this.session.peerType === peers.PEER_TYPE_CONFED_IBGP ||
+            this.session.peerType === peers.PEER_TYPE_CONFED_EBGP;
+        if (routeAttr.attributePolicy === 'configured') {
+            if (!routeAttr.configuredAttributes?.includes('localPref') || isConfederationExternal(this.session))
+                return [];
+        } else if (!internal) return [];
 
         return this.buildPathAttribute(
             BgpConst.BGP_PATH_ATTR.LOCAL_PREF,
@@ -441,8 +435,8 @@ class BgpPeer {
                 return this.buildPathAttribute(types.ORIGIN, flags.TRANSITIVE, [entry.value]);
             case 'asPath':
                 return this.buildAsPathAttribute({
-                    ...configured,
                     asPath: entry.value,
+                    segments: entry.segments,
                     segmentType: entry.segmentType,
                     prependLocalAs: entry.prependLocalAs
                 });
@@ -455,7 +449,7 @@ class BgpPeer {
             case 'med':
                 return this.buildPathAttribute(types.MED, flags.OPTIONAL, writeUInt32(entry.value));
             case 'localPref':
-                return this.buildPathAttribute(types.LOCAL_PREF, flags.TRANSITIVE, writeUInt32(entry.value));
+                return this.buildLocalPrefAttribute({ ...configured, localPref: entry.value });
             case 'atomicAggregate':
                 return this.buildPathAttribute(types.ATOMIC_AGGREGATE, flags.TRANSITIVE, []);
             case 'aggregator':
@@ -497,6 +491,8 @@ class BgpPeer {
                 return this.buildPathAttribute(types.BGP_LS, flags.OPTIONAL, encodeBgpLsAttribute(entry.value));
             case 'custom':
                 return Array.from(this.session.processCustomPkt(entry.value));
+            case 'raw':
+                return this.buildPathAttribute(entry.attr.typeCode, entry.attr.flags, entry.attr.value);
             case 'srv6':
                 return this.buildSrv6PrefixSidAttribute({
                     ...configured,
@@ -521,6 +517,8 @@ class BgpPeer {
             // Preserve descriptor order, including repeated attribute types.
             const sessionKey = JSON.stringify([
                 this.session.localAs,
+                this.session.advertisedAs,
+                this.session.confederationId,
                 this.session.peerType,
                 this.session.localCapFlags,
                 this.session.peerCapFlags,
@@ -538,6 +536,7 @@ class BgpPeer {
                     this.immutableConfiguredAttributeEncodings.set(routeAttr, { sessionKey, encoded: cached });
                 return cached.slice();
             }
+            entries = prepareConfederationAttributes(this.session, entries);
             const services = entries.filter(entry => ['srv6L2', 'srv6L3'].includes(entry.type));
             const encoded = entries.flatMap(entry =>
                 services.includes(entry)
@@ -604,8 +603,10 @@ class BgpPeer {
         }
 
         if (routeAttr.customAttr?.trim()) {
-            const customPathAttr = this.session.processCustomPkt(routeAttr.customAttr);
-            pathAttr.push(...customPathAttr);
+            const entries = prepareConfederationAttributes(this.session, [
+                { type: 'custom', value: routeAttr.customAttr }
+            ]);
+            for (const entry of entries) pathAttr.push(...this.buildConfiguredPathAttribute(entry));
         }
 
         const extendedCommunities = [
