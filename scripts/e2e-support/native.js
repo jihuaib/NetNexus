@@ -1,9 +1,34 @@
 const { successResponse } = require('./common');
 
-const nativePageApiScript =
-    "    window.nativeApi = {\n        getNetworkInfo: () => call('native.getNetworkInfo'),\n        manageNetwork: config => call('native.manageNetwork', config),\n        getRoutes: () => call('native.getRoutes'),\n        manageRoute: config => call('native.manageRoute', config),\n        getListeningPorts: () => call('native.getListeningPorts'),\n        killProcess: pid => call('native.killProcess', pid)\n    };";
+const nativePageApiScript = `
+    window.nativeApi = {
+        getNetworkInfo: () => call('native.getNetworkInfo'),
+        manageNetwork: config => call('native.manageNetwork', config),
+        getVlanInterfaces: () => call('native.getVlanInterfaces'),
+        createVlanInterface: config => call('native.createVlanInterface', config),
+        deleteVlanInterface: config => call('native.deleteVlanInterface', config),
+        getRoutes: () => call('native.getRoutes'),
+        manageRoute: config => call('native.manageRoute', config),
+        getListeningPorts: () => call('native.getListeningPorts'),
+        killProcess: pid => call('native.killProcess', pid)
+    };`;
 
-function handlePageCall(_controller, method) {
+function handlePageCall(controller, method, args) {
+    const vlan = controller.state.native.vlan;
+    if (method === 'native.getVlanInterfaces') return successResponse(vlan);
+    if (method === 'native.createVlanInterface') {
+        const [{ parent, vlanId, ipv4, ipv6 }] = args;
+        const name = parent + '.' + vlanId;
+        vlan.interfaces.push({ name, parent, vlanId, isUp: true, addresses: [ipv4, ipv6].filter(Boolean) });
+        return successResponse({ name });
+    }
+    if (method === 'native.deleteVlanInterface') {
+        const [{ name, parent, vlanId }] = args;
+        vlan.interfaces = vlan.interfaces.filter(
+            row => row.name !== name || row.parent !== parent || row.vlanId !== vlanId
+        );
+        return successResponse();
+    }
     if (method === 'native.getListeningPorts') {
         return successResponse([
             {

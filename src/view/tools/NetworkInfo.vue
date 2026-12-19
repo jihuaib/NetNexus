@@ -129,6 +129,10 @@
                         </div>
                     </nn-tab-pane>
 
+                    <nn-tab-pane key="vlans" tab="VLAN 子接口">
+                        <VlanInterfaces :active="activePanelKey === 'vlans'" @changed="loadNetworkInfo" />
+                    </nn-tab-pane>
+
                     <nn-tab-pane key="routes" tab="路由信息">
                         <div class="network-pane">
                             <div class="network-toolbar">
@@ -348,6 +352,7 @@
     import { ref, reactive, computed, onMounted, onActivated, watch } from 'vue';
     import { notify } from '../../utils/notify';
     import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from 'netnexus-ui/icons';
+    import VlanInterfaces from './VlanInterfaces.vue';
 
     import {
         FormValidator,
@@ -528,14 +533,15 @@
         }
     ];
 
-    onMounted(() => {
-        loadNetworkInfo();
-        loadRouteInfo();
-    });
+    onMounted(loadNetworkInfo);
 
     onActivated(() => {
         loadNetworkInfo();
-        loadRouteInfo();
+        if (activePanelKey.value === 'routes') loadRouteInfo();
+    });
+
+    watch(activePanelKey, key => {
+        if (key === 'routes') loadRouteInfo();
     });
 
     watch(

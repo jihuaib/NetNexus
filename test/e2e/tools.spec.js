@@ -40,6 +40,57 @@ test.describe('Tools pages', () => {
         await expectAnyTextVisible(page, 'fe80::1', { timeout: 10000 });
     });
 
+    test('validates, creates and deletes a dual-stack VLAN subinterface', async ({ page }) => {
+        await page.goto('/#/tools/network-info');
+        await expectAnyTextVisible(page, 'NetNexus E2E Interface');
+        const calls = method =>
+            harness.controller.timeline.filter(e => e.message === 'renderer API call: native.' + method);
+        expect(calls('getVlanInterfaces')).toHaveLength(0);
+        await page.getByText('VLAN 子接口', { exact: true }).click();
+        const create = page.getByRole('button', { name: '创建子接口' });
+        await create.click();
+        await page.getByText('选择父接口', { exact: true }).click();
+        await page.getByRole('option', { name: 'e2e0', exact: true }).click();
+        const id = page.getByPlaceholder('1–4094');
+        const ipv4 = page.getByPlaceholder('可选，例如 192.0.2.1/24');
+        const submit = page.getByRole('button', { name: '创建', exact: true });
+        await id.fill('4095');
+        await ipv4.fill('192.0.2.1/0');
+        await submit.click();
+        await expect(page.getByText('请输入 1–4094 的整数')).toBeVisible();
+        await expect(page.getByText('请输入 IPv4 地址和前缀长度（1–32）')).toBeVisible();
+        expect(calls('createVlanInterface')).toHaveLength(0);
+
+        await id.fill('100');
+        await ipv4.fill('192.0.2.1/24');
+        await page.getByPlaceholder('可选，例如 2001:db8::1/64').fill('2001:db8::1/64');
+        await submit.click();
+        const row = page.locator('.vlan-table .nn-table-row').filter({ hasText: 'e2e0.100' });
+        await expect(row).toContainText('192.0.2.1/24');
+        await expect(row).toContainText('2001:db8::1/64');
+        expect(calls('createVlanInterface')).toHaveLength(1);
+        await row.getByRole('button', { name: '删除' }).click();
+        await expect(page.getByText(/删除系统子接口 e2e0\.100/)).toBeVisible();
+        expect(calls('deleteVlanInterface')).toHaveLength(0);
+        await page.locator('.nn-popconfirm-popup').getByRole('button', { name: '删除' }).click();
+        await expect(row).toHaveCount(0);
+        expect(calls('deleteVlanInterface')).toHaveLength(1);
+    });
+
+    test('explains missing VLAN prerequisites on macOS and Windows', async ({ page }) => {
+        const vlan = harness.controller.state.native.vlan;
+        Object.assign(vlan, { platform: 'darwin', parents: [] });
+        await page.goto('/#/tools/network-info');
+        await page.getByText('VLAN 子接口', { exact: true }).click();
+        await expect(page.getByText(/请连接支持 802.1Q 的以太网适配器/)).toBeVisible();
+        const create = page.getByRole('button', { name: '创建子接口' });
+        await expect(create).toBeDisabled();
+        vlan.platform = 'win32';
+        await page.locator('.vlan-toolbar').getByRole('button', { name: '刷新' }).click();
+        await expect(page.getByText(/请先在 Hyper-V 管理器中创建外部虚拟交换机/)).toBeVisible();
+        await expect(create).toBeDisabled();
+    });
+
     test('keeps the network interface toolbar on one row and renders an empty MAC as text', async ({ page }) => {
         await page.setViewportSize({ width: 640, height: 800 });
         await page.goto('/#/tools/network-info');

@@ -4,9 +4,12 @@ const logger = require('../log/logger');
 const os = require('os');
 const iconv = require('iconv-lite');
 const ipaddr = require('ipaddr.js');
+const { createVlanService } = require('../utils/vlan');
+
 class NativeApp {
     constructor(ipc) {
         this.isDev = !app.isPackaged;
+        this.vlans = createVlanService();
         this.registerHandlers(ipc);
     }
 
@@ -18,6 +21,9 @@ class NativeApp {
         // 网络信息工具
         ipc.handle('native:getNetworkInfo', async () => this.handleGetNetworkInfo());
         ipc.handle('native:manageNetwork', async (event, config) => this.handleManageNetwork(event, config));
+        ipc.handle('native:getVlanInterfaces', () => this.handleVlan('list'));
+        ipc.handle('native:createVlanInterface', (_event, config) => this.handleVlan('create', config));
+        ipc.handle('native:deleteVlanInterface', (_event, config) => this.handleVlan('remove', config));
         ipc.handle('native:getRoutes', async () => this.handleGetRoutes());
         ipc.handle('native:manageRoute', async (event, config) => this.handleManageRoute(event, config));
     }
@@ -327,6 +333,15 @@ class NativeApp {
         } catch (err) {
             logger.error('关闭进程错误:', err.message);
             return errorResponse(`关闭进程失败: ${err.message}`);
+        }
+    }
+
+    async handleVlan(action, config) {
+        try {
+            return successResponse(await this.vlans[action](config));
+        } catch (err) {
+            logger.warn(`VLAN 子接口操作失败 (${action}): ${err.message}`);
+            return errorResponse(err.message);
         }
     }
 

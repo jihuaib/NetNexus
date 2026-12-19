@@ -53,6 +53,7 @@ class FeaturePageE2eController {
             ftp: ftp.createFtpPageState(this.protocolRoot),
             grpc: grpc.createGrpcPageState(now),
             hwtacacs: hwtacacs.createHwtacacsPageState(now, this.protocolRoot),
+            native: { vlan: { platform: 'linux', parents: ['e2e0', 'e2e1'], interfaces: [] } },
             ntp: ntp.createNtpPageState(now),
             radius: radius.createRadiusPageState(now, this.protocolRoot),
             rpki: rpki.createRpkiPageState(),

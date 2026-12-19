@@ -484,6 +484,9 @@ contextBridge.exposeInMainWorld('nativeApi', {
     // 网络信息工具模块
     getNetworkInfo: () => ipcRenderer.invoke('native:getNetworkInfo'),
     manageNetwork: config => ipcRenderer.invoke('native:manageNetwork', config),
+    getVlanInterfaces: () => ipcRenderer.invoke('native:getVlanInterfaces'),
+    createVlanInterface: config => ipcRenderer.invoke('native:createVlanInterface', config),
+    deleteVlanInterface: config => ipcRenderer.invoke('native:deleteVlanInterface', config),
     getRoutes: () => ipcRenderer.invoke('native:getRoutes'),
     manageRoute: config => ipcRenderer.invoke('native:manageRoute', config),
 
