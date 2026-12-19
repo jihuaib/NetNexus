@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-netnexus-api = {path = "../../crates/api"}
+netnexus-api.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread","macros","signal"] }
 
 [dev-dependencies]

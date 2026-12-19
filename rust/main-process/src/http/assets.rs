@@ -5,7 +5,7 @@ use axum::{
 
 #[cfg(has_web_assets)]
 #[derive(rust_embed::RustEmbed)]
-#[folder = "../../../dist-rust/"]
+#[folder = "../../dist-rust/"]
 struct Ui;
 
 pub(super) async fn asset(uri: Uri) -> Response {

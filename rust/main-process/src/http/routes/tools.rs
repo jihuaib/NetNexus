@@ -1,7 +1,7 @@
 //! Only operator sessions reach these routes. The owner of a socket is never a request field.
 use super::super::middleware::SocketOwner;
 use super::{ok, revision, Reply};
-use crate::main_process::{clients::sockets, App};
+use crate::{clients::sockets, App};
 use axum::{
     extract::{DefaultBodyLimit, Query, State},
     http::HeaderMap,

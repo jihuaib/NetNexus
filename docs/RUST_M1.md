@@ -194,7 +194,7 @@ npm run build:server
 
 ## 代码目录与依赖
 
-两个应用的 `main.rs` 都先调用 `netnexus_api::init_process_host()`。主进程启动管理接口并按需创建子进程。子进程直接进入指定协议的启动流程，跳过桌面初始化和管理端口绑定。
+内部包路径统一在 `rust/Cargo.toml` 中声明。`netnexus-api` 的入口位于 `rust/main-process/src/lib.rs`。两个应用的 `main.rs` 都先调用 `netnexus_api::init_process_host()`。主进程启动管理接口并按需创建子进程。子进程直接进入指定协议的启动流程，跳过桌面初始化和管理端口绑定。
 
 | 进程职责 | 代码位置 |
 | --- | --- |
@@ -202,12 +202,12 @@ npm run build:server
 | 子进程注册、创建、事件接收与回收 | `rust/main-process/src/process/` |
 | 主进程侧的协议启停、请求转发和会话管理 | `rust/main-process/src/clients/` |
 | 配置、应用服务、事件序号和文件传输授权 | `rust/main-process/service/` |
-| 子进程入口、私有接口和协议运行时清理 | `rust/sub-process/src/` |
+| 子进程入口、私有接口和协议运行时清理 | `rust/sub-process/runtime/src/` |
 | 进程标识、路径和 HTTP/2 管道通信 | `rust/shared/contracts/`、`rust/shared/transport/` |
 | 两端共用的路由表、参数限制和响应格式 | `rust/shared/http/` |
 | BGP 和 BMP 的控制器、配置修订与认证配置 | `rust/shared/routing/` |
 
-以 FTP 为例，`main-process/src/http/routes/transfers.rs` 接收请求，`main-process/service/src/transfers/` 检查配置和目录授权。主进程通过 `main-process/src/clients/listeners.rs` 把启动请求交给 `sub-process/src/ftp.rs`，由 `crates/ftp/` 处理控制连接和数据传输。以上路径均相对 `rust/`。
+以 FTP 为例，`main-process/src/http/routes/transfers.rs` 接收请求，`main-process/service/src/transfers/` 检查配置和目录授权。主进程通过 `main-process/src/clients/listeners.rs` 把启动请求交给 `sub-process/runtime/src/ftp.rs`，由 `sub-process/ftp/` 处理控制连接和数据传输。以上路径均相对 `rust/`。
 
 ### 应用与协议库
 
@@ -223,21 +223,22 @@ npm run build:server
 | `src/view/` | 协议及设置页面。复用原有协议配置、路由工作区和监控页面 |
 | `rust/apps/desktop/` | 原生窗口、托盘、单实例、文件对话框和更新 |
 | `rust/apps/server/` | 无界面启动参数、访问码和停机信号 |
-| `rust/shared/security/`、`rust/crates/storage/` | 会话与角色、实例目录锁及原子文件写入 |
+| `rust/shared/security/`、`rust/shared/storage/` | 会话与角色、实例目录锁及原子文件写入 |
 | `rust/main-process/tools/` | 字符串生成、TCP-AO MAC 计算和 HTTP 客户端 |
-| `rust/crates/codec/packet/` | 报文分层解析、字段偏移和 BGP/BMP 解码器适配 |
-| `rust/crates/process-metrics/` | 当前实例的进程资源采样 |
+| `rust/shared/codec/packet/` | 报文分层解析、字段偏移和 BGP/BMP 解码器适配 |
+| `rust/main-process/process-metrics/` | 当前实例的进程资源采样 |
 | `rust/main-process/network-tools/` | 进程与端口查询、接口地址、路由和 VLAN 管理 |
-| `rust/crates/socket-tools/` | TCP 和 UDP 工具的收发、会话隔离及资源回收 |
+| `rust/sub-process/sockets/` | TCP 和 UDP 工具的收发、会话隔离及资源回收 |
 | `rust/main-process/external-access/` | 本机 HTTP v1 和 Telnet CLI 监听、会话及查询。编译时复用 `electron/app/cli/commands.xml` |
-| `rust/crates/ftp/`、`rust/crates/tftp/` | FTP 控制连接、数据传输与 TFTP 请求、选项协商、重传和日志 |
-| `rust/crates/transfer-fs/` | 共享目录内的文件读写、上传暂存与原子替换 |
-| `rust/crates/syslog/` | TCP/UDP 接收、分帧、解析、消息历史和统计 |
-| `rust/crates/bgp/` | 邻居状态机、路由表、分组、通告与撤销、MRT 导入导出 |
-| `rust/crates/bmp/` | BMP 采集、会话与实例、统计、路由查询和分析 |
-| `rust/crates/tcp-auth/` | 对端与密钥校验、Linux TCP-AO 和 TCP MD5 套接字选项 |
-| `rust/crates/codec/` | BGP、BMP 及共享报文字段读取，各自为可单独编译的 Rust 库 |
-| `rust/crates/bmp-sample/` | 内置报文的解码参数、结果展示格式和 SQLite 只读分页 |
+| `rust/sub-process/ftp/`、`rust/sub-process/tftp/` | FTP 控制连接、数据传输与 TFTP 请求、选项协商、重传和日志 |
+| `rust/shared/route-storage/` | BGP 和 BMP 共用的路由存储逻辑 |
+| `rust/shared/transfer-fs/` | 共享目录内的文件读写、上传暂存与原子替换 |
+| `rust/sub-process/syslog/` | TCP/UDP 接收、分帧、解析、消息历史和统计 |
+| `rust/sub-process/bgp/` | 邻居状态机、路由表、分组、通告与撤销、MRT 导入导出 |
+| `rust/sub-process/bmp/` | BMP 采集、会话与实例、统计、路由查询和分析 |
+| `rust/shared/tcp-auth/` | 对端与密钥校验、Linux TCP-AO 和 TCP MD5 套接字选项 |
+| `rust/shared/codec/` | BGP、BMP 及共享报文字段读取，各自为可单独编译的 Rust 库 |
+| `rust/main-process/bmp-sample/` | 内置报文的解码参数、结果展示格式和 SQLite 只读分页 |
 | `rust/target/release/bundle/`、`rust/target/release/netnexus-server` | 桌面包和独立服务产物 |
 
 Vue 的业务请求统一走 `/api/v2`，无需 Tauri 业务命令。桌面主窗和监控窗分别使用一次性授权码。进程资源管理器的桌面窗口只读状态、偏好和进程指标。Syslog 监控窗可查询和清空消息。BMP 监控窗按来源标识授权，只能查询对应客户端及清理该来源的过期路由。关闭后授权失效。Vue 页面构建到 `dist-rust/` 并嵌入两个程序。修改页面后重新执行相应 npm 命令。原版 `npm run dev` 和 `npm run build` 仍走 Electron 与 `dist/`。

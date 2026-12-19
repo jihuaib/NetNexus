@@ -42,13 +42,13 @@ impl Session {
     }
 }
 
-pub(in crate::main_process) struct Worker {
-    pub(in crate::main_process) kind: Kind,
+pub(crate) struct Worker {
+    pub(crate) kind: Kind,
     instance: Arc<Instance>,
     session: Mutex<Option<Session>>,
     pid: Arc<AtomicU32>,
     generation: AtomicU64,
-    pub(in crate::main_process) listener_state: std::sync::Mutex<Option<Value>>,
+    pub(crate) listener_state: std::sync::Mutex<Option<Value>>,
     stopped: Arc<tokio::sync::Notify>,
 }
 
@@ -65,25 +65,25 @@ impl Worker {
         }
     }
 
-    pub(in crate::main_process) fn pid(&self) -> Option<u32> {
+    pub(crate) fn pid(&self) -> Option<u32> {
         match self.pid.load(Ordering::Acquire) {
             0 => None,
             id => Some(id),
         }
     }
 
-    pub(in crate::main_process) fn generation(&self) -> u64 {
+    pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub(in crate::main_process) async fn close(&self) {
+    pub(crate) async fn close(&self) {
         let mut active = self.session.lock().await;
         if let Some(session) = active.take() {
             session.close().await;
         }
     }
 
-    pub(in crate::main_process) async fn finish_stop(&self) {
+    pub(crate) async fn finish_stop(&self) {
         // The HTTP response and the last status event use different streams.
         // Drain the status event before closing, or invalidate snapshots on lag.
         if timeout(Duration::from_secs(1), self.stopped.notified())
@@ -164,11 +164,11 @@ impl Worker {
     }
 
     /// Only explicit service starts and socket actions may spawn a process.
-    pub(in crate::main_process) async fn ensure_started(&self) -> Result<Client> {
+    pub(crate) async fn ensure_started(&self) -> Result<Client> {
         self.connect(true).await
     }
 
-    pub(in crate::main_process) async fn client(&self) -> Result<Client> {
+    pub(crate) async fn client(&self) -> Result<Client> {
         self.connect(false).await
     }
 

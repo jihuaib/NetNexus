@@ -1,5 +1,5 @@
 //! Only the authenticated operator can change the external listener.
-use crate::main_process::App;
+use crate::App;
 use axum::{extract::State, http::HeaderMap, routing::get, Json, Router};
 use netnexus_protocol_http::{ok, revision, Reply};
 use serde_json::Value;

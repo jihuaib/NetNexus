@@ -9,7 +9,7 @@ use netnexus_socket_tools::GENERATION_SPAN;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-pub(in crate::main_process) async fn request(
+pub(crate) async fn request(
     workers: &Workers,
     kind: Kind,
     path: &str,
@@ -52,10 +52,7 @@ async fn state(workers: &Workers, kind: Kind, owner: u128) -> anyhow::Result<Val
     Ok(json!({"seq": generation * GENERATION_SPAN}))
 }
 
-pub(in crate::main_process) async fn snapshot(
-    workers: &Workers,
-    owner: u128,
-) -> anyhow::Result<Value> {
+pub(crate) async fn snapshot(workers: &Workers, owner: u128) -> anyhow::Result<Value> {
     let (tcp, udp) = tokio::try_join!(
         state(workers, Kind::Tcp, owner),
         state(workers, Kind::Udp, owner)
@@ -71,7 +68,7 @@ pub(in crate::main_process) async fn snapshot(
 
 /// The operator has a WS subscription in the host only. Polling an existing
 /// session renews its lease in each child without creating workers or sockets.
-pub(in crate::main_process) async fn keep_alive(workers: &Workers, owner: u128) {
+pub(crate) async fn keep_alive(workers: &Workers, owner: u128) {
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
         let _ = tokio::join!(

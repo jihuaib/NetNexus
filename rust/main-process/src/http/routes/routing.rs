@@ -1,6 +1,6 @@
 //! Apply the host's grants, select a worker, and keep native file handling
 //! in the desktop process. Embedded hosts use the same routing handlers locally.
-use crate::main_process::{clients::Workers, App};
+use crate::{clients::Workers, App};
 use axum::{
     body::{to_bytes, Body},
     extract::{FromRequest, OriginalUri, Request, State},

@@ -3,51 +3,76 @@ resolver = "2"
 members = [
     "apps/desktop",
     "apps/server",
+    "main-process",
+    "main-process/bmp-sample",
     "main-process/external-access",
     "main-process/network-tools",
+    "main-process/process-metrics",
     "main-process/service",
     "main-process/tools",
-    "sub-process",
-    "shared/*",
-    "crates/api",
-    "crates/bgp",
-    "crates/bmp",
-    "crates/bmp-sample",
-    "crates/codec/*",
-    "crates/ftp",
-    "crates/process-metrics",
-    "crates/route-storage",
-    "crates/socket-tools",
-    "crates/storage",
-    "crates/syslog",
-    "crates/tcp-auth",
-    "crates/tftp",
-    "crates/transfer-fs",
+    "sub-process/*",
+    "shared/contracts",
+    "shared/http",
+    "shared/route-storage",
+    "shared/routing",
+    "shared/security",
+    "shared/storage",
+    "shared/tcp-auth",
+    "shared/transfer-fs",
+    "shared/transport",
+    "shared/codec/*",
 ]
-# Running cargo test in the workspace must not pull desktop dependencies into headless CI.
+# Keep desktop dependencies out of headless builds and tests.
 default-members = [
     "apps/server",
+    "main-process",
+    "main-process/bmp-sample",
     "main-process/external-access",
     "main-process/network-tools",
+    "main-process/process-metrics",
     "main-process/service",
     "main-process/tools",
-    "sub-process",
-    "shared/*",
-    "crates/api",
-    "crates/bgp",
-    "crates/bmp",
-    "crates/bmp-sample",
-    "crates/codec/*",
-    "crates/ftp",
-    "crates/process-metrics",
-    "crates/route-storage",
-    "crates/socket-tools",
-    "crates/storage",
-    "crates/syslog",
-    "crates/tcp-auth",
-    "crates/tftp",
-    "crates/transfer-fs",
+    "sub-process/*",
+    "shared/contracts",
+    "shared/http",
+    "shared/route-storage",
+    "shared/routing",
+    "shared/security",
+    "shared/storage",
+    "shared/tcp-auth",
+    "shared/transfer-fs",
+    "shared/transport",
+    "shared/codec/*",
 ]
+
+[workspace.dependencies]
+netnexus-api = { path = "main-process" }
+netnexus-bmp-sample = { path = "main-process/bmp-sample" }
+netnexus-external-access = { path = "main-process/external-access" }
+netnexus-network-tools = { path = "main-process/network-tools" }
+netnexus-process-metrics = { path = "main-process/process-metrics" }
+netnexus-core = { path = "main-process/service" }
+netnexus-tools = { path = "main-process/tools" }
+netnexus-bgp = { path = "sub-process/bgp" }
+netnexus-bmp = { path = "sub-process/bmp" }
+netnexus-ftp = { path = "sub-process/ftp" }
+netnexus-sub-process = { path = "sub-process/runtime" }
+netnexus-socket-tools = { path = "sub-process/sockets" }
+netnexus-syslog = { path = "sub-process/syslog" }
+netnexus-tftp = { path = "sub-process/tftp" }
+netnexus-bgp-codec = { path = "shared/codec/bgp" }
+netnexus-bmp-codec = { path = "shared/codec/bmp" }
+netnexus-codec-packet = { path = "shared/codec/packet" }
+netnexus-wire = { path = "shared/codec/wire" }
+netnexus-contracts = { path = "shared/contracts" }
+netnexus-protocol-http = { path = "shared/http" }
+netnexus-route-storage = { path = "shared/route-storage" }
+netnexus-routing = { path = "shared/routing" }
+netnexus-security = { path = "shared/security" }
+netnexus-storage = { path = "shared/storage" }
+netnexus-tcp-auth = { path = "shared/tcp-auth" }
+netnexus-transfer-fs = { path = "shared/transfer-fs" }
+netnexus-transport = { path = "shared/transport" }
 
 [profile.dev]
 debug = 1

@@ -86,7 +86,7 @@ impl Workers {
         Ok(live)
     }
 
-    pub(in crate::main_process) async fn routing_owner(
+    pub(crate) async fn routing_owner(
         &self,
         protocol: Protocol,
         local: &Routing,
@@ -103,7 +103,7 @@ impl Workers {
         }
     }
 
-    pub(in crate::main_process) async fn set_routing(
+    pub(crate) async fn set_routing(
         self: Arc<Self>,
         protocol: Protocol,
         local: Arc<Routing>,

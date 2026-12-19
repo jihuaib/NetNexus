@@ -1,0 +1,26 @@
+[package]
+name = "netnexus-bgp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+cap-fs-ext = "4"
+cap-std = "4"
+fastrand = "2"
+flate2 = "1"
+netnexus-route-storage.workspace = true
+netnexus-bgp-codec.workspace = true
+netnexus-storage.workspace = true
+netnexus-wire.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+socket2 = "0.6"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[[example]]
+name = "bgp_write"
+path = "../../crates/bgp/examples/bgp_write.rs"

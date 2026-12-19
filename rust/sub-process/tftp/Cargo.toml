@@ -1,0 +1,21 @@
+[package]
+name = "netnexus-tftp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+netnexus-transfer-fs.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "transfers"
+path = "../../crates/tftp/tests/transfers.rs"

@@ -1,0 +1,11 @@
+[package]
+name = "netnexus-bmp-codec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+netnexus-wire.workspace = true
+netnexus-bgp-codec.workspace = true
+serde = { version = "1", features = ["derive"] }

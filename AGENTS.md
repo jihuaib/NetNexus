@@ -42,17 +42,20 @@ Keep the existing Electron application usable during the gradual migration.
 
 - `src/`: renderer views, components, router, Vuex store, and UI assets.
 - `rust/apps/` contains the Tauri and headless executables. Both call `netnexus_api::init_process_host()`
-  before starting their app runtime. Keep the public service entry point and existing tests in `rust/crates/api/`.
-- `rust/main-process/` owns management HTTP and WebSocket, service state, grants and external access. Put child
-  registration and cleanup in `src/process/`, and protocol-specific start, stop and query behavior in `src/clients/`.
-- `rust/sub-process/` dispatches one protocol per child. Keep its dependencies independent of the main process
-  and desktop. BGP and BMP start on explicit service start and exit on stop. Keep BMP parser and writer threads
-  inside the BMP child. The host only manages configuration and file metadata or cleanup while routing is stopped.
-- `rust/shared/` holds process contracts, inherited HTTP/2 transport, shared HTTP resources, routing control
-  and security types. `rust/crates/` retains reusable protocol libraries and benchmark-sensitive source paths.
-- `rust/crates/bgp/` owns BGP sessions, route groups and MRT. `rust/crates/bmp/` owns BMP collection, SQLite
-  snapshots and route analysis. Put shared wire types under `rust/crates/codec/` and Linux socket authentication
-  under `rust/crates/tcp-auth/`. Keep credentials out of protocol config, responses and events.
+  before starting their app runtime. Define workspace package paths once in `rust/Cargo.toml`.
+- `rust/main-process/` is the `netnexus-api` package. Keep process selection in `src/bootstrap.rs`, public HTTP
+  and WebSocket in `src/http/`, worker lifecycle in `src/process/`, and protocol clients in `src/clients/`.
+  The `service/` library owns configuration and orchestration. External API and CLI belong in `external-access/`.
+- `rust/sub-process/runtime/` starts one protocol per child. Keep its dependencies independent of the main
+  process and desktop. BGP and BMP start on explicit service start and exit on stop. The host manages configuration
+  and file metadata or cleanup while routing is stopped. Live queries require a running worker.
+- `rust/sub-process/bgp/` owns sessions, route groups and MRT. `rust/sub-process/bmp/` owns collection, parser
+  and writer threads, SQLite snapshots and analysis. FTP, TFTP and Syslog have sibling packages. TCP and UDP
+  share session management in `sockets/` and run as separate workers.
+- `rust/shared/` holds process contracts, inherited HTTP/2 transport, shared HTTP resources, logging, routing
+  control, codecs, storage and authentication. Keep credentials out of protocol config, responses and events.
+- `rust/crates/` is reserved for frozen test and benchmark paths. Edit production code at the workspace paths
+  above. Keep the benchmark links pointing at the actual sources and keep each test at its existing path.
 - `src/router/routing.js` contains the common routing workspaces. `src/api/` owns the protocol clients and
   `src/platform/routing.js` adapts them to the original views without depending on Electron.
 - `electron/`: main process, preload APIs, application controllers, protocol workers, parsers, and utilities.

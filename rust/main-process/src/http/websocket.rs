@@ -1,5 +1,5 @@
 use super::App;
-use crate::main_process::clients::sockets;
+use crate::clients::sockets;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},

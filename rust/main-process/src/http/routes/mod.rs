@@ -24,7 +24,7 @@ use netnexus_protocol_http::{
 };
 use serde::Deserialize;
 
-pub(in crate::main_process) fn router(app: App) -> Router {
+pub(crate) fn router(app: App) -> Router {
     let api = Router::new()
         .merge(external::resources())
         .merge(routing::resources(&app))
