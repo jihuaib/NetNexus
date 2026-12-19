@@ -7,6 +7,9 @@ Keep the existing Electron application usable during the gradual migration.
 
 ## Refactoring constraints
 
+- Reuse the existing Vue main window, navigation, tabs, monitor layout and `electron/splash.html` startup screen.
+  Keep a single source for each across Electron, Tauri and browser mode where applicable. Do not create a second
+  shell, splash screen or visual redesign for the migration. Adapt data, routes and platform capabilities instead.
 - Freeze existing CI cases during refactoring. Keep test paths, contents, fixtures, snapshots, expected values,
   timeouts, test discovery and coverage intact. This includes `test/`, Rust test files and inline test modules,
   the desktop smoke test, scripts such as `scripts/test-rust-ui.js`, npm test commands and CI workflows.
