@@ -2,7 +2,10 @@
     <div class="nn-main-container">
         <!-- 固定 Tabs -->
         <div class="fixed-tabs">
-            <nn-tabs v-model:active-key="activeTabKey" @change="handleTabChange">
+            <nn-tabs v-if="sampleOnly" active-key="sample">
+                <nn-tab-pane key="sample" tab="BMP 样例" />
+            </nn-tabs>
+            <nn-tabs v-else v-model:active-key="activeTabKey" @change="handleTabChange">
                 <nn-tab-pane key="bmp-config" tab="BMP配置" />
                 <nn-tab-pane key="route-assurance" tab="路由矩阵" />
                 <nn-tab-pane key="route-lens" tab="路由追踪" />
@@ -30,6 +33,7 @@
 
     const route = useRoute();
     const router = useRouter();
+    const sampleOnly = router.hasRoute('BmpSample');
     const activeTabKey = ref('bmp-config');
     const currentTab = ref(null);
     const defaultTabKey = 'bmp-config';
@@ -65,6 +69,7 @@
     watch(() => route.path, syncActiveTab, { immediate: true });
 
     onActivated(() => {
+        if (sampleOnly) return;
         if (route.path === '/bmp' || route.path === '/bmp/') {
             activeTabKey.value = defaultTabKey;
             router.replace(`/bmp/${defaultTabKey}`);

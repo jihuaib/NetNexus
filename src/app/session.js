@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { isAppThemePreset, setThemePreset } from 'netnexus-ui/theme';
 import { createBmpApi } from '../api/bmp';
 import { createSettingsApi } from '../api/settings';
@@ -59,6 +59,7 @@ export function createSession(router) {
         status,
         runtime: syslog.runtime,
         online: events.online,
+        connectionText: computed(() => (events.online.value ? '实时连接正常' : '连接中断，正在重连…')),
         loading,
         loginError,
         start,

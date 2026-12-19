@@ -1,35 +1,64 @@
-import { createApp } from 'vue';
-import { createRouter, createWebHashHistory } from 'vue-router';
+import { createApp, nextTick } from 'vue';
 import NetNexusUi, { initializeTheme } from 'netnexus-ui';
 import 'netnexus-ui/reset.css';
 import 'netnexus-ui/base.css';
 import 'netnexus-ui/style.css';
 import '../assets/styles/common.css';
-import AppShell from './AppShell.vue';
-import BmpSample from '../view/bmp/BmpSample.vue';
-import AppSettings from '../view/settings/AppSettings.vue';
-import SyslogConfig from '../view/syslog/SyslogConfig.vue';
-import SyslogMessageLog from '../view/syslog/SyslogMessageLog.vue';
-import { consumeBootstrap, monitorPath } from '../platform/windows';
+import App from '../App.vue';
+import store from '../store';
+import { createAppRouter, mainWindow, monitorWindow, syslogModule, syslogMonitor } from '../router/shared';
+import { consumeBootstrap, signalReadyAfterPaint, signalStartupError } from '../platform/windows';
 import { createSession } from './session';
 
-const routes = [
-    { path: '/syslog/syslog-config', name: 'Syslog', component: SyslogConfig },
-    { path: monitorPath, name: 'Syslog 消息监控', component: SyslogMessageLog },
-    { path: '/bmp/sample', name: 'BMP 路由样例', component: BmpSample },
-    { path: '/settings', name: '设置', component: AppSettings },
-    { path: '/about', name: '关于', component: AppSettings },
-    { path: '/:pathMatch(.*)*', redirect: '/syslog/syslog-config' }
-];
-
-let code = consumeBootstrap(routes);
-initializeTheme();
-const router = createRouter({ history: createWebHashHistory(), routes });
-const session = createSession(router);
-const app = createApp(AppShell);
-app.use(NetNexusUi).use(router).provide('rustSession', session);
-router.isReady().then(() => {
+async function mountApp() {
+    const code = consumeBootstrap();
+    initializeTheme();
+    const router = createAppRouter([
+        { ...monitorWindow, children: [syslogMonitor] },
+        {
+            ...mainWindow,
+            children: [
+                { path: '/', redirect: '/syslog' },
+                syslogModule,
+                {
+                    path: '/bmp',
+                    name: 'BmpMain',
+                    component: () => import('../view/bmp/BmpMain.vue'),
+                    redirect: '/bmp/sample',
+                    meta: { keepAlive: true },
+                    children: [
+                        {
+                            path: 'sample',
+                            name: 'BmpSample',
+                            component: () => import('../view/bmp/BmpSample.vue'),
+                            meta: { keepAlive: true }
+                        }
+                    ]
+                },
+                { path: '/settings', component: () => import('../view/settings/AppSettings.vue') },
+                { path: '/about', component: () => import('../view/settings/AppSettings.vue') }
+            ]
+        },
+        { path: '/:pathMatch(.*)*', redirect: '/syslog' }
+    ]);
+    const session = createSession(router);
+    router.afterEach((to, from) => {
+        if (!to.meta.monitorWindow) document.title = 'NetNexus';
+        if (session.status.value && to.meta.monitorWindow !== from.meta.monitorWindow) session.connect();
+    });
+    const app = createApp(App);
+    app.use(NetNexusUi).use(router).use(store).provide('rustSession', session);
+    app.onUnmount(session.disconnect);
+    await router.isReady();
     app.mount('#app');
-    session.start(code);
-    code = null;
+    await session.start(code);
+    if (session.status.value?.mode === 'desktop') {
+        await nextTick();
+        signalReadyAfterPaint();
+    }
+}
+
+mountApp().catch(error => {
+    console.error('主窗口初始化失败', error);
+    signalStartupError();
 });

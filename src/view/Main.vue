@@ -37,7 +37,17 @@
             </nav>
             <!-- 底部菜单按钮 -->
             <div class="bottom-menu-btn">
-                <nn-dropdown :trigger="['click']" placement="topRight">
+                <template v-if="browser">
+                    <router-link to="/settings" aria-label="设置" title="设置">
+                        <SettingOutlined />
+                        <span v-if="!isCollapsed">设置</span>
+                    </router-link>
+                    <router-link to="/about" aria-label="关于" title="关于">
+                        <InfoCircleOutlined />
+                        <span v-if="!isCollapsed">关于</span>
+                    </router-link>
+                </template>
+                <nn-dropdown v-else :trigger="['click']" placement="topRight">
                     <nn-button type="text" aria-label="更多选项" title="更多选项">
                         <template #icon><SettingOutlined /></template>
                         <span v-if="!isCollapsed">更多选项</span>
@@ -51,6 +61,7 @@
                                 </nn-space>
                             </nn-menu-item>
                             <nn-menu-item
+                                v-if="!session"
                                 key="process-resource-manager"
                                 data-testid="open-process-resource-manager"
                                 @click="handleBottomMenuClick('process-resource-manager')"
@@ -60,7 +71,7 @@
                                     <span>进程资源管理器</span>
                                 </nn-space>
                             </nn-menu-item>
-                            <nn-menu-item key="developer" @click="handleBottomMenuClick('developer')">
+                            <nn-menu-item v-if="!session" key="developer" @click="handleBottomMenuClick('developer')">
                                 <nn-space>
                                     <ToolOutlined />
                                     <span>开发人员选项</span>
@@ -75,6 +86,13 @@
                         </nn-menu>
                     </template>
                 </nn-dropdown>
+                <small
+                    v-if="browser || (session && !session.online.value)"
+                    role="status"
+                    data-testid="connection-status"
+                >
+                    {{ session.connectionText.value }}
+                </small>
             </div>
         </aside>
         <!-- 内容区域 -->
@@ -89,18 +107,18 @@
         </div>
 
         <!-- 设置弹窗 -->
-        <SettingsDialog ref="settingsDialog" @open-changelog="openChangelog" />
+        <SettingsDialog v-if="!browser" ref="settingsDialog" @open-changelog="openChangelog" />
 
-        <ChangelogDialog ref="changelogDialog" />
+        <ChangelogDialog v-if="!session" ref="changelogDialog" />
 
         <!-- 更新通知 -->
-        <UpdateNotification />
+        <UpdateNotification v-if="!session" />
     </div>
 </template>
 
 <script setup>
-    import { ref, watch, h, onMounted, onUnmounted } from 'vue';
-    import { useRouter, useRoute } from 'vue-router';
+    import { inject, ref, watch, h, onMounted, onUnmounted } from 'vue';
+    import { RouterLink, useRouter, useRoute } from 'vue-router';
     import { useStore } from 'vuex';
     import {
         ClusterOutlined,
@@ -111,6 +129,7 @@
         ToolOutlined
     } from 'netnexus-ui/icons';
     import { moduleNavigationIcons } from '../const/navigationIcons';
+    import { onOpenSettings } from '../platform/windows';
 
     import SettingsDialog from '../components/SettingsDialog.vue';
     import ChangelogDialog from '../components/ChangelogDialog.vue';
@@ -119,6 +138,8 @@
     import { notify } from '../utils/notify';
     import appLogoUrl from '../../electron/assets/logo.png';
 
+    const session = inject('rustSession', null);
+    const browser = session?.status.value?.mode === 'server';
     const router = useRouter();
     const route = useRoute();
     const store = useStore();
@@ -251,10 +272,26 @@
         }
     ]);
 
+    // Keep the original module order and icons on every platform. Only registered
+    // routes can be activated in the standalone build.
+    if (session) {
+        const available = new Set(router.getRoutes().map(record => record.path));
+        for (const item of items.value) {
+            if (!available.has(item.route)) {
+                item.disabled = true;
+                item.title += '（当前版本暂未提供）';
+            } else if (browser) {
+                const label = item.route === '/bmp' ? 'BMP 样例' : item.label;
+                item.label = () => h(RouterLink, { to: item.route }, () => label);
+            }
+        }
+    }
+
     // 菜单点击事件
-    const handleSelect = ({ key }) => {
+    const handleSelect = ({ key, domEvent }) => {
+        if (domEvent?.target?.closest?.('a')) return;
         const selectedItem = items.value.find(item => item.key === key);
-        if (selectedItem) {
+        if (selectedItem && !selectedItem.disabled) {
             const isCurrentSection =
                 route.path === selectedItem.route || route.path.startsWith(`${selectedItem.route}/`);
             if (isCurrentSection) {
@@ -295,9 +332,10 @@
         if (key === 'developer') {
             window.commonApi.openDeveloperOptions();
         } else if (key === 'about') {
-            window.commonApi.openSoftwareInfo();
+            if (session) router.push('/about');
+            else window.commonApi.openSoftwareInfo();
         } else if (key === 'settings') {
-            settingsDialog.value.openDialog();
+            handleOpenSettings();
         } else if (key === 'process-resource-manager') {
             openProcessResourceManager();
         }
@@ -305,8 +343,14 @@
 
     // Handle opening settings from child components
     const handleOpenSettings = category => {
-        settingsDialog.value.openDialog(category);
+        if (browser) router.push('/settings');
+        else settingsDialog.value.openDialog(category);
     };
+
+    if (session && !browser) {
+        const unsubscribe = onOpenSettings(() => handleOpenSettings());
+        onUnmounted(unsubscribe);
+    }
 
     // 切换菜单收缩状态
     const toggleCollapse = () => {
@@ -323,6 +367,8 @@
         const matchedItem = items.value.find(item => path === item.route || path.startsWith(`${item.route}/`));
         if (matchedItem) {
             current.value = [matchedItem.key];
+        } else if (session) {
+            current.value = [];
         }
     };
 
@@ -352,7 +398,7 @@
 
         // 注册到 modalResizeHandler 的回调
         modalResizeHandler.onZoomChange(handleSidebarResize);
-        showChangelogOnFirstLaunch();
+        if (!session) showChangelogOnFirstLaunch();
     });
 
     // 组件卸载时移除监听器
@@ -494,6 +540,41 @@
         flex: 0 0 auto;
     }
 
+    .main-menu :deep(.nn-menu-item-disabled) {
+        cursor: not-allowed;
+        opacity: 0.5;
+    }
+
+    .main-menu :deep(a),
+    .bottom-menu-btn a {
+        color: inherit;
+        text-decoration: none;
+    }
+
+    .bottom-menu-btn a {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding-inline: 10px;
+        height: 36px;
+        font-size: 13px;
+        color: var(--nn-color-text-secondary);
+    }
+
+    .bottom-menu-btn a:hover,
+    .bottom-menu-btn a.router-link-active {
+        background: var(--nn-color-bg-hover);
+        color: var(--nn-color-text-info);
+    }
+
+    .bottom-menu-btn small {
+        display: block;
+        padding: 4px 0;
+        color: var(--nn-color-text-secondary);
+        font-size: 12px;
+        text-align: center;
+    }
+
     .bottom-menu-btn :deep(.nn-dropdown),
     .bottom-menu-btn :deep(.nn-dropdown-trigger),
     .bottom-menu-btn :deep(.nn-button) {
@@ -513,6 +594,7 @@
         padding-inline: 8px;
     }
 
+    .sider.collapsed .bottom-menu-btn a,
     .sider.collapsed .bottom-menu-btn :deep(.nn-button) {
         justify-content: center;
         gap: 0;

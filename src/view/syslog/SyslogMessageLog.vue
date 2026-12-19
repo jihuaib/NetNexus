@@ -3,6 +3,13 @@
         <nn-card title="Syslog消息日志" class="adaptive-table-card">
             <template #extra>
                 <nn-space>
+                    <small
+                        v-if="session && (session.status.value?.mode === 'server' || !session.online.value)"
+                        role="status"
+                        data-testid="connection-status"
+                    >
+                        {{ session.connectionText.value }}
+                    </small>
                     <nn-button :loading="loading" @click="() => loadMessageList()">刷新</nn-button>
                     <nn-button
                         danger

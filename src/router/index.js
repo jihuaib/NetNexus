@@ -1,7 +1,5 @@
-import { createRouter, createWebHashHistory } from 'vue-router';
-import store from '../store';
+import { createAppRouter, mainWindow, monitorWindow, syslogModule, syslogMonitor } from './shared';
 
-const Main = () => import('../view/Main.vue');
 const ToolMain = () => import('../view/tools/ToolMain.vue');
 const StringGenerator = () => import('../view/tools/StringGenerator.vue');
 const PacketParser = () => import('../view/tools/PacketParser.vue');
@@ -73,21 +71,15 @@ const HwtacacsSession = () => import('../view/hwtacacs/HwtacacsSession.vue');
 const TftpMain = () => import('../view/tftp/TftpMain.vue');
 const TftpConfig = () => import('../view/tftp/TftpConfig.vue');
 const TftpTransferLog = () => import('../view/tftp/TftpTransferLog.vue');
-const SyslogMain = () => import('../view/syslog/SyslogMain.vue');
-const SyslogConfig = () => import('../view/syslog/SyslogConfig.vue');
-const SyslogMessageLog = () => import('../view/syslog/SyslogMessageLog.vue');
 const GrpcMain = () => import('../view/grpc/GrpcMain.vue');
 const GrpcProto = () => import('../view/grpc/GrpcProto.vue');
 const GrpcWorkspace = () => import('../view/grpc/GrpcWorkspace.vue');
 const GrpcMessageLog = () => import('../view/grpc/GrpcMessageLog.vue');
-const MonitorWindow = () => import('../view/MonitorWindow.vue');
 const ProcessResourceManager = () => import('../view/system/ProcessResourceManager.vue');
 
 const routes = [
     {
-        path: '/monitor',
-        component: MonitorWindow,
-        meta: { monitorWindow: true },
+        ...monitorWindow,
         children: [
             {
                 path: 'process-resource-manager',
@@ -100,16 +92,7 @@ const routes = [
                     monitorTestId: 'process-resource-manager-shell'
                 }
             },
-            {
-                path: 'syslog-message-log',
-                name: 'SyslogMessageLogMonitor',
-                component: SyslogMessageLog,
-                meta: {
-                    monitorWindow: true,
-                    windowTitle: 'Syslog 消息监控 - NetNexus',
-                    monitorTestId: 'syslog-monitor-shell'
-                }
-            },
+            syslogMonitor,
             {
                 path: 'grpc-message-log',
                 name: 'GrpcMessageLogMonitor',
@@ -180,10 +163,7 @@ const routes = [
         ]
     },
     {
-        path: '/',
-        component: Main,
-        name: 'Main',
-        meta: { keepAlive: true },
+        ...mainWindow,
         children: [
             { path: '/', redirect: '/tools' },
             {
@@ -650,25 +630,7 @@ const routes = [
                     }
                 ]
             },
-            {
-                path: '/syslog',
-                name: 'SyslogMain',
-                component: SyslogMain,
-                meta: { keepAlive: true },
-                redirect: '/syslog/syslog-config',
-                children: [
-                    {
-                        path: 'syslog-config',
-                        name: 'SyslogConfig',
-                        component: SyslogConfig,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'syslog-message-log',
-                        redirect: '/syslog/syslog-config'
-                    }
-                ]
-            },
+            syslogModule,
             {
                 path: '/grpc',
                 name: 'GrpcMain',
@@ -702,22 +664,4 @@ const routes = [
     }
 ];
 
-const router = createRouter({
-    history: createWebHashHistory(),
-    routes
-});
-
-router.beforeEach((to, _from, next) => {
-    if (to.name && to.meta && to.meta.keepAlive) {
-        store.dispatch('addCachedView', to);
-        let matched = to.matched;
-        matched.forEach(record => {
-            if (record.name && record.meta.keepAlive) {
-                store.dispatch('addCachedView', record);
-            }
-        });
-    }
-    next();
-});
-
-export default router;
+export default createAppRouter(routes);

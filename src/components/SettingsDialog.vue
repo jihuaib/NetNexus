@@ -20,7 +20,7 @@
 </template>
 
 <script setup>
-    import { ref, computed, nextTick, watch } from 'vue';
+    import { ref, computed, inject, nextTick, watch } from 'vue';
     import { settingsNavigationIcons } from '../const/navigationIcons';
 
     import GeneralSettings from '../view/settings/GeneralSettings.vue';
@@ -44,6 +44,7 @@
 
     // Use a local state instead of relying solely on the computed property
     const isOpen = ref(props.open);
+    const session = inject('rustSession', null);
 
     // Update isOpen when props.open changes
     watch(
@@ -67,11 +68,11 @@
         }
     );
 
-    const settingsNavigationItems = Object.freeze([
+    const navigationItems = Object.freeze([
         {
             key: 'general',
             label: '通用',
-            description: '界面主题与运行日志',
+            description: session ? '界面主题' : '界面主题与运行日志',
             icon: settingsNavigationIcons.general
         },
         {
@@ -123,6 +124,7 @@
             icon: settingsNavigationIcons.update
         }
     ]);
+    const settingsNavigationItems = session ? navigationItems.filter(item => item.key === 'general') : navigationItems;
 
     const settingComponents = Object.freeze({
         general: GeneralSettings,
@@ -139,7 +141,9 @@
     const activeKey = ref('general');
     const currentSettingRef = ref(null);
 
-    const currentSettingComponent = computed(() => settingComponents[activeKey.value] || GeneralSettings);
+    const currentSettingComponent = computed(() =>
+        session ? GeneralSettings : settingComponents[activeKey.value] || GeneralSettings
+    );
 
     const wipeCurrentPlaintext = () => {
         currentSettingRef.value?.wipePlaintextKeys?.();
@@ -152,7 +156,7 @@
     };
 
     const openDialog = (category = 'general') => {
-        activeKey.value = category;
+        activeKey.value = session ? 'general' : category;
         isOpen.value = true;
     };
 

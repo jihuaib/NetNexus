@@ -90,7 +90,7 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
         "settings" => {
             windows::focus_main(app);
             if let Some(main) = app.get_webview_window("main") {
-                let _ = main.eval("location.hash='/settings'");
+                let _ = main.eval("window.dispatchEvent(new Event('netnexus:open-settings'))");
             }
         }
         "about" => app

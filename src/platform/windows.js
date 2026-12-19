@@ -1,11 +1,11 @@
 export const monitorPath = '/monitor/syslog-message-log';
 
 // Remove the single-use desktop grant before the hash router sees it or stores it in history.
-export function consumeBootstrap(routes) {
+export function consumeBootstrap() {
     const params = new URLSearchParams(location.hash.slice(1));
     if (!params.has('bootstrap')) return null;
-    const route = routes.find(item => item.path === params.get('route'));
-    history.replaceState(null, '', '/#' + (route?.path || '/'));
+    const route = params.get('route') === monitorPath ? monitorPath : '/';
+    history.replaceState(null, '', '/#' + route);
     return params.get('bootstrap');
 }
 
@@ -36,4 +36,9 @@ export function signalReadyAfterPaint() {
 export function onConfigChanged(handler) {
     window.addEventListener('netnexus:config-changed', handler);
     return () => window.removeEventListener('netnexus:config-changed', handler);
+}
+
+export function onOpenSettings(handler) {
+    window.addEventListener('netnexus:open-settings', handler);
+    return () => window.removeEventListener('netnexus:open-settings', handler);
 }

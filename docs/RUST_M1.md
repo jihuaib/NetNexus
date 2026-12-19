@@ -4,6 +4,8 @@ M1 是可独立试用的 Rust 版本。桌面用户双击 NetNexus 即可使用�
 
 两个入口共用 Syslog 接收器、配置、查询接口、WebSocket 事件和 Vue 页面。主窗口支持主题设置、Syslog 启停及状态显示。**BMP 仅提供只读样例**，从内置的 3 个 BMPv4 报文解出 48 条 IPv4 路由，用内存 SQLite 分页查询。实际 BMP 采集、BGP 及其他未迁移协议仍使用 Electron 版。
 
+Tauri 启动时直接加载 Electron 版的 `electron/splash.html` 和原 Logo。桌面和浏览器共用原版侧栏、标签页及独立监控窗口。Rust 版默认打开 Syslog，尚未迁移的模块保留在原位置并置灰。桌面端从“更多选项 → 设置”或系统菜单打开原版设置弹窗，浏览器登录后可从侧栏底部进入设置。
+
 ## 试用桌面版
 
 1. 打开应用。若已安装同名的 Electron 版，先将试用版放在单独目录，避免覆盖。重复打开会聚焦当前主窗口。
@@ -72,7 +74,9 @@ npm run build:server
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/app/` | Tauri 与浏览器共用的 Vue 入口、导航、路由和会话装配 |
+| `src/app/` | Tauri 与浏览器共用的 Vue 入口、可用路由和会话装配 |
+| `src/router/shared.js` | 各运行模式共用的主窗口、监控窗、Syslog 路由和视图缓存逻辑 |
+| `src/view/Main.vue`、`src/view/MonitorWindow.vue` | 原版主窗口与独立监控窗布局 |
 | `src/transport/` | 同源 HTTP、认证、WebSocket 订阅、断线重连和快照恢复 |
 | `src/api/` | Syslog、BMP 查询和设置接口，维护协议自己的运行状态和配置版本 |
 | `src/platform/` | 一次性授权、开窗、原生事件和原版 Electron 接口适配 |

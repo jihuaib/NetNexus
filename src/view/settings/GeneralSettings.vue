@@ -1,12 +1,17 @@
 <template>
     <nn-settings class="general-settings">
         <nn-settings-section title="主题" description="选择界面配色，切换后立即预览。">
-            <nn-settings-item title="界面主题" description="保存后会在下次启动时恢复" actions-width="min(600px, 100%)">
+            <nn-settings-item
+                title="界面主题"
+                :description="session ? '主题自动保存到当前服务实例。' : '保存后会在下次启动时恢复'"
+                actions-width="min(600px, 100%)"
+            >
                 <template #actions>
                     <nn-radio-group
                         v-model:value="settingsForm.themePreset"
                         class="theme-preset-options"
                         aria-label="主题颜色"
+                        :disabled="savingTheme"
                         @change="handleThemePresetChange($event.target.value)"
                     >
                         <nn-radio
@@ -35,7 +40,7 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <nn-settings-section title="日志" description="控制运行日志级别、单个文件大小和保留文件数量。">
+        <nn-settings-section v-if="!session" title="日志" description="控制运行日志级别、单个文件大小和保留文件数量。">
             <nn-settings-item
                 title="日志级别"
                 description="高频场景建议保持关闭或警告"
@@ -90,14 +95,14 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <div class="settings-page-actions">
+        <div v-if="!session" class="settings-page-actions">
             <nn-button type="primary" @click="saveSettings">保存设置</nn-button>
         </div>
     </nn-settings>
 </template>
 
 <script setup>
-    import { ref, onMounted } from 'vue';
+    import { inject, ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_LOG_SETTINGS } from '../../const/toolsConst';
     import logSettings from '../../../shared/logSettings';
@@ -105,7 +110,9 @@
     import { CheckCircleOutlined } from 'netnexus-ui/icons';
     import { getThemeState, setThemePreset } from '../../utils/themeManager';
 
+    const session = inject('rustSession', null);
     const { themePreset } = getThemeState();
+    const savingTheme = ref(false);
     const { LOG_FILE_LIMITS, normalizeLogFileSettings } = logSettings;
     const themePresetOptions = APP_THEME_PRESET_OPTIONS;
     const settingsForm = ref({
@@ -130,12 +137,27 @@
         }
     };
 
-    const handleThemePresetChange = value => {
-        setThemePreset(value, { persistLocal: false });
+    const handleThemePresetChange = async value => {
+        if (!session) {
+            setThemePreset(value, { persistLocal: false });
+            return;
+        }
+        savingTheme.value = true;
+        try {
+            await session.settings.saveTheme(value);
+            setThemePreset(value);
+            notify.success('主题已保存');
+        } catch (error) {
+            settingsForm.value.themePreset = themePreset.value;
+            notify.error(error.message);
+        } finally {
+            savingTheme.value = false;
+        }
     };
 
     // 保存设置
     const saveSettings = async () => {
+        if (session) return;
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
             payload.themePreset = normalizeThemePreset(payload.themePreset);
@@ -159,9 +181,7 @@
         }
     };
 
-    onMounted(() => {
-        getSettings();
-    });
+    if (!session) onMounted(getSettings);
 </script>
 
 <style scoped>
@@ -316,6 +336,7 @@
     }
 
     .theme-preset-label {
+        pointer-events: auto;
         display: flex;
         min-width: 0;
         align-items: center;
