@@ -8,6 +8,9 @@ members = [
     "crates/security",
     "crates/storage",
     "crates/syslog",
+    "crates/tcp-auth",
+    "crates/bgp",
+    "crates/bmp",
     "crates/bmp-sample",
     "crates/codec/*",
 ]
@@ -19,6 +22,9 @@ default-members = [
     "crates/security",
     "crates/storage",
     "crates/syslog",
+    "crates/tcp-auth",
+    "crates/bgp",
+    "crates/bmp",
     "crates/bmp-sample",
     "crates/codec/*",
 ]

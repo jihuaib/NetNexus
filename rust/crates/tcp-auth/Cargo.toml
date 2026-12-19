@@ -1,0 +1,16 @@
+[package]
+name = "netnexus-tcp-auth"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+serde_json = "1"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["net"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+zeroize = "1"

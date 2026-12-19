@@ -1,0 +1,18 @@
+[package]
+name = "netnexus-bmp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+netnexus-bgp-codec = { path = "../codec/bgp" }
+netnexus-bmp-codec = { path = "../codec/bmp" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "macros", "time"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ipnet = "2"
+socket2 = "0.6"
+netnexus-tcp-auth = { path = "../tcp-auth" }

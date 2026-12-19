@@ -7,3 +7,4 @@ publish = false
 [dependencies]
 anyhow = "1"
 netnexus-wire = { path = "../wire" }
+serde = { version = "1", features = ["derive"] }

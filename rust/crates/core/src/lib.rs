@@ -1,5 +1,7 @@
 //! One runtime per service instance. Native actions and HTTP handlers share these operations.
 mod events;
+mod profiles;
+mod routing;
 mod settings;
 mod syslog;
 
@@ -11,6 +13,7 @@ use tokio::sync::watch;
 
 pub use events::{Event, Subscription};
 pub use netnexus_syslog::Config as SyslogConfig;
+pub use routing::{Protocol, Routing};
 pub use settings::{Configuration, Settings};
 pub use syslog::SavedConfig;
 
@@ -30,6 +33,7 @@ pub enum Error {
 
 pub struct Runtime {
     pub settings: Configuration,
+    pub routing: Routing,
     syslog: Syslog,
     sample: Mutex<Sample>,
     events: Arc<events::Events>,
@@ -38,7 +42,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(store: Arc<Store>, syslog_loopback: bool) -> anyhow::Result<Self> {
-        let settings = Configuration::load(store)?;
+        let settings = Configuration::load(store.clone())?;
         let sample = Mutex::new(Sample::load()?);
         let syslog = if syslog_loopback {
             Syslog::loopback()
@@ -47,7 +51,9 @@ impl Runtime {
         };
         let (stopping, stop) = watch::channel(false);
         let events = events::Events::start(syslog.subscribe(), stop);
+        let routing = Routing::new(store.directory(), events.clone(), stopping.subscribe())?;
         Ok(Self {
+            routing,
             settings,
             syslog,
             sample,
@@ -72,7 +78,12 @@ impl Runtime {
         self.request_stop();
         // Serialize with any in-flight start. A later start will observe the stop flag.
         let _guard = self.settings.lock().await;
-        let _ = self.syslog.stop().await;
+        tokio::join!(
+            async {
+                let _ = self.syslog.stop().await;
+            },
+            self.routing.shutdown()
+        );
     }
 
     pub async fn sample_page(self: &Arc<Self>, page: u32, size: u32) -> anyhow::Result<Page> {

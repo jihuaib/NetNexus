@@ -8,6 +8,7 @@ use axum::{
     response::Response,
 };
 use netnexus_core::{Event, Subscription};
+use netnexus_security::Role;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -32,26 +33,34 @@ pub(crate) async fn upgrade(
     let token = ws
         .requested_protocols()
         .find_map(|p| p.to_str().ok()?.strip_prefix("auth."))
-        .filter(|t| app.endpoint.access.lock().unwrap().authorize(t).is_some())
         .ok_or_else(|| Error(StatusCode::UNAUTHORIZED, "订阅授权无效".into()))?
         .to_owned();
-    let monitor = query.scope.as_deref() == Some("monitor");
+    let role = app
+        .endpoint
+        .access
+        .lock()
+        .unwrap()
+        .authorize(&token)
+        .ok_or_else(crate::error::unauthorized)?;
+    // A browser popup shares its operator session with the opener. Narrow its
+    // event stream without allowing a window grant to change its own scope.
+    let role = match (role, query.scope.as_deref()) {
+        (Role::Operator, Some("monitor")) => Role::Monitor,
+        (Role::Operator, Some(scope)) if scope.starts_with("bmp:") => {
+            Role::BmpMonitor(scope[4..].to_owned())
+        }
+        (role, _) => role,
+    };
     // Subscribe before the 101 response, so the client's post-open snapshot covers any earlier changes.
     let rx = app.runtime.subscribe();
     Ok(ws
         .protocols(["netnexus.v2"])
         .max_frame_size(1024)
         .max_message_size(1024)
-        .on_upgrade(move |socket| stream(socket, app, token, monitor, rx)))
+        .on_upgrade(move |socket| stream(socket, app, token, role, rx)))
 }
 
-async fn stream(
-    mut socket: WebSocket,
-    app: App,
-    token: String,
-    monitor: bool,
-    mut rx: Subscription,
-) {
+async fn stream(mut socket: WebSocket, app: App, token: String, role: Role, mut rx: Subscription) {
     let mut stop = app.runtime.stopping();
     let mut tick = time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -73,7 +82,17 @@ async fn stream(
             event = rx.recv() => match event {
                 Err(RecvError::Closed) => break,
                 Ok(event) if rx.len() <= 128 => match event {
-                    Event::Syslog { seq, data } if !monitor && data["type"] == 1 => {
+                    Event::Routing { name, data } => {
+                        let allow = match &role {
+                            Role::Operator => true,
+                            Role::Monitor => false,
+                            Role::BmpMonitor(key) => name.starts_with("bmp:") && data["clientKey"].as_str() == Some(key),
+                        };
+                        if !allow {continue;}
+                        json!({"type":name.as_ref(),"data":data.as_ref()})
+                    }
+                    Event::Syslog { .. } if matches!(role,Role::BmpMonitor(_)) => continue,
+                    Event::Syslog { seq, data } if role != Role::Monitor && data["type"] == 1 => {
                         pending = Some(envelope(seq, &json!({"type": 4, "stats": data["stats"]})));
                         continue;
                     }

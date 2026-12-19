@@ -1,4 +1,5 @@
 mod bmp;
+mod routing;
 mod syslog;
 mod system;
 
@@ -25,6 +26,7 @@ fn ok(data: impl Serialize) -> Reply {
 
 pub(crate) fn router(app: App) -> Router {
     let api = Router::new()
+        .merge(routing::resources())
         .route("/status", get(system::status))
         .route(
             "/preferences",

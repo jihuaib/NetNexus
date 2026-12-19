@@ -40,7 +40,7 @@ pub(crate) async fn check_origin(State(app): State<App>, req: Request, next: Nex
 
 pub(crate) async fn authorize(
     State(app): State<App>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, Error> {
     let token = req
@@ -73,5 +73,17 @@ pub(crate) async fn authorize(
             return Err(forbidden());
         }
     }
+    if matches!(role, Role::BmpMonitor(_)) {
+        let path = req.uri().path();
+        let allowed = match *req.method() {
+            Method::GET => matches!(path, "/status" | "/preferences"),
+            Method::POST => path.starts_with("/bmp/monitor/"),
+            _ => false,
+        };
+        if !allowed {
+            return Err(forbidden());
+        }
+    }
+    req.extensions_mut().insert(role);
     Ok(next.run(req).await)
 }

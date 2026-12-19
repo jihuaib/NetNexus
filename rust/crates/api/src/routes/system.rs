@@ -25,7 +25,8 @@ pub(super) async fn status(State(app): State<App>) -> Reply {
         "version": env!("CARGO_PKG_VERSION"),
         "instanceId": app.endpoint.instance.to_string(),
         "mode": if app.endpoint.desktop { "desktop" } else { "server" },
-        "modules": ["syslog", "bmp-sample"]
+        "tcpAuthentication": cfg!(target_os="linux"),
+        "modules": ["syslog", "bgp", "bmp", "bmp-sample"]
     }))
 }
 

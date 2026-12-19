@@ -13,10 +13,11 @@ pub fn secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Role {
     Operator,
     Monitor,
+    BmpMonitor(String),
 }
 
 struct Grant {
@@ -82,6 +83,11 @@ impl Access {
         Some(token)
     }
 
+    pub fn revoke(&mut self, role: &Role) {
+        self.codes.retain(|_, grant| &grant.role != role);
+        self.sessions.retain(|_, grant| &grant.role != role);
+    }
+
     pub fn authorize(&mut self, token: &str) -> Option<Role> {
         let now = Instant::now();
         let grant = self.sessions.get_mut(token)?;
@@ -89,6 +95,6 @@ impl Access {
             return None;
         }
         grant.expires = now + SESSION_IDLE;
-        Some(grant.role)
+        Some(grant.role.clone())
     }
 }

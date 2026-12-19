@@ -1,63 +1,154 @@
-//! Shared BGP wire types and decoding. The caller supplies the negotiated context
-//! for this direction of the session, whether the message arrived directly or in BMP.
+//! Typed BGP wire messages shared by sessions, route dumps and BMP monitoring.
+//! Packet boundaries and negotiated ASN widths/Add-Path directions are explicit.
 mod attributes;
+mod detail;
+mod family;
 mod nlri;
+mod open;
+mod special;
+mod subset;
+mod tunnel;
+mod update;
 
-use anyhow::{ensure, Result};
-use netnexus_wire::{number, take, word};
+use anyhow::{bail, ensure, Result};
+use netnexus_wire::{number, word};
+use serde::Serialize;
 
-pub use attributes::{AsPath, Origin, PathAttributes};
-pub use nlri::Ipv4Prefix;
+pub use attributes::{
+    decode_attributes, encode_attributes, AsSegment, Attribute, Attributes, Origin,
+};
+pub use detail::{Mdt, Mvpn, NlriDetail, Qp, Reporter, Unreachability};
+pub use family::AddressFamily;
+pub use nlri::{decode_nlri, encode_nlri, MissingLabel, Nlri};
+pub use open::{Capability, Context, Negotiated, Open};
+pub use special::SrPolicy;
+pub use subset::{decode_update, AsPath, DecodeContext, Ipv4Prefix, PathAttributes, Update};
+pub use tunnel::{route_target, Field as TunnelField, TunnelEncapsulation, TunnelTlv};
+pub use update::{encode_updates, BgpUpdate};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AddressFamily {
-    pub afi: u16,
-    pub safi: u8,
+pub const HEADER_LEN: usize = 19;
+pub const MAX_LEN: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)] // A stream of messages is predominantly UPDATEs.
+pub enum Message {
+    Open(Open),
+    Update(BgpUpdate),
+    Notification {
+        code: u8,
+        subcode: u8,
+        data: Vec<u8>,
+    },
+    Keepalive,
+    RouteRefresh(AddressFamily),
 }
 
-impl AddressFamily {
-    pub const IPV4_UNICAST: Self = Self { afi: 1, safi: 1 };
+/// Accept a header or a prefix of a receive buffer containing at least one header.
+pub fn frame_length(header: &[u8]) -> Result<usize> {
+    let length = monitored_frame_length(header)?;
+    ensure!(length <= MAX_LEN, "BGP message exceeds {MAX_LEN} bytes");
+    Ok(length)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DecodeContext {
-    pub family: AddressFamily,
-    pub four_octet_asns: bool,
-    pub add_path: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Update {
-    pub attributes: PathAttributes,
-    pub announced: Vec<Ipv4Prefix>,
-}
-
-/// Decode exactly one complete BGP message, including the common header.
-/// Unsupported negotiated formats are rejected before interpreting any NLRI.
-pub fn decode_update(mut input: &[u8], context: DecodeContext) -> Result<Update> {
+/// BMP reports come from other speakers, which may emit extended UPDATEs.
+/// This does not advertise extended-message capability to native BGP peers.
+pub fn monitored_frame_length(mut header: &[u8]) -> Result<usize> {
     ensure!(
-        context.family == AddressFamily::IPV4_UNICAST
-            && context.four_octet_asns
-            && !context.add_path,
-        "expected IPv4 unicast with four-byte ASNs and no Add-Path"
+        number::<16>(&mut header)? == [255; 16],
+        "invalid BGP marker"
     );
-    let length = input.len();
+    let length = word(&mut header)?;
+    let [kind] = number(&mut header)?;
+    let min = match kind {
+        1 => 29,
+        2 => 23,
+        3 => 21,
+        4 => HEADER_LEN,
+        5 => 23,
+        _ => bail!("invalid BGP message type {kind}"),
+    };
     ensure!(
-        number::<16>(&mut input)? == [255; 16] && word(&mut input)? == length,
-        "invalid BGP header"
+        length >= min && (kind == 2 || length <= MAX_LEN) && (kind != 4 || length == min),
+        "invalid BGP message length {length}"
     );
+    Ok(length)
+}
+
+pub fn decode_message(bytes: &[u8], ctx: &Context) -> Result<Message> {
     ensure!(
-        number::<1>(&mut input)? == [2] && word(&mut input)? == 0,
-        "expected UPDATE with no withdrawals"
+        frame_length(bytes)? == bytes.len(),
+        "BGP message length mismatch"
     );
-    let attribute_length = word(&mut input)?;
-    let attributes = attributes::decode(take(&mut input, attribute_length)?)?;
-    let mut announced = Vec::new();
-    while !input.is_empty() {
-        announced.push(nlri::decode_prefix(&mut input)?);
-    }
-    Ok(Update {
-        attributes,
-        announced,
+    let mut payload = &bytes[HEADER_LEN..];
+    Ok(match bytes[18] {
+        1 => Message::Open(Open::decode(payload)?),
+        2 => Message::Update(update::decode(payload, ctx, update::Mode::Speaker)?),
+        3 => {
+            let [code, subcode] = number(&mut payload)?;
+            Message::Notification {
+                code,
+                subcode,
+                data: payload.to_vec(),
+            }
+        }
+        4 => Message::Keepalive,
+        5 => {
+            let afi = u16::from_be_bytes(number(&mut payload)?);
+            let [_, safi] = number(&mut payload)?;
+            Message::RouteRefresh(AddressFamily { afi, safi })
+        }
+        _ => bail!("invalid BGP message type"),
     })
+}
+
+/// BMP collectors may report a local route with no AS_PATH or ORIGIN. Keep that
+/// distinction local to collection, without relaxing BGP speaker checks.
+pub fn decode_monitored_update(
+    bytes: &[u8],
+    ctx: &Context,
+    marked_add_path: bool,
+) -> Result<BgpUpdate> {
+    ensure!(
+        monitored_frame_length(bytes)? == bytes.len() && bytes[18] == 2,
+        "invalid embedded BGP UPDATE"
+    );
+    update::decode(
+        &bytes[HEADER_LEN..],
+        ctx,
+        if marked_add_path {
+            update::Mode::CollectorAddPath
+        } else {
+            update::Mode::Collector
+        },
+    )
+}
+
+fn frame(kind: u8, payload: &[u8]) -> Result<Vec<u8>> {
+    let len = HEADER_LEN + payload.len();
+    ensure!(len <= MAX_LEN, "BGP message exceeds {MAX_LEN} bytes");
+    let mut result = Vec::with_capacity(len);
+    result.extend([255; 16]);
+    result.extend((len as u16).to_be_bytes());
+    result.push(kind);
+    result.extend_from_slice(payload);
+    Ok(result)
+}
+
+pub fn encode_message(message: &Message, ctx: &Context) -> Result<Vec<u8>> {
+    match message {
+        Message::Open(open) => frame(1, &open.encode()?),
+        Message::Update(update) => frame(2, &update::encode(update, ctx)?),
+        Message::Notification {
+            code,
+            subcode,
+            data,
+        } => {
+            let mut payload = vec![*code, *subcode];
+            payload.extend_from_slice(data);
+            frame(3, &payload)
+        }
+        Message::Keepalive => frame(4, &[]),
+        Message::RouteRefresh(family) => frame(5, &family.with_reserved()),
+    }
 }

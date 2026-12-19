@@ -2252,11 +2252,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "netnexus-bgp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "fastrand",
+ "flate2",
+ "netnexus-bgp-codec",
+ "netnexus-storage",
+ "netnexus-wire",
+ "rusqlite",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "netnexus-bgp-codec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "netnexus-wire",
+ "serde",
+]
+
+[[package]]
+name = "netnexus-bmp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "ipnet",
+ "netnexus-bgp-codec",
+ "netnexus-bmp-codec",
+ "netnexus-tcp-auth",
+ "rusqlite",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tokio",
 ]
 
 [[package]]
@@ -2266,6 +2302,7 @@ dependencies = [
  "anyhow",
  "netnexus-bgp-codec",
  "netnexus-wire",
+ "serde",
 ]
 
 [[package]]
@@ -2285,9 +2322,12 @@ name = "netnexus-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "netnexus-bgp",
+ "netnexus-bmp",
  "netnexus-bmp-sample",
  "netnexus-storage",
  "netnexus-syslog",
+ "netnexus-tcp-auth",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2299,6 +2339,7 @@ name = "netnexus-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "netnexus-api",
  "serde_json",
  "tauri",
@@ -2331,9 +2372,11 @@ name = "netnexus-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
@@ -2346,6 +2389,19 @@ dependencies = [
  "socket2",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "netnexus-tcp-auth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "serde_json",
+ "socket2",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]

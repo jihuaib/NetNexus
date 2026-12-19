@@ -12,6 +12,7 @@ use tokio::sync::{
 #[derive(Clone)]
 pub enum Event {
     Syslog { seq: u64, data: Arc<Value> },
+    Routing { name: Arc<str>, data: Arc<Value> },
     Resync,
 }
 
@@ -32,6 +33,14 @@ impl Events {
         // Only hold the event channel, never a reference back to the runtime or its directory lock.
         tokio::spawn(events.clone().publish(rx, stop));
         events
+    }
+
+    // Routing events invalidate projections. They must not advance the Syslog cursor.
+    pub(crate) fn routing(&self, name: &str, data: Value) {
+        let _ = self.tx.send(Event::Routing {
+            name: name.into(),
+            data: Arc::new(data),
+        });
     }
 
     pub fn sequence(&self) -> u64 {

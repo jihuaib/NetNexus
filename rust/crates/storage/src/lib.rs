@@ -1,5 +1,7 @@
 //! Exclusive instance directory and atomic file replacement.
+mod secrets;
 use anyhow::{Context, Result};
+pub use secrets::Secrets;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs::{self, File},
@@ -33,6 +35,10 @@ impl Store {
             directory,
             _lock: lock,
         })
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     pub fn load<T: Default + DeserializeOwned>(&self) -> Result<T> {

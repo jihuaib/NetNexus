@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -12,6 +13,34 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{confirm, Desktop};
 
 const MAX_CONFIG_SIZE: u64 = 64 * 1024;
+
+// Called on a blocking worker after taking a snapshot of the RIB. Waiting for
+// the native selector must not hold a database or protocol lifecycle lock.
+pub fn save_mrt(app: &AppHandle, name: &str, encoded: &str) -> Result<Option<String>> {
+    let Some(selection) = app
+        .dialog()
+        .file()
+        .set_title("导出 BGP MRT 路由")
+        .add_filter("MRT", &["mrt"])
+        .set_file_name(name)
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = selection.into_path().context("请选择本地文件")?;
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mrt")),
+        "请选择 .mrt 文件"
+    );
+    let dir = path.parent().context("无效的目标目录")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&STANDARD.decode(encoded)?)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&path)
+        .context("无法写入 MRT，请确认目录可写且没有同名文件")?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
 
 fn read_config(path: &Path) -> Result<Value> {
     ensure!(fs::metadata(path)?.is_file(), "请选择普通 JSON 文件");

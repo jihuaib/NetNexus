@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+netnexus-tcp-auth = { path = "../tcp-auth" }
+netnexus-bgp = { path = "../bgp" }
+netnexus-bmp = { path = "../bmp" }
 netnexus-bmp-sample = { path = "../bmp-sample" }
 netnexus-storage = { path = "../storage" }
 netnexus-syslog = { path = "../syslog" }

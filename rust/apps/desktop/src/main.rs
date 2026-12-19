@@ -22,7 +22,7 @@ struct Desktop {
     splash_ready: watch::Sender<bool>,
     closing: AtomicBool,
     updating: AtomicBool,
-    opening_monitor: AtomicBool,
+    opening_monitors: std::sync::Mutex<std::collections::HashSet<String>>,
     monitor_ready: Notify,
 }
 
@@ -99,7 +99,7 @@ fn request_exit(app: &AppHandle) {
             if service.running().await
                 && !confirm(
                     &app,
-                    "Syslog 正在运行。退出将停止接收消息并关闭监控窗口。",
+                    "网络服务正在运行。退出将断开协议会话、停止接收并关闭监控窗口。",
                     "停止并退出",
                     "取消",
                 )
@@ -134,9 +134,12 @@ async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), Str
         if let Some(existing) = slot.as_ref() {
             existing.clone()
         } else {
-            let service = Service::desktop(directory)
-                .await
-                .map_err(|e| format!("本地服务启动失败。{e}"))?;
+            let handle = app.clone();
+            let service = Service::desktop_with_mrt_writer(directory, move |name, data| {
+                files::save_mrt(&handle, name, data)
+            })
+            .await
+            .map_err(|e| format!("本地服务启动失败。{e}"))?;
             *slot = Some(service.clone());
             service
         }

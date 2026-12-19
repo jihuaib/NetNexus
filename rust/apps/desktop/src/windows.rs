@@ -1,7 +1,7 @@
 use std::sync::{atomic::Ordering, Mutex};
 use std::time::Duration;
 
-use netnexus_api::Service;
+use netnexus_api::{bmp_monitor_key, Service};
 use tauri::{
     webview::NewWindowResponse, AppHandle, Manager, Url, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
@@ -21,10 +21,29 @@ const READY_SCRIPT: &str = r#"
     window.addEventListener('netnexus:error', () => location.replace('/.desktop/error'), {once:true});
 "#;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub enum Page {
     Main,
     Monitor,
+    Bmp(String),
+}
+
+impl Page {
+    fn label(&self) -> String {
+        match self {
+            Self::Main => "main".into(),
+            Self::Monitor => MONITOR.into(),
+            Self::Bmp(key) => format!("bmp-{}", key.trim_start_matches("source:")),
+        }
+    }
+
+    fn route(&self) -> String {
+        match self {
+            Self::Main => "/".into(),
+            Self::Monitor => MONITOR_ROUTE.into(),
+            Self::Bmp(key) => format!("/monitor/bmp-client?clientKey={key}"),
+        }
+    }
 }
 
 pub(super) fn focus(window: WebviewWindow) {
@@ -60,30 +79,58 @@ fn monitor_request(url: &Url, origin: &str) -> bool {
 }
 
 pub fn show_monitor(app: &AppHandle) {
+    show_page(app, Page::Monitor);
+}
+
+fn show_page(app: &AppHandle, page: Page) {
     let state = app.state::<Desktop>();
-    if state.closing.load(Ordering::SeqCst) || state.opening_monitor.swap(true, Ordering::SeqCst) {
+    if state.closing.load(Ordering::SeqCst) {
         return;
+    }
+    let label = page.label();
+    if let Some(window) = app.get_webview_window(&label) {
+        focus(window);
+        return;
+    }
+    {
+        let mut opening = state.opening_monitors.lock().unwrap();
+        if opening.len() >= 32 || !opening.insert(label.clone()) {
+            return;
+        }
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Desktop>();
-        if let Some(window) = app.get_webview_window(MONITOR) {
-            focus(window);
-        } else {
-            let service = state.service.lock().await.clone();
-            if let Some(service) = service {
-                match prepare(&app, service, Page::Monitor).await {
-                    Ok(window) => {
-                        focus(window);
+        let service = state.service.lock().await.clone();
+        if let Some(service) = service {
+            let syslog = page == Page::Monitor;
+            match prepare(&app, service, page).await {
+                Ok(window) => {
+                    focus(window);
+                    if syslog {
                         state.monitor_ready.notify_one();
                     }
-                    Err(message) => {
-                        app.dialog().message(message).title("监控窗口").show(|_| {});
-                    }
+                }
+                Err(message) => {
+                    app.dialog().message(message).title("监控窗口").show(|_| {});
                 }
             }
         }
-        state.opening_monitor.store(false, Ordering::SeqCst);
+        state.opening_monitors.lock().unwrap().remove(&label);
+    });
+}
+
+fn open_routeviews() {
+    // Never pass a user-supplied URL or a path from the renderer to the shell.
+    const ARCHIVE: &str = "https://archive.routeviews.org/";
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(windows)]
+    let program = "explorer.exe";
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new(program).arg(ARCHIVE).status();
     });
 }
 
@@ -93,15 +140,18 @@ pub async fn prepare(
     service: Service,
     page: Page,
 ) -> Result<WebviewWindow, String> {
-    let (label, title, route) = match page {
-        Page::Main => ("main", "NetNexus", "/"),
-        Page::Monitor => (MONITOR, "Syslog 消息监控 - NetNexus", MONITOR_ROUTE),
+    let label = page.label();
+    let title = match page {
+        Page::Main => "NetNexus",
+        Page::Monitor => "Syslog 消息监控 - NetNexus",
+        Page::Bmp(_) => "BMP Client 监控 - NetNexus",
     };
+    let is_main = page == Page::Main;
     let origin = service.origin();
     let nav_origin = origin.clone();
     let handle = app.clone();
     let url = service
-        .window_url(route)
+        .window_url(&page.route())
         .parse()
         .map_err(|_| "无法生成本机窗口地址")?;
     let (tx, rx) = oneshot::channel();
@@ -131,15 +181,33 @@ pub async fn prepare(
             false
         })
         .on_new_window(move |url, _| {
-            if page == Page::Main && monitor_request(&url, &origin) {
+            if is_main && monitor_request(&url, &origin) {
                 // Always mint a fresh scoped bootstrap. Never carry the
                 // opener's credential, query string or opener relationship.
                 show_monitor(&handle);
+            } else if is_main
+                && same_origin(&url, &origin)
+                && url.path() == "/"
+                && url.query().is_none()
+            {
+                if let Some(key) = url.fragment().and_then(bmp_monitor_key) {
+                    show_page(&handle, Page::Bmp(key));
+                }
+            } else if is_main && url.as_str() == "https://archive.routeviews.org/" {
+                open_routeviews();
             }
             NewWindowResponse::Deny
         })
         .build()
         .map_err(|_| format!("无法创建 {title} 窗口。"))?;
+
+    if let Page::Bmp(key) = page {
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                service.close_bmp_monitor(key.clone());
+            }
+        });
+    }
 
     let result = match tokio::time::timeout(Duration::from_secs(20), rx).await {
         Ok(Ok(outcome)) => outcome,

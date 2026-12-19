@@ -8,3 +8,4 @@ publish = false
 anyhow = "1"
 netnexus-wire = { path = "../wire" }
 netnexus-bgp-codec = { path = "../bgp" }
+serde = { version = "1", features = ["derive"] }
