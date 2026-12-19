@@ -20,7 +20,3 @@ serde_json = "1"
 socket2 = "0.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1"
-
-[[example]]
-name = "bgp_write"
-path = "../../crates/bgp/examples/bgp_write.rs"

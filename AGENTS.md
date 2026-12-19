@@ -54,8 +54,9 @@ Keep the existing Electron application usable during the gradual migration.
   share session management in `sockets/` and run as separate workers.
 - `rust/shared/` holds process contracts, inherited HTTP/2 transport, shared HTTP resources, logging, routing
   control, codecs, storage and authentication. Keep credentials out of protocol config, responses and events.
-- `rust/crates/` is reserved for frozen test and benchmark paths. Edit production code at the workspace paths
-  above. Keep the benchmark links pointing at the actual sources and keep each test at its existing path.
+- Keep Rust integration tests in each package's `tests/` directory and inline tests beside the implementation.
+  The BGP write example lives in `rust/sub-process/bgp/examples/`. Keep the BMP fixture in
+  `rust/main-process/bmp-sample/fixtures/`. Benchmark drivers fingerprint the actual workspace sources.
 - `src/router/routing.js` contains the common routing workspaces. `src/api/` owns the protocol clients and
   `src/platform/routing.js` adapts them to the original views without depending on Electron.
 - `electron/`: main process, preload APIs, application controllers, protocol workers, parsers, and utilities.

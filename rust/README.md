@@ -7,9 +7,8 @@ rust/
 ├── apps/                desktop · server
 ├── main-process/        src · service · external-access · process-metrics · tools · network-tools · bmp-sample
 ├── sub-process/         runtime · bgp · bmp · ftp · tftp · syslog · sockets
-├── shared/              codec · routing · contracts · transport · http · security
-│                        storage · route-storage · transfer-fs · tcp-auth
-└── crates/              冻结测试、样本和性能基准的旧路径
+└── shared/              codec · routing · contracts · transport · http · security
+                         storage · route-storage · transfer-fs · tcp-auth
 ```
 
 [工作区清单](Cargo.toml)统一维护内部包路径。两个应用依赖的 `netnexus-api` 由 [main-process](main-process/Cargo.toml) 直接编译。没有程序入口控制权的嵌入式调用仍可通过同一套 `Service` 在进程内运行。
@@ -65,6 +64,6 @@ BGP 和 BMP 复用路由控制器的启动流程，TCP 和 UDP 复用套接字�
 
 ## 路径与验证
 
-[crates](crates/README.md) 保留原测试、样本、BGP 写入示例及基准所需的相对链接。协议实现只维护一份。基准脚本通过旧路径对实际参与构建的源码计算哈希。
+Cargo 从各包的 `tests/` 自动发现集成测试。内联测试与实现放在同一模块。[BMP 样本](main-process/bmp-sample/fixtures/routes.bmp)和 [BGP 写入示例](sub-process/bgp/examples/bgp_write.rs)随对应的包维护。基准脚本直接读取 `sub-process/` 和 `shared/` 中的源码。比较历史结果时，比较工具按采集脚本版本匹配源码路径。
 
 运行命令、配置和监控示例见[桌面版与无界面服务说明](../docs/RUST_M1.md)。真实进程的隔离、重启和端口回收由 [protocol_workers.rs](apps/server/tests/protocol_workers.rs) 验证。

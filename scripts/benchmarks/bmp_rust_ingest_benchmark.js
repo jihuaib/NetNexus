@@ -379,13 +379,13 @@ function fingerprints() {
         'electron/const/bmpConst.js',
         'rust/Cargo.toml',
         'rust/Cargo.lock',
-        'rust/crates/bmp/Cargo.toml',
-        'rust/crates/bmp/src',
-        'rust/crates/route-storage/Cargo.toml',
-        'rust/crates/route-storage/src',
-        'rust/crates/codec/bmp/src',
-        'rust/crates/codec/bgp/src',
-        'rust/crates/codec/wire/src'
+        'rust/sub-process/bmp/Cargo.toml',
+        'rust/sub-process/bmp/src',
+        'rust/shared/route-storage/Cargo.toml',
+        'rust/shared/route-storage/src',
+        'rust/shared/codec/bmp/src',
+        'rust/shared/codec/bgp/src',
+        'rust/shared/codec/wire/src'
     ])
         collect(file);
     return hashes;

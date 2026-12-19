@@ -15,7 +15,3 @@ tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
-
-[[test]]
-name = "transfers"
-path = "../../crates/tftp/tests/transfers.rs"

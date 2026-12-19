@@ -39,23 +39,28 @@ for (const key of ['system', 'effectiveConfig', 'backend', 'method']) {
 }
 const { versions, ...hardware } = electron.system;
 assert.deepEqual(candidate.system, { ...hardware, clientRuntime: versions }, 'Electron client environment changed');
-// Pin both reviewed entry points. Only the newer one knows how to
-// identify per-source databases, and it still works with a v2 binary.
+// Both pool drivers support per-source databases. Their fingerprint paths
+// differ because the production packages moved into the process tree.
 const v2Driver = 'efcf96af1ac2826b85a1fa975dcaefc0ceb36a6ef6ce7c14f661d655d50a3fe5';
 const poolDriver = 'e84c4f0eca4095d167ce3ccf20236ca093fa685308c9780fda8256caf9c65e9b';
+const processDriver = 'dc65f77466c25586f6851b37364099af4708158160684cdcea17e1862946b219';
+const processLayout = candidate.measurementSha256 === processDriver;
 const perSource = candidate.closedFiles.some(row => row.database !== 'routes-v2.sqlite3');
 if (perSource || candidate.measurementSha256 !== v2Driver) {
-    assert.equal(candidate.measurementSha256, poolDriver, 'Rust benchmark driver changed');
-    assert.equal(candidate.sourceSHA256['scripts/benchmarks/bmp_rust_ingest_benchmark.js'], poolDriver);
+    const expectedDriver = processLayout ? processDriver : poolDriver;
+    assert.equal(candidate.measurementSha256, expectedDriver, 'Rust benchmark driver changed');
+    assert.equal(candidate.sourceSHA256['scripts/benchmarks/bmp_rust_ingest_benchmark.js'], expectedDriver);
 }
 assert.match(candidate.binarySha256, /^[a-f0-9]{64}$/);
+const bmpPath = processLayout ? 'rust/sub-process/bmp' : 'rust/crates/bmp';
+const storagePath = processLayout ? 'rust/shared/route-storage' : 'rust/crates/route-storage';
 for (const file of [
     'scripts/mockBmpClient.js',
     'rust/Cargo.lock',
-    'rust/crates/bmp/Cargo.toml',
-    'rust/crates/bmp/src/lib.rs',
-    'rust/crates/route-storage/Cargo.toml',
-    'rust/crates/route-storage/src/lib.rs'
+    bmpPath + '/Cargo.toml',
+    bmpPath + '/src/lib.rs',
+    storagePath + '/Cargo.toml',
+    storagePath + '/src/lib.rs'
 ])
     assert.match(candidate.sourceSHA256[file], /^[a-f0-9]{64}$/, 'missing source fingerprint: ' + file);
 for (const report of [candidate, rust, electron]) {

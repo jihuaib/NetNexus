@@ -9,7 +9,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
 const electronScript = 'scripts/benchmarks/bgp_route_scale_benchmark.js';
-const example = 'rust/crates/bgp/examples/bgp_write.rs';
+const example = 'rust/sub-process/bgp/examples/bgp_write.rs';
 const batch = 5000;
 const pageSize = 25;
 const args = process.argv.slice(2);
@@ -95,10 +95,10 @@ function fingerprints() {
         'electron/worker/bgp/bgpRoute.js',
         example,
         'rust/Cargo.lock',
-        'rust/crates/bgp/Cargo.toml',
-        'rust/crates/bgp/src',
-        'rust/crates/codec/bgp/src',
-        'rust/crates/codec/wire/src'
+        'rust/sub-process/bgp/Cargo.toml',
+        'rust/sub-process/bgp/src',
+        'rust/shared/codec/bgp/src',
+        'rust/shared/codec/wire/src'
     ])
         collect(name);
     return hashes;

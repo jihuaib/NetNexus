@@ -25,10 +25,21 @@ const measurement = JSON.parse(fs.readFileSync(input, 'utf8'));
 const kinds = ['electron', 'rust'];
 const routes = baseline.fixture.routes;
 
-// The historical Rust harness was a standalone program. Pin the reusable
-// measurement entry points separately from the changing production code.
+// Historical reports use the paths recorded by the original driver. Select
+// one layout for the entire report so a missing fingerprint cannot fall back.
+const driverFile = 'scripts/benchmarks/bgp_write_benchmark.js';
+const originalDriver = '9d01a83d529640953cd0d3946647ad787d75ac0132ff25aac5e4e31f8fa4b298';
+const processDriver = '07ef39b8d341a048264d32ab3db089a3d404d1f823c079400689446a5764ebed';
+const originalLayout = measurement.sourceSHA256[driverFile] === originalDriver;
+function sourcePath(file) {
+    if (originalLayout) return file;
+    return file
+        .replace('rust/crates/bgp/', 'rust/sub-process/bgp/')
+        .replace('rust/crates/codec/', 'rust/shared/codec/');
+}
+
 const drivers = {
-    'scripts/benchmarks/bgp_write_benchmark.js': '9d01a83d529640953cd0d3946647ad787d75ac0132ff25aac5e4e31f8fa4b298',
+    [driverFile]: originalLayout ? originalDriver : processDriver,
     'rust/crates/bgp/examples/bgp_write.rs': 'b8320c78af207f576a8dffa7c1fc986fe03d18bd8786f20b161b7944b9d02a10',
     'scripts/benchmarks/bgp_route_scale_benchmark.js':
         baseline.sourceSHA256['scripts/benchmarks/bgp_route_scale_benchmark.js']
@@ -38,10 +49,12 @@ assert.deepEqual(measurement.host, baseline.host, 'hardware or runtime mismatch'
 assert.equal(measurement.profile, 'release');
 assert.equal(measurement.pageSize, 25);
 assert.equal(measurement.rounds.length, 3);
-for (const [file, digest] of Object.entries(drivers)) {
+for (const [name, digest] of Object.entries(drivers)) {
+    const file = sourcePath(name);
     assert.equal(measurement.sourceSHA256[file], digest, 'benchmark implementation changed: ' + file);
 }
-for (const file of Object.keys(baseline.sourceSHA256)) {
+for (const name of Object.keys(baseline.sourceSHA256)) {
+    const file = sourcePath(name);
     assert.match(measurement.sourceSHA256[file], /^[0-9a-f]{64}$/, 'missing source fingerprint: ' + file);
 }
 for (const [index, round] of measurement.rounds.entries()) {

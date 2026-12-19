@@ -280,5 +280,8 @@ impl Drop for Handle {
     }
 }
 
-// Keep the original #[cfg(test)] module at its frozen path and in this scope.
-include!("../../crates/api/src/lib.rs");
+#[cfg(test)]
+use {serde_json::Value, tokio::net::TcpListener};
+
+#[cfg(test)]
+mod tests;

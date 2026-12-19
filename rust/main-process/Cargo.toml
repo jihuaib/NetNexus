@@ -34,11 +34,3 @@ uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
-
-[[test]]
-name = "processes"
-path = "../crates/api/tests/processes.rs"
-
-[[test]]
-name = "transfers"
-path = "../crates/api/tests/transfers.rs"
