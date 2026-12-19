@@ -6,29 +6,29 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", features = ["ws"] }
-netnexus-process-metrics = { path = "../process-metrics" }
-hyper = { version = "1", features = ["client", "server", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio", "service"] }
-tokio-util = { version = "0.7", features = ["io"] }
-futures-util = "0.3"
 async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+mime_guess = "2"
+netnexus-contracts = { path = "../../shared/contracts" }
+netnexus-core = { path = "../../main-process/service" }
+netnexus-external-access = { path = "../../main-process/external-access" }
 netnexus-ftp = { path = "../ftp" }
-netnexus-tftp = { path = "../tftp" }
-netnexus-syslog = { path = "../syslog" }
-netnexus-transfer-fs = { path = "../transfer-fs" }
+netnexus-process-metrics = { path = "../process-metrics" }
+netnexus-protocol-http = { path = "../../shared/http" }
+netnexus-security = { path = "../../shared/security" }
 netnexus-socket-tools = { path = "../socket-tools" }
-netnexus-core = { path = "../core" }
-netnexus-external-access = { path = "../external-access" }
-netnexus-security = { path = "../security" }
 netnexus-storage = { path = "../storage" }
+netnexus-sub-process = { path = "../../sub-process" }
+netnexus-syslog = { path = "../syslog" }
+netnexus-tftp = { path = "../tftp" }
+netnexus-transport = { path = "../../shared/transport" }
+rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-std", "io-util"] }
-rust-embed = { version = "8", features = ["debug-embed"] }
-mime_guess = "2"
-uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "io-util"] }
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"

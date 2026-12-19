@@ -41,7 +41,15 @@ Keep the existing Electron application usable during the gradual migration.
 ## Directory guide
 
 - `src/`: renderer views, components, router, Vuex store, and UI assets.
-- `rust/apps/` contains executables. `rust/crates/` contains reusable libraries managed by `rust/Cargo.toml`.
+- `rust/apps/` contains the Tauri and headless executables. Both call `netnexus_api::init_process_host()`
+  before starting their app runtime. Keep the public service entry point and existing tests in `rust/crates/api/`.
+- `rust/main-process/` owns management HTTP and WebSocket, service state, grants and external access. Put child
+  registration and cleanup in `src/process/`, and protocol-specific start, stop and query behavior in `src/clients/`.
+- `rust/sub-process/` dispatches one protocol per child. Keep its dependencies independent of the main process
+  and desktop. BGP and BMP start on explicit service start and exit on stop. Keep BMP parser and writer threads
+  inside the BMP child. The host only manages configuration and file metadata or cleanup while routing is stopped.
+- `rust/shared/` holds process contracts, inherited HTTP/2 transport, shared HTTP resources, routing control
+  and security types. `rust/crates/` retains reusable protocol libraries and benchmark-sensitive source paths.
 - `rust/crates/bgp/` owns BGP sessions, route groups and MRT. `rust/crates/bmp/` owns BMP collection, SQLite
   snapshots and route analysis. Put shared wire types under `rust/crates/codec/` and Linux socket authentication
   under `rust/crates/tcp-auth/`. Keep credentials out of protocol config, responses and events.

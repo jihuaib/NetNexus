@@ -1,0 +1,24 @@
+[package]
+name = "netnexus-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+netnexus-bmp-sample = { path = "../../crates/bmp-sample" }
+netnexus-codec-packet = { path = "../../crates/codec/packet" }
+netnexus-contracts = { path = "../../shared/contracts" }
+netnexus-ftp = { path = "../../crates/ftp" }
+netnexus-network-tools = { path = "../network-tools" }
+netnexus-routing = { path = "../../shared/routing" }
+netnexus-socket-tools = { path = "../../crates/socket-tools" }
+netnexus-storage = { path = "../../crates/storage" }
+netnexus-syslog = { path = "../../crates/syslog" }
+netnexus-tftp = { path = "../../crates/tftp" }
+netnexus-tools = { path = "../tools" }
+netnexus-transfer-fs = { path = "../../crates/transfer-fs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "sync"] }

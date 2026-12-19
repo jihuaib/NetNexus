@@ -1,0 +1,15 @@
+[package]
+name = "netnexus-protocol-http"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+netnexus-contracts = { path = "../contracts" }
+netnexus-routing = { path = "../routing" }
+netnexus-security = { path = "../security" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }

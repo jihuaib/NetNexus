@@ -198,14 +198,16 @@ npm run build:server
 
 | 进程职责 | 代码位置 |
 | --- | --- |
-| 主进程的窗口授权、鉴权、HTTP 路由与 WebSocket | `rust/crates/api/src/host/` |
-| 主进程的子进程注册、启动、请求转发、事件接收与退出回收 | `rust/crates/api/src/host/supervisor/` |
-| 各协议子进程的入口、管道服务和运行时清理 | `rust/crates/api/src/workers/` |
-| 两端共用的进程标识、路径、路由表和响应格式 | `rust/crates/api/src/shared/` |
-| 主进程的配置、服务编排、事件序号和文件传输授权 | `rust/crates/core/src/host/` |
-| BGP 和 BMP 的控制器、配置修订与认证配置 | `rust/crates/core/src/routing/` |
+| 主进程的实例装配、窗口授权、HTTP 路由和 WebSocket | `rust/main-process/src/`、`rust/main-process/src/http/` |
+| 子进程注册、创建、事件接收与回收 | `rust/main-process/src/process/` |
+| 主进程侧的协议启停、请求转发和会话管理 | `rust/main-process/src/clients/` |
+| 配置、应用服务、事件序号和文件传输授权 | `rust/main-process/service/` |
+| 子进程入口、私有接口和协议运行时清理 | `rust/sub-process/src/` |
+| 进程标识、路径和 HTTP/2 管道通信 | `rust/shared/contracts/`、`rust/shared/transport/` |
+| 两端共用的路由表、参数限制和响应格式 | `rust/shared/http/` |
+| BGP 和 BMP 的控制器、配置修订与认证配置 | `rust/shared/routing/` |
 
-例如，修改 FTP 启停流程时，先查看 `host/routes/transfers.rs` 的公开接口和 `core/src/host/transfers/` 的配置检查。主进程通过 `host/supervisor/listeners.rs` 把请求交给 `workers/ftp.rs`，由 `rust/crates/ftp/` 处理控制连接和数据传输。
+以 FTP 为例，`main-process/src/http/routes/transfers.rs` 接收请求，`main-process/service/src/transfers/` 检查配置和目录授权。主进程通过 `main-process/src/clients/listeners.rs` 把启动请求交给 `sub-process/src/ftp.rs`，由 `crates/ftp/` 处理控制连接和数据传输。以上路径均相对 `rust/`。
 
 ### 应用与协议库
 
@@ -221,13 +223,13 @@ npm run build:server
 | `src/view/` | 协议及设置页面。复用原有协议配置、路由工作区和监控页面 |
 | `rust/apps/desktop/` | 原生窗口、托盘、单实例、文件对话框和更新 |
 | `rust/apps/server/` | 无界面启动参数、访问码和停机信号 |
-| `rust/crates/security/`、`rust/crates/storage/` | 会话与角色、实例目录锁及原子文件写入 |
-| `rust/crates/tools/` | 字符串生成、TCP-AO MAC 计算和 HTTP 客户端 |
+| `rust/shared/security/`、`rust/crates/storage/` | 会话与角色、实例目录锁及原子文件写入 |
+| `rust/main-process/tools/` | 字符串生成、TCP-AO MAC 计算和 HTTP 客户端 |
 | `rust/crates/codec/packet/` | 报文分层解析、字段偏移和 BGP/BMP 解码器适配 |
 | `rust/crates/process-metrics/` | 当前实例的进程资源采样 |
-| `rust/crates/network-tools/` | 进程与端口查询、接口地址、路由和 VLAN 管理 |
+| `rust/main-process/network-tools/` | 进程与端口查询、接口地址、路由和 VLAN 管理 |
 | `rust/crates/socket-tools/` | TCP 和 UDP 工具的收发、会话隔离及资源回收 |
-| `rust/crates/external-access/` | 本机 HTTP v1 和 Telnet CLI 监听、会话及查询。编译时复用 `electron/app/cli/commands.xml` |
+| `rust/main-process/external-access/` | 本机 HTTP v1 和 Telnet CLI 监听、会话及查询。编译时复用 `electron/app/cli/commands.xml` |
 | `rust/crates/ftp/`、`rust/crates/tftp/` | FTP 控制连接、数据传输与 TFTP 请求、选项协商、重传和日志 |
 | `rust/crates/transfer-fs/` | 共享目录内的文件读写、上传暂存与原子替换 |
 | `rust/crates/syslog/` | TCP/UDP 接收、分帧、解析、消息历史和统计 |

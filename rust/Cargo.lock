@@ -2437,19 +2437,20 @@ dependencies = [
  "async-trait",
  "axum",
  "futures-util",
- "hyper",
- "hyper-util",
  "mime_guess",
+ "netnexus-contracts",
  "netnexus-core",
  "netnexus-external-access",
  "netnexus-ftp",
  "netnexus-process-metrics",
+ "netnexus-protocol-http",
  "netnexus-security",
  "netnexus-socket-tools",
  "netnexus-storage",
+ "netnexus-sub-process",
  "netnexus-syslog",
  "netnexus-tftp",
- "netnexus-transfer-fs",
+ "netnexus-transport",
  "reqwest 0.12.28",
  "rust-embed",
  "serde",
@@ -2457,7 +2458,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "tokio-util",
  "url",
  "uuid",
 ]
@@ -2549,27 +2549,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "netnexus-contracts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "netnexus-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "netnexus-bgp",
- "netnexus-bmp",
  "netnexus-bmp-sample",
  "netnexus-codec-packet",
+ "netnexus-contracts",
  "netnexus-ftp",
  "netnexus-network-tools",
+ "netnexus-routing",
  "netnexus-socket-tools",
  "netnexus-storage",
  "netnexus-syslog",
- "netnexus-tcp-auth",
  "netnexus-tftp",
  "netnexus-tools",
  "netnexus-transfer-fs",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -2649,6 +2656,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "netnexus-protocol-http"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "netnexus-contracts",
+ "netnexus-routing",
+ "netnexus-security",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "netnexus-route-storage"
 version = "0.1.0"
 dependencies = [
@@ -2657,6 +2678,21 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "netnexus-routing"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "netnexus-bgp",
+ "netnexus-bmp",
+ "netnexus-contracts",
+ "netnexus-storage",
+ "netnexus-tcp-auth",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2700,6 +2736,27 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zeroize",
+]
+
+[[package]]
+name = "netnexus-sub-process"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "netnexus-contracts",
+ "netnexus-ftp",
+ "netnexus-protocol-http",
+ "netnexus-routing",
+ "netnexus-security",
+ "netnexus-socket-tools",
+ "netnexus-syslog",
+ "netnexus-tftp",
+ "netnexus-transfer-fs",
+ "netnexus-transport",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2771,6 +2828,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "netnexus-transport"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "netnexus-contracts",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

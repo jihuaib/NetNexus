@@ -1,12 +1,12 @@
 //! Entry points shared by the desktop and headless executables.
 //! The host serves the management API. A worker starts only its assigned protocol.
-mod host;
-mod shared;
-mod workers;
+// Keep the original library entry point for applications and embedders.
+#[path = "../../../main-process/src/mod.rs"]
+mod main_process;
 
-pub use host::{bmp_monitor_key, Service};
+pub use main_process::{bmp_monitor_key, Service};
 
-use shared::process::{KINDS, WORKER_FLAG};
+use netnexus_contracts::process::{KINDS, WORKER_FLAG};
 use std::{
     env,
     sync::atomic::{AtomicBool, Ordering},
@@ -29,7 +29,7 @@ pub fn init_process_host() {
     let Some(kind) = kind.filter(|_| args.next().is_none()) else {
         std::process::exit(2);
     };
-    workers::run(kind)
+    netnexus_sub_process::run(kind)
 }
 
 #[cfg(test)]
