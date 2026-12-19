@@ -2,7 +2,7 @@
 
 本文说明 NetNexus 源码运行、NetNexus UI 本地联调、常用验证脚本和文档维护方式。功能使用说明请通过左侧导航进入对应模块。
 
-[Rust M1 试用说明](./RUST_M1.md)介绍 Tauri 桌面端和 Linux 无界面服务。本文的运行时和兼容性要求适用于 Electron 版。
+[Rust 试用说明](./RUST_M1.md)介绍 Tauri 桌面端和 Linux 无界面服务。本文的运行时和兼容性要求适用于 Electron 版。
 
 ## 环境准备
 

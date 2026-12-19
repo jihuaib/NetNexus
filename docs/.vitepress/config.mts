@@ -35,7 +35,7 @@ export default defineConfig({
                 items: [
                     { text: '文档首页', link: '/' },
                     { text: '开发与运行', link: '/DEVELOPMENT' },
-                    { text: 'Rust M1 试用版', link: '/RUST_M1' },
+                    { text: 'Rust 试用版', link: '/RUST_M1' },
                     { text: '设置', link: '/SETTINGS' }
                 ]
             },

@@ -42,6 +42,11 @@ Keep the existing Electron application usable during the gradual migration.
 
 - `src/`: renderer views, components, router, Vuex store, and UI assets.
 - `rust/apps/` contains executables. `rust/crates/` contains reusable libraries managed by `rust/Cargo.toml`.
+- `rust/crates/bgp/` owns BGP sessions, route groups and MRT. `rust/crates/bmp/` owns BMP collection, SQLite
+  snapshots and route analysis. Put shared wire types under `rust/crates/codec/` and Linux socket authentication
+  under `rust/crates/tcp-auth/`. Keep credentials out of protocol config, responses and events.
+- `src/router/routing.js` contains the common routing workspaces. `src/api/` owns the protocol clients and
+  `src/platform/routing.js` adapts them to the original views without depending on Electron.
 - `electron/`: main process, preload APIs, application controllers, protocol workers, parsers, and utilities.
 - `shared/`: protocol definitions shared across processes.
 - `test/ci/`, `test/e2e/`, `test/integration/`: regression scripts, Playwright tests, and GoBGP interoperability tests.

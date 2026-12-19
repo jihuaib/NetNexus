@@ -23,7 +23,7 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 
 ## 快速开始
 
-**Rust M1 试用版**可通过 `npm run dev:desktop` 启动 Tauri 桌面端。Linux 无界面服务和浏览器共用同一套 Syslog 页面。安装和试用步骤见 [Rust M1](docs/RUST_M1.md)。下方命令启动原 Electron 版。
+**Rust 试用版**可用 `npm run dev:desktop` 启动 Tauri 桌面端，也可用 `npm run dev:server` 启动无界面服务。两个入口共用原有的 Syslog、BGP 和 BMP 页面。详见 [Rust 桌面版与 Linux 服务](docs/RUST_M1.md)。下方命令启动原 Electron 版。
 
 ```bash
 npm install
