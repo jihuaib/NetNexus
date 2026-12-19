@@ -145,7 +145,7 @@
 </template>
 
 <script setup>
-    import { computed, ref, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
+    import { computed, ref, inject, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import {
         SYSLOG_SUB_EVT_TYPES,
@@ -157,6 +157,10 @@
 
     defineOptions({ name: 'SyslogMessageLog' });
 
+    const session = inject('rustSession', null);
+    const syslogApi = session?.api || window.syslogApi;
+    let listRequest = 0;
+    let pendingEvents = [];
     const loading = ref(false);
     const clearLoading = ref(false);
     const detailLoading = ref(false);
@@ -244,9 +248,12 @@
     };
 
     const loadMessageList = async (page = pagination.value.current, pageSize = pagination.value.pageSize) => {
+        const id = ++listRequest;
+        pendingEvents = [];
         try {
             loading.value = true;
-            const result = await window.syslogApi.getMessageList({ page, pageSize });
+            const result = await syslogApi.getMessageList({ page, pageSize });
+            if (id !== listRequest) return;
             if (result.status === 'success') {
                 const payload = result.data || {};
                 messageList.value = payload.list || [];
@@ -261,7 +268,11 @@
         } catch (error) {
             notify.error('获取Syslog消息日志失败: ' + error.message);
         } finally {
-            loading.value = false;
+            if (id === listRequest) {
+                loading.value = false;
+                for (const event of pendingEvents) handleSyslogEvent(event);
+                pendingEvents = [];
+            }
         }
     };
 
@@ -272,7 +283,7 @@
     const clearHistory = async () => {
         try {
             clearLoading.value = true;
-            const result = await window.syslogApi.clearMessageHistory();
+            const result = await syslogApi.clearMessageHistory();
             if (result.status === 'success') {
                 messageList.value = [];
                 pagination.value = {
@@ -281,6 +292,7 @@
                     total: 0
                 };
                 closeDetailDrawer();
+                if (session) await loadMessageList(1);
                 notify.success(result.msg || 'Syslog消息日志已清空');
             } else {
                 notify.error(result.msg || '清空Syslog消息日志失败');
@@ -298,7 +310,8 @@
         detailDrawerVisible.value = true;
         detailLoading.value = true;
         try {
-            const result = await window.syslogApi.getMessageDetail(record.id);
+            const result = await syslogApi.getMessageDetail(record.id);
+            if (record.id !== selectedMessageId.value) return;
             if (result.status === 'success') {
                 selectedMessage.value = result.data;
             } else {
@@ -307,7 +320,7 @@
         } catch (error) {
             notify.error('获取Syslog消息详情失败: ' + error.message);
         } finally {
-            detailLoading.value = false;
+            if (record.id === selectedMessageId.value) detailLoading.value = false;
         }
     };
 
@@ -324,6 +337,12 @@
         }
 
         const payload = respData.data;
+        if (session && loading.value) {
+            // Keep live records that arrived after the HTTP query took its snapshot.
+            pendingEvents.push(respData);
+            if (pendingEvents.length > 100) pendingEvents.shift();
+            return;
+        }
         if (payload.type === SYSLOG_SUB_EVT_TYPES.MESSAGE_RECEIVED) {
             pagination.value.total = Number.isFinite(Number(payload.stats?.messageCount))
                 ? Number(payload.stats.messageCount)
@@ -352,6 +371,10 @@
     };
 
     let pageActive = false;
+    const resync = () => {
+        closeDetailDrawer();
+        loadMessageList(1);
+    };
 
     const activatePage = async () => {
         if (pageActive) {
@@ -359,6 +382,7 @@
         }
         pageActive = true;
         EventBus.on('syslog:event', SYSLOG_EVENT_PAGE_ID.PAGE_ID_SYSLOG_MESSAGE_LOG, handleSyslogEvent);
+        if (session) EventBus.on('syslog:resync', SYSLOG_EVENT_PAGE_ID.PAGE_ID_SYSLOG_MESSAGE_LOG, resync);
         await loadMessageList();
     };
 
@@ -367,6 +391,7 @@
             return;
         }
         pageActive = false;
+        if (session) EventBus.off('syslog:resync', SYSLOG_EVENT_PAGE_ID.PAGE_ID_SYSLOG_MESSAGE_LOG);
         EventBus.off('syslog:event', SYSLOG_EVENT_PAGE_ID.PAGE_ID_SYSLOG_MESSAGE_LOG);
     };
 

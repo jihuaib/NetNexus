@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["apps/desktop", "apps/server", "crates/api", "crates/bmp-sample", "crates/syslog"]
+default-members = ["apps/server", "crates/api", "crates/bmp-sample", "crates/syslog"]
+
+[profile.dev]
+debug = 1

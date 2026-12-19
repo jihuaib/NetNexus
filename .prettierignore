@@ -14,3 +14,8 @@ node_modules/
 # 忽略临时文件
 *.tmp
 *.temp
+
+# Rust build output and generated desktop schemas
+dist-rust/
+rust/target/
+rust/apps/desktop/gen/

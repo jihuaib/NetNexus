@@ -44,3 +44,9 @@ resources/libyang/*/
 
 # Native TCP authentication helpers are produced for each Linux packaging architecture.
 resources/tcp-auth/linux-*/tcp-auth-helper
+
+# Rust workspace and the separate M1 frontend build
+/rust/target/
+/rust/apps/desktop/gen/
+/dist-rust/
+/netnexus-data/

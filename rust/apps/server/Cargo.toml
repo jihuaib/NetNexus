@@ -1,0 +1,10 @@
+[package]
+name = "netnexus-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+netnexus-api = {path = "../../crates/api"}
+tokio = { version = "1", features = ["rt-multi-thread","macros","signal"] }
