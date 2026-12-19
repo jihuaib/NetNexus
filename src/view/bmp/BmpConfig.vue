@@ -13,7 +13,13 @@
                         data-testid="bmp-runtime-failure"
                         class="bmp-runtime-alert"
                     />
-                    <nn-form :model="bmpConfig" :label-col="labelCol" :wrapper-col="wrapperCol" @finish="startBmp">
+                    <nn-form
+                        v-if="configReady"
+                        :model="bmpConfig"
+                        :label-col="labelCol"
+                        :wrapper-col="wrapperCol"
+                        @finish="startBmp"
+                    >
                         <nn-row>
                             <nn-col :span="24">
                                 <nn-form-item label="服务端端口" name="port">
@@ -29,7 +35,7 @@
                         </nn-row>
                         <nn-row>
                             <nn-col :span="24">
-                                <nn-form-item label="处理线程数" name="threadCount">
+                                <nn-form-item :label="rustSession ? '并发解码数' : '处理线程数'" name="threadCount">
                                     <nn-tooltip
                                         :title="validationErrors.threadCount"
                                         :open="!!validationErrors.threadCount"
@@ -44,7 +50,10 @@
                                             :status="validationErrors.threadCount ? 'error' : ''"
                                         />
                                     </nn-tooltip>
-                                    <div class="nn-helper-text">
+                                    <div v-if="rustSession" class="nn-helper-text">
+                                        同时解码 BMP 报文的任务上限。写入 SQLite 时按顺序提交，保存后下次启动生效。
+                                    </div>
+                                    <div v-else class="nn-helper-text">
                                         收发处理与数据库写入各使用此数量的线程，最多同时接入此数量的客户端；超限连接将被拒绝。
                                         保存后下次启动生效。
                                     </div>
@@ -61,10 +70,15 @@
                                         @change="clearAuthenticationError"
                                     >
                                         <nn-radio value="none">无认证</nn-radio>
-                                        <nn-radio value="tcp-ao">TCP-AO（强制双向认证）</nn-radio>
-                                        <nn-radio value="tcp-md5">TCP MD5（对端共享密钥）</nn-radio>
+                                        <nn-radio value="tcp-ao" :disabled="authUnavailable">
+                                            TCP-AO（强制双向认证）
+                                        </nn-radio>
+                                        <nn-radio value="tcp-md5" :disabled="authUnavailable">
+                                            TCP MD5（对端共享密钥）
+                                        </nn-radio>
                                     </nn-radio-group>
-                                    <div class="nn-helper-text">
+                                    <div v-if="authUnavailable" class="nn-helper-text">当前系统不支持 TCP 认证。</div>
+                                    <div v-else class="nn-helper-text">
                                         TCP-AO 与 TCP MD5 仅在支持相应能力的 Linux
                                         内核上生效。启用后只会将通过认证且匹配所选 Profile 的连接交给
                                         BMP，不会回退到普通 TCP。
@@ -481,7 +495,7 @@
 </template>
 
 <script setup>
-    import { computed, ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, watch } from 'vue';
+    import { inject, computed, ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, watch } from 'vue';
     import ipaddr from 'ipaddr.js';
     import { notify } from '../../utils/notify';
     import { FormValidator } from '../../utils/validationCommon';
@@ -508,6 +522,9 @@
         TCP_AO: 'tcp-ao',
         TCP_MD5: 'tcp-md5'
     });
+    const rustSession = inject('rustSession', null);
+    const configReady = ref(!rustSession);
+    const authUnavailable = rustSession && !rustSession.status.value.tcpAuthentication;
     const BMP_RUNTIME_CHANGED_EVENT = 'bmp:runtimeChanged';
     const TCP_AO_SETTINGS_CHANGED_EVENT = 'rpki:tcpAoSettingsChanged';
     const TCP_AO_SETTINGS_LISTENER_ID = 'bmp-config-tcp-ao-settings';
@@ -1188,6 +1205,7 @@
         }
 
         runtimeFailureMessage.value = '';
+        if (wasRunning && configActive) void loadClientList();
         if (!wasRunning) {
             clearClientRuntimeState();
             if (configActive) void loadClientList();
@@ -1405,6 +1423,10 @@
         EventBus.on(TCP_MD5_SETTINGS_CHANGED_EVENT, TCP_MD5_SETTINGS_LISTENER_ID, applyTcpMd5Profiles);
         // 加载BMP配置
         const savedConfig = await window.bmpApi.loadBmpConfig();
+        if (window.bmpApi.getRuntime) {
+            const state = await window.bmpApi.getRuntime();
+            if (state.status === 'success') handleRuntimeChanged(state.data);
+        }
         if (savedConfig.status === 'success') {
             if (savedConfig.data) {
                 bmpConfig.value.port = savedConfig.data.port || DEFAULT_VALUES.DEFAULT_BMP_PORT;
@@ -1433,6 +1455,7 @@
         } else {
             console.error('配置文件加载失败', savedConfig.msg);
         }
+        configReady.value = true;
         await Promise.all([loadTcpAoProfiles(), loadTcpMd5Profiles()]);
     });
 

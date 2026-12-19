@@ -8,7 +8,7 @@
         >
             <nn-tab-pane v-for="view in monitorViews" :key="view.key" :tab="view.label">
                 <div class="bmp-client-monitor-content">
-                    <keep-alive>
+                    <keep-alive :key="session?.monitorRevision.value">
                         <component :is="view.component" v-if="activeView === view.key" :client-key="lockedClientKey" />
                     </keep-alive>
                 </div>
@@ -39,6 +39,7 @@
     ]);
     const monitorViewKeys = new Set(monitorViews.map(view => view.key));
 
+    const session = inject('rustSession', null);
     const route = useRoute();
     const router = useRouter();
     const parentMonitorWindowTitle = inject('monitorWindowTitle', null);
@@ -162,6 +163,8 @@
         monitoredClient.value = null;
         if (pageActive) loadMonitoredClient();
     });
+
+    if (session) watch(session.monitorRevision, loadMonitoredClient);
 
     onMounted(() => {
         pageActive = true;

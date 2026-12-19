@@ -2,9 +2,23 @@
     <nn-settings class="tcp-ao-settings" data-testid="tcp-ao-settings">
         <nn-settings-section
             title="TCP-AO Profiles"
-            description="集中管理 BMP 与 RPKI-RTR 共用的 Linux TCP-AO 对端和轮换密钥。密钥在本机加密保存，加载时不会返回明文。"
+            :description="
+                rustSession
+                    ? '管理 BMP 的 Linux TCP-AO 对端和密钥。密钥在服务端加密保存，加载时不会返回明文。'
+                    : '集中管理 BMP 与 RPKI-RTR 共用的 Linux TCP-AO 对端和轮换密钥。密钥在本机加密保存，加载时不会返回明文。'
+            "
         >
             <nn-alert
+                v-if="rustSession"
+                type="info"
+                message="修改密钥前请先停止 BMP，重新启动后生效。"
+                description="同一对端只支持一把不设有效期的静态密钥。可以保存轮换计划，当前版本无法启用定时轮换。需要 Linux 内核支持 TCP-AO。无法启用认证时，BMP 会拒绝启动。"
+                show-icon
+                variant="subtle"
+                class="tcp-ao-guidance"
+            />
+            <nn-alert
+                v-else
                 type="info"
                 message="每个 Profile 可配置多把密钥及独立的接收、发送有效期。空白时间表示该方向没有边界。"
                 description="保存前，每个 Profile 至少需要一把当前可发送的密钥；最后一把密钥若设置发送结束时间且没有后继密钥，到期时会断开连接并停止服务，不会降级为无认证 TCP。保存会等待正在使用该 Profile 的 BMP 或 RPKI 同步密钥、算法、Key ID、MAC 长度与有效期；全部同步成功后立即生效。失败时持久化修改和运行计划会回滚；无法恢复旧计划的服务将安全停止。运行中不能修改已选 Profile 的对端地址或前缀。同一 Key ID 更换密钥、算法或 MAC 长度会关闭受影响的已有连接，并发握手也可能需要重试；需要无损轮换时请新增 Key ID 并设置重叠的接收时间窗。"
@@ -15,7 +29,7 @@
 
             <div v-if="loading" class="tcp-ao-empty">正在加载 TCP-AO 配置…</div>
             <div v-else-if="profiles.length === 0" class="tcp-ao-empty" data-testid="tcp-ao-empty-state">
-                尚未配置 TCP-AO Profile。添加并保存后，可在 BMP 或 RPKI 服务器配置中选择。
+                尚未配置 TCP-AO Profile。添加并保存后，可在 {{ rustSession ? 'BMP' : 'BMP 或 RPKI' }} 服务器配置中选择。
             </div>
 
             <div v-else class="tcp-ao-profile-list">
@@ -337,11 +351,12 @@
 </template>
 
 <script setup>
-    import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
+    import { inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
     import ipaddr from 'ipaddr.js';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
 
+    const rustSession = inject('rustSession', null);
     const TCP_AO_SETTINGS_CHANGED_EVENT = 'rpki:tcpAoSettingsChanged';
     const MAX_PROFILE_COUNT = 32;
     const MAX_KEYS_PER_PROFILE = 16;
@@ -935,7 +950,9 @@
                         : SAVE_SUCCESS_MESSAGE
                 );
             } else {
-                notify.success(SAVE_WITHOUT_RUNTIME_CHANGE_MESSAGE);
+                notify.success(
+                    rustSession ? 'TCP-AO 设置已保存，下次启动 BMP 时生效' : SAVE_WITHOUT_RUNTIME_CHANGE_MESSAGE
+                );
             }
         } catch (error) {
             console.error('保存 TCP-AO 设置失败', error);

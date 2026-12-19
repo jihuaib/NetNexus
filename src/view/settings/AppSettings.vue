@@ -11,7 +11,10 @@
                     <nn-descriptions-item label="实例 ID">{{ status.instanceId }}</nn-descriptions-item>
                 </nn-descriptions>
             </nn-card>
-            <GeneralSettings v-else />
+            <template v-else>
+                <GeneralSettings />
+                <DataSettings />
+            </template>
         </div>
     </div>
 </template>
@@ -20,6 +23,7 @@
     import { inject } from 'vue';
     import { useRoute } from 'vue-router';
     import GeneralSettings from './GeneralSettings.vue';
+    import DataSettings from './DataSettings.vue';
 
     const { status } = inject('rustSession');
     const route = useRoute();

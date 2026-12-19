@@ -1,7 +1,13 @@
 <template>
     <div class="nn-container bgp-config-page" data-testid="bgp-config-page">
         <!-- BGP 配置 Card -->
-        <nn-form :model="bgpConfigData" :label-col="labelCol" :wrapper-col="wrapperCol" @finish="startBgp">
+        <nn-form
+            v-if="configReady"
+            :model="bgpConfigData"
+            :label-col="labelCol"
+            :wrapper-col="wrapperCol"
+            @finish="startBgp"
+        >
             <nn-card title="BGP配置" class="bgp-config-card">
                 <nn-row>
                     <nn-col :span="8">
@@ -212,6 +218,8 @@
         { label: 'IPv6 SR Policy', value: BGP_ADDR_FAMILY.IPV6_SR_POLICY }
     ];
 
+    // A late HTTP snapshot must not overwrite edits made while opening this tab.
+    const configReady = ref(!window.bgpApi.getRuntime);
     const bgpConfigData = ref({
         localAs: DEFAULT_VALUES.LOCAL_AS,
         routerId: DEFAULT_VALUES.ROUTER_ID,
@@ -283,6 +291,10 @@
         EventBus.on(BGP_RUNTIME_CHANGED_EVENT, BGP_EVENT_PAGE_ID.PAGE_ID_BGP_CONFIG, handleRuntimeChanged);
         // 加载Bgp保存的配置
         const savedBgpConfig = await window.bgpApi.loadBgpConfig();
+        if (window.bgpApi.getRuntime) {
+            const state = await window.bgpApi.getRuntime();
+            if (state.status === 'success') handleRuntimeChanged(state.data);
+        }
         if (savedBgpConfig.status === 'success') {
             if (savedBgpConfig.data) {
                 bgpConfigData.value.localAs = savedBgpConfig.data.localAs;
@@ -303,6 +315,7 @@
         } else {
             console.error('BGP 配置文件加载失败', savedBgpConfig.msg);
         }
+        configReady.value = true;
     });
 
     onBeforeUnmount(() => {

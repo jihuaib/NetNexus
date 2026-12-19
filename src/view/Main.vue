@@ -38,6 +38,10 @@
             <!-- 底部菜单按钮 -->
             <div class="bottom-menu-btn">
                 <template v-if="browser">
+                    <router-link to="/bmp/sample" aria-label="BMP 样例" title="BMP 样例">
+                        <component :is="moduleNavigationIcons.bmp" />
+                        <span v-if="!isCollapsed">BMP 样例</span>
+                    </router-link>
                     <router-link to="/settings" aria-label="设置" title="设置">
                         <SettingOutlined />
                         <span v-if="!isCollapsed">设置</span>
@@ -107,7 +111,7 @@
         </div>
 
         <!-- 设置弹窗 -->
-        <SettingsDialog v-if="!browser" ref="settingsDialog" @open-changelog="openChangelog" />
+        <SettingsDialog ref="settingsDialog" @open-changelog="openChangelog" />
 
         <ChangelogDialog v-if="!session" ref="changelogDialog" />
 
@@ -281,7 +285,7 @@
                 item.disabled = true;
                 item.title += '（当前版本暂未提供）';
             } else if (browser) {
-                const label = item.route === '/bmp' ? 'BMP 样例' : item.label;
+                const label = item.label;
                 item.label = () => h(RouterLink, { to: item.route }, () => label);
             }
         }
@@ -343,7 +347,7 @@
 
     // Handle opening settings from child components
     const handleOpenSettings = category => {
-        if (browser) router.push('/settings');
+        if (browser && !['tcp-ao', 'tcp-md5'].includes(category)) router.push('/settings');
         else settingsDialog.value.openDialog(category);
     };
 

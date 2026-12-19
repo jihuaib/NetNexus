@@ -8,25 +8,24 @@ import App from '../App.vue';
 import store from '../store';
 import { createAppRouter, mainWindow, monitorWindow, syslogModule, syslogMonitor } from '../router/shared';
 import { consumeBootstrap, signalReadyAfterPaint, signalStartupError } from '../platform/windows';
+import { bgpModule, bmpModule, bmpMonitors } from '../router/routing';
 import { createSession } from './session';
 
 async function mountApp() {
     const code = consumeBootstrap();
     initializeTheme();
     const router = createAppRouter([
-        { ...monitorWindow, children: [syslogMonitor] },
+        { ...monitorWindow, children: [syslogMonitor, ...bmpMonitors] },
         {
             ...mainWindow,
             children: [
                 { path: '/', redirect: '/syslog' },
                 syslogModule,
+                bgpModule,
                 {
-                    path: '/bmp',
-                    name: 'BmpMain',
-                    component: () => import('../view/bmp/BmpMain.vue'),
-                    redirect: '/bmp/sample',
-                    meta: { keepAlive: true },
+                    ...bmpModule,
                     children: [
+                        ...bmpModule.children,
                         {
                             path: 'sample',
                             name: 'BmpSample',
@@ -44,7 +43,12 @@ async function mountApp() {
     const session = createSession(router);
     router.afterEach((to, from) => {
         if (!to.meta.monitorWindow) document.title = 'NetNexus';
-        if (session.status.value && to.meta.monitorWindow !== from.meta.monitorWindow) session.connect();
+        if (
+            session.status.value &&
+            (to.meta.monitorWindow !== from.meta.monitorWindow ||
+                (to.meta.monitorWindow && (to.path !== from.path || to.query.clientKey !== from.query.clientKey)))
+        )
+            session.connect();
     });
     const app = createApp(App);
     app.use(NetNexusUi).use(router).use(store).provide('rustSession', session);

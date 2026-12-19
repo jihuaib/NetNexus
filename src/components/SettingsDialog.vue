@@ -108,13 +108,13 @@
         {
             key: 'tcp-ao',
             label: 'TCP-AO',
-            description: 'BMP/RPKI TCP-AO 密钥与轮换 Profile',
+            description: session ? 'BMP TCP-AO 对端和密钥' : 'BMP/RPKI TCP-AO 密钥与轮换 Profile',
             icon: settingsNavigationIcons.tcpAo
         },
         {
             key: 'tcp-md5',
             label: 'TCP MD5',
-            description: 'BMP 与 RPKI TCP MD5 对端与密钥 Profile',
+            description: session ? 'BMP TCP MD5 对端和密钥' : 'BMP 与 RPKI TCP MD5 对端与密钥 Profile',
             icon: settingsNavigationIcons.tcpMd5
         },
         {
@@ -124,7 +124,13 @@
             icon: settingsNavigationIcons.update
         }
     ]);
-    const settingsNavigationItems = session ? navigationItems.filter(item => item.key === 'general') : navigationItems;
+    const settingsNavigationItems = session
+        ? navigationItems.filter(
+              item =>
+                  ['general', 'data-management'].includes(item.key) ||
+                  (session.status.value.tcpAuthentication && ['tcp-ao', 'tcp-md5'].includes(item.key))
+          )
+        : navigationItems;
 
     const settingComponents = Object.freeze({
         general: GeneralSettings,
@@ -141,9 +147,7 @@
     const activeKey = ref('general');
     const currentSettingRef = ref(null);
 
-    const currentSettingComponent = computed(() =>
-        session ? GeneralSettings : settingComponents[activeKey.value] || GeneralSettings
-    );
+    const currentSettingComponent = computed(() => settingComponents[activeKey.value] || GeneralSettings);
 
     const wipeCurrentPlaintext = () => {
         currentSettingRef.value?.wipePlaintextKeys?.();
@@ -156,7 +160,7 @@
     };
 
     const openDialog = (category = 'general') => {
-        activeKey.value = session ? 'general' : category;
+        activeKey.value = settingsNavigationItems.some(item => item.key === category) ? category : 'general';
         isOpen.value = true;
     };
 

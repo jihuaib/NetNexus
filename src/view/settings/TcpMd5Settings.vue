@@ -2,9 +2,23 @@
     <nn-settings class="tcp-md5-settings" data-testid="tcp-md5-settings">
         <nn-settings-section
             title="TCP MD5 Profiles"
-            description="集中管理 BMP 与 RPKI-RTR 共用的 TCP MD5 对端和密钥。密钥在本机加密保存，加载时不会返回明文。"
+            :description="
+                rustSession
+                    ? '管理 BMP 的 Linux TCP MD5 对端和密钥。密钥在服务端加密保存，加载时不会返回明文。'
+                    : '集中管理 BMP 与 RPKI-RTR 共用的 TCP MD5 对端和密钥。密钥在本机加密保存，加载时不会返回明文。'
+            "
         >
             <nn-alert
+                v-if="rustSession"
+                type="info"
+                message="修改密钥前请先停止 BMP，重新启动后生效。"
+                description="可选择多个互不重叠的 IPv4 或 IPv6 对端范围。需要 Linux 内核支持 TCP MD5。无法启用认证时，BMP 会拒绝启动。"
+                show-icon
+                variant="subtle"
+                class="tcp-md5-guidance"
+            />
+            <nn-alert
+                v-else
                 type="info"
                 message="一个 Profile 对应一个 IPv4/IPv6 对端地址或 CIDR 前缀及一把 TCP MD5 密钥。"
                 description="TCP MD5 用于兼容旧设备，新部署优先使用 TCP-AO。BMP 可选择多个互不重叠的 Profile，RPKI 选择一个；修改后需重启对应服务。"
@@ -15,7 +29,8 @@
 
             <div v-if="loading" class="tcp-md5-empty">正在加载 TCP MD5 配置…</div>
             <div v-else-if="profiles.length === 0" class="tcp-md5-empty" data-testid="tcp-md5-empty-state">
-                尚未配置 TCP MD5 Profile。添加并保存后，可在 BMP 或 RPKI 服务器配置中选择。
+                尚未配置 TCP MD5 Profile。添加并保存后，可在
+                {{ rustSession ? 'BMP' : 'BMP 或 RPKI' }} 服务器配置中选择。
             </div>
 
             <div v-else class="tcp-md5-profile-list">
@@ -133,11 +148,12 @@
 </template>
 
 <script setup>
-    import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
+    import { inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue';
     import ipaddr from 'ipaddr.js';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
 
+    const rustSession = inject('rustSession', null);
     const TCP_MD5_SETTINGS_CHANGED_EVENT = 'tcp-md5:settingsChanged';
     const MAX_PROFILE_COUNT = 32;
     const MAX_KEY_BYTES = 80;

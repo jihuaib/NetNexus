@@ -1,10 +1,25 @@
 export const monitorPath = '/monitor/syslog-message-log';
+export const bmpMonitorPath = '/monitor/bmp-client';
+
+function bmpRoute(clientKey) {
+    if (!/^source:[a-f0-9]{64}$/i.test(clientKey)) throw new Error('无效的 BMP 客户端');
+    return bmpMonitorPath + '?' + new URLSearchParams({ clientKey });
+}
+
+export function openBmpMonitor(mode, clientKey) {
+    const opened = window.open('/#' + bmpRoute(clientKey), '_blank');
+    if (!opened && mode !== 'desktop') throw new Error('请允许此站点打开监控窗口');
+}
 
 // Remove the single-use desktop grant before the hash router sees it or stores it in history.
 export function consumeBootstrap() {
     const params = new URLSearchParams(location.hash.slice(1));
     if (!params.has('bootstrap')) return null;
-    const route = params.get('route') === monitorPath ? monitorPath : '/';
+    const target = params.get('route') || '';
+    let route = target === monitorPath ? monitorPath : '/';
+    if (target.startsWith(bmpMonitorPath + '?')) {
+        route = bmpRoute(new URLSearchParams(target.slice(bmpMonitorPath.length + 1)).get('clientKey'));
+    }
     history.replaceState(null, '', '/#' + route);
     return params.get('bootstrap');
 }

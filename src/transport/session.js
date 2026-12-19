@@ -12,7 +12,9 @@ export function createHttpSession(onExpire) {
     async function request(path, method = 'GET', body, headers = {}) {
         const credential = token;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 10000);
+        const longOperation =
+            path.startsWith('/bgp/mrt/') || path.startsWith('/bgp/routes/') || path.startsWith('/bmp/');
+        const timer = setTimeout(() => controller.abort(), longOperation ? 120000 : 10000);
         try {
             const response = await fetch('/api/v2' + path, {
                 method,
