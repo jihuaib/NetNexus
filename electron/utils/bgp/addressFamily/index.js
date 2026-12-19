@@ -27,6 +27,7 @@ const {
     getSrv6EndpointBehaviorName
 } = require('./evpn');
 const { parseSrPolicyNlri } = require('./srPolicy');
+const { parseUnreachabilityNlri } = require('./unreachability');
 const { parseQpNlri, parseQpNextHop } = require('./qp');
 const { parseMdtNlri } = require('./mdt');
 const { parseMvpnNlri, parseMvpnNextHop } = require('./mvpn');
@@ -105,6 +106,10 @@ function parseNextHop(buffer, position, nextHopLength, afi, safi) {
 function parseNlriEntry(buffer, position, afi, safi, isWithdrawn = false) {
     if (isSimpleIpNlri(afi, safi)) {
         return parseIpPrefixNlri(buffer, position, afi);
+    }
+
+    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+        return parseUnreachabilityNlri(buffer, position, afi, isWithdrawn);
     }
 
     if (afi === BgpConst.BGP_AFI_TYPE.AFI_L2VPN && safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) {

@@ -2,6 +2,7 @@ const { test, expect } = require('../../scripts/e2e-support/electron-test');
 const { BgpE2eController, getBrowserMockScript } = require('../../scripts/e2e-support');
 const { selectTabsItem } = require('../../scripts/e2e-support/page-test-helper');
 const BgpConst = require('../../electron/const/bgpConst');
+const { capabilityCode } = require('../../shared/bgpUnreachability.json');
 const ipaddr = require('ipaddr.js');
 
 const AF = BgpConst.BGP_ADDR_FAMILY;
@@ -152,13 +153,67 @@ test.describe('BGP family trees over actual TCP', () => {
         if (controller) await controller.cleanup();
     });
 
-    for (const [family, clientFamily, label, afi, safi, sample] of [
+    test('IPv6 peer restores and validates its Unreachability OPEN capability', async ({ page }) => {
+        const families = [AF.IPV6_UNC, AF.IPV6_UNREACHABILITY];
+        const started = await controller.startBgp({
+            localAs: '65000',
+            routerId: '192.0.2.10',
+            addressFamily: families
+        });
+        expect(started.status, started.msg).toBe('success');
+        await controller.call('saveIpv6PeerConfig', {
+            peerIpv6: '2001:db8::1',
+            openCapIpv6: [...capabilities, capabilityCode],
+            addressFamilyIpv6: families,
+            addressFamilyConfig: { [AF.IPV6_UNREACHABILITY]: { sendAddPath: true, forwardUnreachability: true } }
+        });
+        await page.getByRole('tab', { name: '邻居配置', exact: true }).click();
+        const tab = page.getByRole('tab', { name: 'IPv6邻居', exact: true });
+        await tab.click();
+        const code = page.getByTestId('bgp-ipv6-peer-unreachability-code');
+        const aggregation = page.getByTestId('bgp-ipv6-peer-unreachability-aggregation');
+        await expect(aggregation.getByRole('checkbox')).toBeChecked();
+        await expect(code).toHaveValue(String(capabilityCode));
+        for (const invalid of ['0', '256', '-1', '1.2', 'abc', '']) {
+            await code.fill(invalid);
+            await expect(page.getByText('不可达能力 Code 必须是 1–255 的整数')).toBeVisible();
+        }
+        for (const reserved of [1, 2, 5, 9, 65, 69]) {
+            await code.fill(String(reserved));
+            await expect(page.getByText(`Code ${reserved} 与标准 OPEN 能力冲突`)).toBeVisible();
+        }
+        const save = page.getByTestId('bgp-config-ipv6-peer-button');
+        await save.click();
+        await expect(page.locator('.nn-toast-error')).toBeVisible();
+        expect(controller.savedIpv6PeerConfig.unreachabilityCapability).toBeUndefined();
+        await code.fill('255');
+        await aggregation.click();
+        await save.click();
+        await expect
+            .poll(() => controller.savedIpv6PeerConfig.unreachabilityCapability)
+            .toEqual({ enabled: true, code: 255, aggregation: false });
+        expect(controller.savedIpv6PeerConfig.openCapIpv6).toEqual(capabilities);
+        expect(controller.savedIpv6PeerConfig.addressFamilyConfig[AF.IPV6_UNREACHABILITY]).toBeUndefined();
+        await page.reload();
+        await tab.click();
+        await expect(code).toHaveValue('255');
+        await expect(aggregation.getByRole('checkbox')).not.toBeChecked();
+    });
+
+    for (const [family, clientFamily, label, afi, safi, sample, capability] of [
         [AF.IPV4_MULTICAST, 'ipv4-multicast', 'IPv4 Multicast', 1, 2, '192.0.2.2'],
         [AF.IPV6_MULTICAST, 'ipv6-multicast', 'IPv6 Multicast', 2, 2, '2001:db8:0:1::'],
-        [AF.IPV4_MDT, 'ipv4-mdt', 'IPv4 MDT', 1, 66, '232.1.1.1']
+        [AF.IPV4_MDT, 'ipv4-mdt', 'IPv4 MDT', 1, 66, '232.1.1.1'],
+        [AF.IPV4_UNREACHABILITY, 'ipv4-unreachability', 'IPv4 Unreachability', 1, 81, '192.0.2.2', 'A=1'],
+        [AF.IPV6_UNREACHABILITY, 'ipv6-unreachability', 'IPv6 Unreachability', 2, 81, '2001:db8::2', 'A=0'],
+        [AF.IPV4_UNREACHABILITY, 'ipv4-unreachability', 'IPv4 Unreachability', 1, 81, '192.0.2.2', 'disabled']
     ]) {
-        test(label + ' negotiates and withdraws multicast routes over TCP', async ({ page }) => {
-            await page.setViewportSize({ width: 1640, height: 960 });
+        const title = capability ? `${label} with OPEN capability ${capability}` : label;
+        test(title + ' negotiates and withdraws routes over TCP', async ({ page }) => {
+            const unreachability = safi === 81;
+            const aggregation = capability === 'A=1';
+            const code = aggregation ? 251 : capabilityCode;
+            await page.setViewportSize(unreachability ? { width: 1580, height: 780 } : { width: 1640, height: 960 });
             controller.setBgpPort(await BgpE2eController.getFreePort());
             const selectFamily = async testId => {
                 await page.getByTestId(testId).click();
@@ -166,6 +221,7 @@ test.describe('BGP family trees over actual TCP', () => {
                 await page.keyboard.press('Escape');
             };
             await page.getByTestId('bgp-local-as-input').fill('65000');
+            if (unreachability) await page.getByTestId('bgp-router-id-input').fill('192.0.2.10');
             await selectFamily('bgp-address-family-select');
             await page.getByTestId('bgp-start-button').click();
             await expect(page.getByTestId('bgp-stop-button')).toBeEnabled();
@@ -173,14 +229,46 @@ test.describe('BGP family trees over actual TCP', () => {
             await page.getByTestId('bgp-ipv4-peer-ip-input').fill('127.0.0.1');
             await page.getByTestId('bgp-ipv4-peer-as-input').fill('65000');
             await selectFamily('bgp-ipv4-peer-address-family-select');
+            if (unreachability) {
+                const setting = name => page.getByTestId('bgp-ipv4-peer-unreachability-' + name);
+                await expect(setting('enabled').getByRole('checkbox')).toBeChecked();
+                await expect(setting('aggregation').getByRole('checkbox')).not.toBeChecked();
+                await expect(setting('code')).toHaveValue(String(capabilityCode));
+                await expect(page.getByTestId(`bgp-ipv4-peer-add-path-${family}-checkbox`)).toHaveCount(0);
+                if (aggregation) {
+                    await setting('code').fill(String(code));
+                    await setting('aggregation').click();
+                }
+                if (capability === 'disabled') {
+                    await setting('enabled').click();
+                    await expect(setting('code')).toBeDisabled();
+                    await expect(setting('aggregation').getByRole('checkbox')).toBeDisabled();
+                }
+            }
             await page.getByTestId('bgp-config-ipv4-peer-button').click();
             await selectTabsItem(page, page.locator('.bgp-peer-info-tabs'), label + '邻居');
             const peers = page.getByTestId('bgp-' + clientFamily + '-peer-table');
             await expect(peers).toContainText('127.0.0.1');
-            await controller.startMockClient({ localAs: 65000, addressFamilies: [clientFamily] });
+            await controller.startMockClient({
+                localAs: 65000,
+                addressFamilies: [clientFamily],
+                unreachabilityAggregation: aggregation,
+                unreachabilityCode: aggregation ? code : undefined
+            });
             await expect(peers).toContainText('Established');
             const open = await controller.waitForClientEvent('received-packet', packet => packet.type === 1);
             expect(open.capabilities).toContainEqual(expect.objectContaining({ code: 1, afi, safi }));
+            if (unreachability) {
+                const matches = open.capabilities.filter(item => [capabilityCode, code].includes(item.code));
+                expect(matches).toEqual(
+                    capability === 'disabled' ? [] : [expect.objectContaining({ code, aggregation })]
+                );
+                await expect(peers).not.toContainText('ADD-PATH');
+                await closeToasts(page);
+                await page.mouse.move(0, 0);
+                await page.screenshot({ path: test.info().outputPath(clientFamily + '-peer.png'), fullPage: true });
+                await page.setViewportSize({ width: 1800, height: 1120 });
+            }
             await selectTabsItem(page, page.locator('.fixed-tabs'), label + '路由');
             const control = name => page.getByTestId('bgp-' + clientFamily + '-' + name);
             await expect(control('generate-routes-button')).toBeEnabled();
@@ -188,15 +276,50 @@ test.describe('BGP family trees over actual TCP', () => {
             await control('tree-nlri-' + group).click();
             await control('route-count-input').fill('2');
             await expect(control('nlri-preview')).toContainText(sample);
+            if (unreachability) {
+                await expect(control('nlri-add-addPath')).toHaveCount(0);
+                for (const index of [2, 3]) {
+                    await control('add-reporter').click();
+                    await control(`reporter-${index}-routerId`).fill('198.51.100.8');
+                    await control(`reporter-${index}-asn`).fill('65001');
+                    await control(`reporter-${index}-reason`).fill('7');
+                    await control(`reporter-${index}-timestamp`).fill('1733789400');
+                }
+            }
             const mark = controller.getClientUpdates().length;
             await control('generate-routes-button').click();
-            await announced(controller, mark, afi, safi, 2);
+            const packets = await announced(controller, mark, afi, safi, 2);
             await expect(control('route-table')).toContainText(sample);
+            if (unreachability) {
+                const local = { routerId: '192.0.2.10', asn: 65000, reason: 9 };
+                const extra = {
+                    routerId: '198.51.100.8',
+                    asn: 65001,
+                    reason: 7,
+                    timestamp: '1733789400'
+                };
+                for (const route of packets.flatMap(packet => packet.mpReach.nlri)) {
+                    expect(route.reporters).toEqual([local, extra, extra]);
+                }
+                await expect(control('route-table')).toContainText(extra.routerId);
+                await control('route-table').getByRole('button', { name: '详情' }).first().click();
+                const detail = page.getByTestId('bgp-route-detail-modal');
+                await expect(detail).toContainText('Reporter 3');
+                await expect(detail).toContainText(extra.timestamp);
+                await expect(detail).not.toContainText('Path ID');
+                await page.keyboard.press('Escape');
+                await expect(page.getByText('邻居接收', { exact: true })).toHaveCount(0);
+                await page.mouse.move(0, 0);
+            }
             await closeToasts(page);
             await page.screenshot({ path: test.info().outputPath(clientFamily + '.png'), fullPage: true });
             await control('tree-group-' + group).click({ button: 'right' });
             await control('withdraw-group-button').click();
-            await withdrawn(controller, mark, afi, safi, 2);
+            const withdrawals = await withdrawn(controller, mark, afi, safi, 2);
+            if (unreachability) {
+                for (const route of withdrawals.flatMap(packet => packet.mpUnreach.withdrawnRoutes))
+                    expect(route.reporters).toBeUndefined();
+            }
             expect((await snapshot(controller, family)).total).toBe(0);
         });
     }

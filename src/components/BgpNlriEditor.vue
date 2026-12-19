@@ -27,6 +27,14 @@
             :test-prefix="testPrefix"
             @update:config="value => $emit('update:config', value)"
         />
+        <BgpReporterEditor
+            v-if="isUnreachabilityFamily(config.addressFamily)"
+            :reporters="config.reporters"
+            :test-prefix="testPrefix"
+            :disabled="disabled"
+            :error="errors.reporters"
+            @update:reporters="reporters => $emit('update:config', { ...config, reporters })"
+        />
         <BgpNlriFieldEditor
             v-for="field in ruleFields"
             :key="field.rule.id"
@@ -59,10 +67,12 @@
     import { computed, nextTick, reactive, ref } from 'vue';
     import { PlusOutlined } from 'netnexus-ui/icons';
     import nlri from '../../shared/bgpNlriSequence.js';
+    import { isUnreachabilityFamily } from '../const/bgpConst';
     import { isLinkStateRoute } from '../view/bgp/bgpLinkStateSchema';
     import { ATTRIBUTE_CATALOG, isAttributeRuleRequired } from '../view/bgp/bgpAttributeRules';
     import RouteSchemaForm from './RouteSchemaForm.vue';
     import BgpNlriFieldEditor from './BgpNlriFieldEditor.vue';
+    import BgpReporterEditor from './BgpReporterEditor.vue';
 
     const props = defineProps({
         config: { type: Object, required: true },
@@ -85,7 +95,9 @@
         })
     );
     const controls = computed(() => {
-        const plain = props.fields.filter(field => !scalarFields.value.some(entry => entry.key === field.key));
+        const plain = props.fields.filter(
+            field => field.type !== 'reporters' && !scalarFields.value.some(entry => entry.key === field.key)
+        );
         return [...plain.filter(field => field.key === 'count'), ...plain.filter(field => field.key !== 'count')];
     });
     const ruleFields = computed(() =>

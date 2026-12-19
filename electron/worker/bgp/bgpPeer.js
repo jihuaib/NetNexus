@@ -12,6 +12,7 @@ const {
     prepareConfederationAttributes
 } = require('../../utils/bgp/simulator/bgpOutboundAsPath');
 const { extCommunitiesToBytes } = require('../../utils/bgp/bgpEncoding');
+const { encodeUnreachabilityNlri } = require('../../utils/bgp/addressFamily/unreachability');
 const { encodeMdtNlri } = require('../../utils/bgp/addressFamily/mdt');
 const { encodeMvpnNlri } = require('../../utils/bgp/addressFamily/mvpn');
 
@@ -711,6 +712,10 @@ class BgpPeer {
     }
 
     getMpReachNextHopBytes(route) {
+        if (this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY)
+            return this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4
+                ? ipToBytes(route.mpNextHop || this.getConfiguredIpv4NextHop())
+                : this.getIpv6NlriNextHopBytes(route.mpNextHop || this.session.localIp);
         const routeAttr = this.getRouteAttr(route);
         if (this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) {
             const address = ipToBytes(route.mpNextHop || this.session.localIp);
@@ -775,6 +780,8 @@ class BgpPeer {
             case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS:
             case BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN:
                 return encodeBgpLsNlri;
+            case BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY:
+                return route => encodeUnreachabilityNlri(route, this.instance.afi, { withdraw });
             case BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST:
                 return route => this.buildIpPrefixNlri(route, false);
             case BgpConst.BGP_SAFI_TYPE.SAFI_MDT:

@@ -28,6 +28,7 @@ const ROUTE_ATTR_FIELDS = [
 const ROUTE_NLRI_FIELDS = [
     'ip',
     'mask',
+    'reporters',
     'routeType',
     'rd',
     'originatingRouterIp',

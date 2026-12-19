@@ -17,6 +17,7 @@ const bgpSharedHelpers = () => ({
         if (
             [
                 '/shared/bgpNlriSequence.js',
+                '/shared/bgpUnreachability.js',
                 '/shared/bgpLs.js',
                 '/shared/bgpLsFields.js',
                 '/shared/bgpLsPolicy.js',

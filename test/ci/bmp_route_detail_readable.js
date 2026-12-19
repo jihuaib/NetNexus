@@ -301,6 +301,24 @@ for (const property of [esi, 'VNI 10000', 'VXLAN']) {
 }
 const evpn = { addressFamily: 3, rd: '65000:1', ethernetTagId: 0, esi, pathId: 0 };
 const prefixValues = route => getRoutePrefixFields(route).map(field => field.value);
+const reporters = [{ routerId: '192.0.2.1', asn: 65001, reason: 9, timestamp: '18446744073709551615' }];
+for (const afi of [1, 2]) {
+    const received = { afi, safi: 81, nlriDetail: { reporters } };
+    assert.deepEqual(prefixValues(received), [
+        '192.0.2.1 · AS 65001\n9 · Local Link Down\nUnix 秒 18446744073709551615'
+    ]);
+    const repeated = { ...received, pathId: 0, nlriDetail: { reporters: [...reporters, ...reporters] } };
+    assert.deepEqual(
+        getRoutePrefixFields(repeated).map(({ label }) => label),
+        ['Reporter 1', 'Reporter 2']
+    );
+    assert.ok(!text(buildReadableRouteDetailModel(repeated).attributes).includes('Path ID'));
+    const speaker = { routerId: '192.0.2.1', asn: 65001 };
+    assert.deepEqual(prefixValues({ afi, safi: 81, reporters: [speaker, { ...speaker, reason: 0 }] }), [
+        '192.0.2.1 · AS 65001\n未携带原因码',
+        '192.0.2.1 · AS 65001\n0 · Unspecified'
+    ]);
+}
 assert.ok(prefixValues({ ...evpn, routeType: 1 }).includes(esi));
 assert.ok(prefixValues({ ...evpn, routeType: 4 }).includes(esi));
 const type5 = { ...evpn, routeType: 5, gatewayIp: '192.0.2.91', ip: '10.0.0.0', mask: 24, label: 0 };

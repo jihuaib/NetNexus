@@ -23,7 +23,9 @@ const RouteEvpn = () => import('../view/bgp/RouteEvpn.vue');
 const RouteLinkState = () => import('../view/bgp/RouteLinkState.vue');
 const RouteLinkStateVpn = () => import('../view/bgp/RouteLinkStateVpn.vue');
 const RouteIpv4Multicast = () => import('../view/bgp/RouteIpv4Multicast.vue');
+const RouteIpv4Unreachability = () => import('../view/bgp/RouteIpv4Unreachability.vue');
 const RouteIpv6Multicast = () => import('../view/bgp/RouteIpv6Multicast.vue');
+const RouteIpv6Unreachability = () => import('../view/bgp/RouteIpv6Unreachability.vue');
 const RouteIpv4Mdt = () => import('../view/bgp/RouteIpv4Mdt.vue');
 const RouteIpv4Mvpn = () => import('../view/bgp/RouteIpv4Mvpn.vue');
 const RouteIpv6Mvpn = () => import('../view/bgp/RouteIpv6Mvpn.vue');
@@ -286,9 +288,21 @@ const routes = [
                         meta: { keepAlive: true }
                     },
                     {
+                        path: 'route-ipv4-unreachability',
+                        name: 'RouteIpv4Unreachability',
+                        component: RouteIpv4Unreachability,
+                        meta: { keepAlive: true }
+                    },
+                    {
                         path: 'route-ipv6-multicast',
                         name: 'RouteIpv6Multicast',
                         component: RouteIpv6Multicast,
+                        meta: { keepAlive: true }
+                    },
+                    {
+                        path: 'route-ipv6-unreachability',
+                        name: 'RouteIpv6Unreachability',
+                        component: RouteIpv6Unreachability,
                         meta: { keepAlive: true }
                     },
                     {

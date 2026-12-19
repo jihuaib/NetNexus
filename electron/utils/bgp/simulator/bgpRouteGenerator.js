@@ -15,6 +15,7 @@ const {
     applyGeneratedEvpnNlri
 } = require('./bgpVpnEvpn');
 const { buildNlriSequence } = require('../../../../shared/bgpNlriSequence');
+const { assertNoAddPath, normalizeReporters } = require('../../../../shared/bgpUnreachability.js');
 const { isEvpnPerEs } = require('../../../../shared/bgpEvpnSrv6');
 const { buildAttributeRuleContext, getGeneratedAttributeValues } = require('./bgpAttributeRules');
 const { iterateSrPolicyRoutes } = require('./bgpSrPolicy');
@@ -601,10 +602,43 @@ function normalizeMvpnTreeInput(input, addressFamily) {
     return route;
 }
 
+function isUnreachabilityFamily(family) {
+    return (
+        family === BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY ||
+        family === BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY
+    );
+}
+
+function* iterateUnreachabilityRoutes(config, sequence) {
+    const resolveReporters = (inputs = [{ reason: 9 }]) => normalizeReporters(inputs, { local: config });
+    if (Array.isArray(config.routes)) {
+        assertNoAddPath(config);
+        for (const input of config.routes) {
+            const { ip, mask } = buildNlriSequence({ ...input, addressFamily: config.addressFamily, count: 1 }).at(0);
+            yield {
+                ip,
+                mask,
+                reporters: resolveReporters(input.reporters === undefined ? config.reporters : input.reporters)
+            };
+        }
+        return;
+    }
+    const nlri = sequence ?? buildNlriSequence(config);
+    const reporters = resolveReporters(config.reporters);
+    for (let index = 0; index < nlri.count; index++) {
+        const { ip, mask } = nlri.at(index);
+        yield { ip, mask, reporters };
+    }
+}
+
 function* iterateTreeRouteInputs(config, sequence) {
     const family = Number(config.addressFamily);
     const { VPNV4, VPNV6, L2VPN_EVPN, IPV4_MVPN, IPV6_MVPN, IPV4_QP, IPV6_QP } = BgpConst.BGP_ADDR_FAMILY;
     const { LINK_STATE, LINK_STATE_VPN } = BgpConst.BGP_ADDR_FAMILY;
+    if (isUnreachabilityFamily(family)) {
+        yield* iterateUnreachabilityRoutes(config, sequence);
+        return;
+    }
     if (family === LINK_STATE || family === LINK_STATE_VPN) {
         yield* iterateBgpLsRouteInputs({ ...config, vpn: family === LINK_STATE_VPN });
         return;
@@ -642,9 +676,26 @@ function* iterateTreeRouteInputs(config, sequence) {
     }
 }
 
+function withMpRouteDefaults(config) {
+    const hop = config.mpNextHop || config.nextHop;
+    const origin = isUnreachabilityFamily(Number(config.addressFamily))
+        ? BgpConst.BGP_ORIGIN_TYPE.INCOMPLETE
+        : BgpConst.BGP_ORIGIN_TYPE.IGP;
+    return {
+        ...config,
+        count: config.count ?? 1,
+        attributeRules: config.attributeRules ?? [
+            { type: 'origin', value: config.origin ?? origin },
+            { type: 'asPath', value: config.asPath ?? '' }
+        ],
+        nlriRules: config.nlriRules ?? [{ type: 'mpNextHop', mode: hop ? 'fixed' : 'auto', value: hop }]
+    };
+}
+
 function collectBgpGeneratedRoutes(config, options = {}) {
     const routes = [];
     const addressFamily = config.addressFamily;
+    if (isUnreachabilityFamily(Number(addressFamily))) config = withMpRouteDefaults(config);
 
     const srPolicy = [BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY, BgpConst.BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(
         addressFamily
@@ -797,6 +848,8 @@ function collectBgpGeneratedRoutes(config, options = {}) {
 
 module.exports = {
     collectBgpGeneratedRoutes,
+    isUnreachabilityFamily,
+    withMpRouteDefaults,
     iterateTreeRouteInputs,
     isAddPathGenerationEnabled,
     getAddPathGenerationCount,

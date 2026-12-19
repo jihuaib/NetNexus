@@ -4,6 +4,7 @@ const srPolicy = require('./bgpSrPolicy.js');
 const conditions = require('./bgpAttributeConditions.js');
 const evpn = require('./bgpEvpnSrv6.js');
 const registry = require('./bgpAttributes.json');
+const unreachability = require('./bgpUnreachability.js');
 
 const AF = {
     IPV4: 1,
@@ -20,7 +21,9 @@ const AF = {
     MULTICAST6: 17,
     SR6: 18,
     SR4: 19,
-    MDT4: 20
+    MDT4: 20,
+    UNREACH4: 21,
+    UNREACH6: 22
 };
 const UINT32 = 0xffffffff;
 const MODES = ['fixed', 'increment', 'random', 'list'];
@@ -41,6 +44,7 @@ const present = value => value !== null && value !== undefined && value !== '';
 const family = config => Number(config.addressFamily);
 const isSrPolicy = af => af === AF.SR4 || af === AF.SR6;
 const isMvpn = af => af === AF.MVPN4 || af === AF.MVPN6;
+const isUnreachability = af => af === AF.UNREACH4 || af === AF.UNREACH6;
 const isQp = af => af === AF.QP4 || af === AF.QP6;
 const rulesOf = config => (config.nlriRules || []).filter(Boolean);
 const bitMax = bits => (1n << BigInt(bits)) - 1n;
@@ -52,7 +56,7 @@ function bitsFor(config) {
             : rule?.mode === 'random'
               ? rule.min
               : (config.prefix ?? config.ip ?? config.ipPrefix);
-    return [AF.IPV6, AF.VPNV6, AF.QP6, AF.MULTICAST6].includes(family(config)) ||
+    return [AF.IPV6, AF.VPNV6, AF.QP6, AF.MULTICAST6, AF.UNREACH6].includes(family(config)) ||
         (family(config) === AF.EVPN && String(first).includes(':'))
         ? 128
         : 32;
@@ -142,6 +146,7 @@ function getNlriFields(config) {
             add('gatewayIp', 'ip', { optional: true, identity: false, bits: bitsFor(config) });
         }
     } else if (
+        isUnreachability(af) ||
         [AF.IPV4, AF.IPV6, AF.VPNV4, AF.VPNV6, AF.QP4, AF.QP6, AF.LABEL, AF.MULTICAST4, AF.MULTICAST6].includes(af)
     ) {
         prefixes();
@@ -446,6 +451,7 @@ function compileNlriRule(rule, config = {}, count = Number(config.count ?? 1)) {
 }
 
 function identityRd(config, row) {
+    if (isUnreachability(family(config))) return '0:0';
     if (isMvpn(family(config)) && Number(config.routeType) === 4) return '0:0';
     const rd = row.rd || '0:0';
     try {
@@ -466,7 +472,7 @@ function getNlriRouteKey(config, row, { includePathId = true } = {}) {
         Number(config.routeType) || 0,
         identityRd(config, row),
         ...identity,
-        ...(includePathId ? [row.pathId ?? 0] : [])
+        ...(includePathId && !isUnreachability(family(config)) ? [row.pathId ?? 0] : [])
     ]);
 }
 
@@ -648,6 +654,7 @@ function validateEvpnRows(config, axes, count) {
 function buildNlriSequence(config) {
     const af = family(config);
     if (isSrPolicy(af)) return srPolicy.buildSrPolicySequence(config);
+    if (isUnreachability(af)) unreachability.assertNoAddPath(config);
     const count = bounded(config.count ?? 1, 1, Number.MAX_SAFE_INTEGER, 'count', 'Count');
     if (af === AF.EVPN || isMvpn(af)) bounded(config.routeType, 1, af === AF.EVPN ? 5 : 7, 'routeType', 'Route Type');
     const fields = getNlriFields(config);
@@ -687,8 +694,9 @@ function buildNlriSequence(config) {
     const align = hasPrefix && (mask.step !== 0n || prefix.mode === 'list' || prefix.mode === 'random');
     const fixed = {};
     if (config.routeType !== undefined) fixed.routeType = Number(config.routeType);
-    if (present(config.rd) && !(isMvpn(af) && Number(config.routeType) === 4)) fixed.rd = config.rd;
-    if (present(config.pathId)) fixed.pathId = Number(config.pathId);
+    if (present(config.rd) && !isUnreachability(af) && !(isMvpn(af) && Number(config.routeType) === 4))
+        fixed.rd = config.rd;
+    if (present(config.pathId) && !isUnreachability(af)) fixed.pathId = Number(config.pathId);
     const at = index => {
         if (!Number.isSafeInteger(index) || index < 0 || index >= count) throw new RangeError('NLRI 索引超出范围');
         const row = { ...fixed };

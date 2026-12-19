@@ -1,3 +1,4 @@
+const { reasons } = require('../../../shared/bgpUnreachability.json');
 const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../const/bgpConst');
 const { formatBgpLsPrefix } = require('../../../shared/bgpLsPrefix');
@@ -46,9 +47,11 @@ function getBgpPacketTypeName(type) {
 /**
  * Get capability name from code
  * @param {Number} code - Capability code
+ * @param {boolean} [unreachability] - Use the per-peer OPEN decoding result when available.
  * @returns {String} Capability name
  */
-function getBgpOpenCapabilityName(code) {
+function getBgpOpenCapabilityName(code, unreachability = code === BgpConst.BGP_OPEN_CAP_CODE.ENHANCED_UNREACHABILITY) {
+    if (unreachability) return 'Enhanced Unreachability Information';
     switch (code) {
         case BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS:
             return 'Multiprotocol Extensions';
@@ -100,6 +103,8 @@ function getBgpSafiName(safi, fallback = `Unknown (${safi})`) {
             return 'Unicast';
         case BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST:
             return 'Multicast';
+        case BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY:
+            return 'Unreachability';
         case BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST:
             return 'Labeled Unicast';
         case BgpConst.BGP_SAFI_TYPE.SAFI_MDT:
@@ -391,6 +396,9 @@ function getAddrFamilyType(afi, safi) {
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST;
             }
+            if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+                addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY;
+            }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.VPNV4;
             }
@@ -419,6 +427,9 @@ function getAddrFamilyType(afi, safi) {
             }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST;
+            }
+            if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+                addrFamily = BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY;
             }
             if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN) {
                 addrFamily = BgpConst.BGP_ADDR_FAMILY.VPNV6;
@@ -474,9 +485,17 @@ function getAfiAndSafi(addrFamily) {
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
             safi = BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST;
             break;
+        case BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY:
+            afi = BgpConst.BGP_AFI_TYPE.AFI_IPV4;
+            safi = BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY;
+            break;
         case BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST:
             afi = BgpConst.BGP_AFI_TYPE.AFI_IPV6;
             safi = BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST;
+            break;
+        case BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY:
+            afi = BgpConst.BGP_AFI_TYPE.AFI_IPV6;
+            safi = BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY;
             break;
         case BgpConst.BGP_ADDR_FAMILY.L2VPN_EVPN:
             afi = BgpConst.BGP_AFI_TYPE.AFI_L2VPN;
@@ -572,6 +591,13 @@ function getNlriRouteAttributes(route, safi) {
     const attributes = [];
     const rd = route.mvpnKey?.rd || route.rd;
     if (rd) attributes.push(['RD', rd]);
+    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+        route.reporters?.forEach(({ routerId, asn, reason, timestamp }, index) => {
+            const description = reason === undefined ? '' : `, Reason ${reason} (${reasons[reason] || 'Unknown'})`;
+            const time = timestamp === undefined ? '' : `, Timestamp ${timestamp}`;
+            attributes.push([`Reporter ${index + 1}`, `${routerId} AS${asn}${description}${time}`]);
+        });
+    }
     if (Array.isArray(route.labels) && route.labels.length) {
         attributes.push([
             'Labels',

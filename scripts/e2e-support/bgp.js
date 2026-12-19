@@ -17,7 +17,7 @@ bgpBrowserMockScript = bgpBrowserMockScript
     );
 
 bgpBrowserMockScript += `
-for (const name of ['LinkState', 'LinkStateVpn', 'Ipv4Multicast', 'Ipv6Multicast', 'Ipv4Mdt']) {
+for (const name of ['LinkState', 'LinkStateVpn', 'Ipv4Multicast', 'Ipv6Multicast', 'Ipv4Mdt', 'Ipv4Unreachability', 'Ipv6Unreachability']) {
     for (const method of ['load' + name + 'RouteConfig', 'save' + name + 'RouteConfig', 'generate' + name + 'Routes', 'delete' + name + 'Routes']) {
         window.bgpApi[method] = (...args) => window.__bgpE2eCall(method, ...args);
     }
@@ -28,7 +28,7 @@ let bgpPageApiScript =
     "    window.bgpApi = {\n        loadIpv4UNCRouteConfig: () => call('bgp.loadIpv4UNCRouteConfig'),\n        saveIpv4UNCRouteConfig: config => call('bgp.saveIpv4UNCRouteConfig', config),\n        loadIpv4LabelRouteConfig: () => call('bgp.loadIpv4LabelRouteConfig'),\n        saveIpv4LabelRouteConfig: config => call('bgp.saveIpv4LabelRouteConfig', config),\n        generateIpv4Routes: config => call('bgp.generateRoutes', config),\n        deleteIpv4Routes: config => call('bgp.deleteRoutes', config),\n        loadIpv6UNCRouteConfig: () => call('bgp.loadIpv6UNCRouteConfig'),\n        saveIpv6UNCRouteConfig: config => call('bgp.saveIpv6UNCRouteConfig', config),\n        generateIpv6Routes: config => call('bgp.generateRoutes', config),\n        loadIpv4MvpnRouteConfig: () => call('bgp.loadIpv4MvpnRouteConfig'),\n        loadIpv6MvpnRouteConfig: () => call('bgp.loadIpv6MvpnRouteConfig'),\n        saveIpv4MvpnRouteConfig: config => call('bgp.saveIpv4MvpnRouteConfig', config),\n        saveIpv6MvpnRouteConfig: config => call('bgp.saveIpv6MvpnRouteConfig', config),\n        generateIpv4MvpnRoutes: config => call('bgp.generateRoutes', config),\n        generateIpv6MvpnRoutes: config => call('bgp.generateRoutes', config),\n        loadIpv4QpRouteConfig: () => call('bgp.loadIpv4QpRouteConfig'),\n        saveIpv4QpRouteConfig: config => call('bgp.saveIpv4QpRouteConfig', config),\n        generateIpv4QpRoutes: config => call('bgp.generateRoutes', config),\n        loadIpv6QpRouteConfig: () => call('bgp.loadIpv6QpRouteConfig'),\n        saveIpv6QpRouteConfig: config => call('bgp.saveIpv6QpRouteConfig', config),\n        generateIpv6QpRoutes: config => call('bgp.generateRoutes', config),\n        getRoutes: (addressFamily, page, pageSize) => call('bgp.getRoutes', addressFamily, page, pageSize),\n        getRouteDetail: (addressFamily, route) => call('bgp.getRouteDetail', addressFamily, route),\n        deleteAllRoutesByFamily: addressFamily => call('bgp.deleteAllRoutesByFamily', addressFamily),\n        deleteIpv6Routes: config => call('bgp.deleteRoutes', config),\n        deleteIpv4MvpnRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv6MvpnRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv4QpRoutes: config => call('bgp.deleteRoutes', config),\n        deleteIpv6QpRoutes: config => call('bgp.deleteRoutes', config),\n        getDefaultMrtFiles: () => call('bgp.getDefaultMrtFiles'),\n        selectMrtFile: () => call('bgp.selectMrtFile'),\n        importRouteViewsData: (filePath, limit, addressFamily) => call('bgp.importRouteViewsData', filePath, limit, addressFamily),\n        openExternal: url => call('bgp.openExternal', url)\n    };";
 
 bgpPageApiScript += `
-    for (const name of ['Ipv4Multicast', 'Ipv6Multicast', 'Ipv4Mdt']) {
+    for (const name of ['Ipv4Multicast', 'Ipv6Multicast', 'Ipv4Mdt', 'Ipv4Unreachability', 'Ipv6Unreachability']) {
         window.bgpApi['load' + name + 'RouteConfig'] = () => call('bgp.load' + name + 'RouteConfig');
         window.bgpApi['save' + name + 'RouteConfig'] = config => call('bgp.save' + name + 'RouteConfig', config);
         window.bgpApi['generate' + name + 'Routes'] = config => call('bgp.generateRoutes', config);
@@ -536,6 +536,8 @@ const BgpE2eController = (() => {
                 case 'saveIpv4MvpnRouteConfig':
                 case 'saveIpv6MvpnRouteConfig':
                 case 'saveIpv4QpRouteConfig':
+                case 'saveIpv4UnreachabilityRouteConfig':
+                case 'saveIpv6UnreachabilityRouteConfig':
                 case 'saveIpv4MulticastRouteConfig':
                 case 'saveIpv6MulticastRouteConfig':
                 case 'saveIpv4MdtRouteConfig':
@@ -550,6 +552,8 @@ const BgpE2eController = (() => {
                 case 'loadIpv4MvpnRouteConfig':
                 case 'loadIpv6MvpnRouteConfig':
                 case 'loadIpv4QpRouteConfig':
+                case 'loadIpv4UnreachabilityRouteConfig':
+                case 'loadIpv6UnreachabilityRouteConfig':
                 case 'loadIpv4MulticastRouteConfig':
                 case 'loadIpv6MulticastRouteConfig':
                 case 'loadIpv4MdtRouteConfig':
@@ -573,6 +577,9 @@ const BgpE2eController = (() => {
                     return this.invokeWorker('deletePeer', args[0]);
                 case 'sendRawPacket':
                     return this.invokeWorker('sendRawPacket', args[0]);
+                case 'generateIpv4UnreachabilityRoutes':
+                case 'generateIpv6UnreachabilityRoutes':
+                    return this.invokeWorker('generateUnreachabilityRoutes', args[0]);
                 case 'generateIpv4MulticastRoutes':
                 case 'generateIpv6MulticastRoutes':
                 case 'generateIpv4MdtRoutes':
@@ -593,6 +600,8 @@ const BgpE2eController = (() => {
                 case 'generateIpv4QpRoutes':
                 case 'generateIpv6QpRoutes':
                     return this.invokeWorker('generateQpRoutes', args[0]);
+                case 'deleteIpv4UnreachabilityRoutes':
+                case 'deleteIpv6UnreachabilityRoutes':
                 case 'deleteIpv4MulticastRoutes':
                 case 'deleteIpv6MulticastRoutes':
                 case 'deleteIpv4MdtRoutes':
@@ -910,6 +919,8 @@ const BgpE2eController = (() => {
             holdTime = 90,
             addressFamilies = ['ipv4-unc'],
             addPathAddressFamilies = [],
+            unreachabilityAggregation = false,
+            unreachabilityCode,
             extendedNextHop = false
         } = {}) {
             if (!this.bgpPort) {
@@ -954,6 +965,8 @@ const BgpE2eController = (() => {
             if (addPathAddressFamilies.length > 0) {
                 args.push('--add-path-address-family', addPathAddressFamilies.join(','));
             }
+            if (unreachabilityAggregation) args.push('--unreachability-aggregation');
+            if (unreachabilityCode !== undefined) args.push('--unreachability-code', String(unreachabilityCode));
             if (extendedNextHop) {
                 args.push('--extended-next-hop');
             }

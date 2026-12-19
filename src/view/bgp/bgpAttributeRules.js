@@ -11,7 +11,7 @@ import attributeConditions from '../../../shared/bgpAttributeConditions.js';
 import evpnSrv6 from '../../../shared/bgpEvpnSrv6.js';
 import srPolicy from '../../../shared/bgpSrPolicy.js';
 import { normalizeSrPolicyEditorConfig } from './bgpSrPolicyTree';
-import { BGP_ADDR_FAMILY } from '../../const/bgpConst';
+import { BGP_ADDR_FAMILY, isUnreachabilityFamily } from '../../const/bgpConst';
 
 const { normalizeExtendedCommunities } = extendedCommunity;
 const { normalizeStandardCommunities, getCommunityGenerator, formatGeneratedCommunity, communityInput } =
@@ -407,6 +407,10 @@ function checkValue(rule, value, definition, config = {}) {
     if (kind === 'ipv4') return ipv4String(ipv4Number(value));
     if (kind === 'ipAddress') {
         const address = ipNumber(value);
+        if (rule.type === 'mpNextHop' && isUnreachabilityFamily(config.addressFamily)) {
+            const ipv6 = Number(config.addressFamily) === BGP_ADDR_FAMILY.IPV6_UNREACHABILITY;
+            if (address.bits !== (ipv6 ? 128 : 32)) throw new Error(`不可达路由需要 IPv${ipv6 ? 6 : 4} MP Next Hop`);
+        }
         if (
             rule.type === 'mpNextHop' &&
             [BGP_ADDR_FAMILY.IPV4_MULTICAST, BGP_ADDR_FAMILY.IPV4_MDT].includes(Number(config.addressFamily)) &&

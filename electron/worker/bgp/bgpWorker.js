@@ -12,6 +12,8 @@ const WorkerMessageHandler = require('../core/workerMessageHandler');
 const BgpSession = require('./bgpSession');
 const BgpInstance = require('./bgpInstance');
 const CommonUtils = require('../../utils/commonUtils');
+const { assertNoAddPath, normalizeReporters } = require('../../../shared/bgpUnreachability.js');
+const { capabilityCode, reservedCapabilityCodes } = require('../../../shared/bgpUnreachability.json');
 const { makeMdtRouteKey } = require('../../utils/bgp/addressFamily/mdt');
 const BgpRoute = require('./bgpRoute');
 const BgpRouteSqliteStore = require('./bgpRouteSqliteStore');
@@ -23,6 +25,8 @@ const {
     applyLegacySrv6Attributes,
     forEachQpGeneratedRoute,
     forEachMvpnGeneratedRoute,
+    isUnreachabilityFamily,
+    withMpRouteDefaults,
     iterateTreeRouteInputs,
     iterateGeneratedUnicastRoutes,
     isAddPathGenerationEnabled,
@@ -41,7 +45,7 @@ const {
 } = require('../../utils/bgp/simulator/bgpVpnEvpn');
 const { makeBgpLsRouteKey, validateSidAdvertisement } = require('../../utils/bgp/simulator/bgpLs');
 const { iterateSrPolicyRoutes, makeSrPolicyRouteKey } = require('../../utils/bgp/simulator/bgpSrPolicy');
-const { buildNlriSequence } = require('../../../shared/bgpNlriSequence');
+const { buildNlriSequence, getNlriPattern } = require('../../../shared/bgpNlriSequence');
 const { buildSrPolicySequence } = require('../../../shared/bgpSrPolicy');
 const BgpPeer = require('./bgpPeer');
 const { parsePathAttributes } = require('../../utils/bgp/bgpPacketParser');
@@ -86,6 +90,18 @@ function resolvePeerIdentity(config, peerAs, capabilities) {
         throw new Error('使用四字节 AS 时请启用邻居的 AS4 能力');
     }
     return { localAs: member, peerAs: remote, advertisedAs, peerType, confederationId: identifier, requiresConfedAs4 };
+}
+
+function resolveUnreachabilityCapability(config) {
+    if (!config.addressFamily.some(family => isUnreachabilityFamily(Number(family)))) return null;
+    const capability = config.unreachabilityCapability;
+    if (capability?.enabled === false) return null;
+    const value = capability?.code ?? capabilityCode;
+    const code = Number(value);
+    if (!/^\d+$/.test(String(value).trim()) || code < 1 || code > 255)
+        throw new Error('不可达 OPEN 能力编号须为 1–255 的整数');
+    if (reservedCapabilityCodes.includes(code)) throw new Error(`不可达 OPEN 能力编号 ${code} 与已有能力冲突`);
+    return { code, aggregation: (capability?.aggregation ?? config.openCap.includes(capabilityCode)) === true };
 }
 
 function formatBgpListenError(error, port, platform = process.platform) {
@@ -305,6 +321,14 @@ class BgpWorker {
         );
         this.messageHandler.registerHandler(
             BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES,
+            this.deleteRoute.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.GENERATE_UNREACHABILITY_ROUTES,
+            this.generateUnreachabilityRoutes.bind(this)
+        );
+        this.messageHandler.registerHandler(
+            BgpConst.BGP_REQ_TYPES.DELETE_UNREACHABILITY_ROUTES,
             this.deleteRoute.bind(this)
         );
         this.messageHandler.registerHandler(
@@ -560,6 +584,7 @@ class BgpWorker {
                 addressFamily: config.addressFamilyIpv6,
                 addressFamilyConfig: config.addressFamilyConfig,
                 openCap: config.openCapIpv6,
+                unreachabilityCapability: config.unreachabilityCapability,
                 openCapCustom: config.openCapCustomIpv6,
                 role: config.roleIpv6
             })
@@ -573,6 +598,7 @@ class BgpWorker {
         // Validate before closing a working session on an edit.
         const instances = [];
         let identity;
+        let unreachabilityCapability;
         try {
             if (!config.addressFamily?.length) throw new Error('请选择邻居地址族');
             for (const family of config.addressFamily) {
@@ -583,6 +609,7 @@ class BgpWorker {
             }
             if (!Array.isArray(config.openCap)) throw new Error('邻居 OPEN 能力必须为列表');
             identity = resolvePeerIdentity(this.bgpConfigData, config.peerAs, config.openCap);
+            unreachabilityCapability = resolveUnreachabilityCapability(config);
         } catch (error) {
             this.messageHandler.sendErrorResponse(messageId, error.message);
             return false;
@@ -647,6 +674,7 @@ class BgpWorker {
             }
         });
         bgpSession.openCapCustom = config.openCapCustom;
+        bgpSession.unreachabilityCapability = unreachabilityCapability;
 
         for (const instance of instances) instance.addPeer(bgpSession);
         return true;
@@ -933,6 +961,8 @@ class BgpWorker {
     }
 
     generateRoutes(messageId, config) {
+        if (isUnreachabilityFamily(Number(config.addressFamily)))
+            return this.generateUnreachabilityRoutes(messageId, config);
         const { afi, safi } = getAfiAndSafi(config.addressFamily);
         const instance = this.bgpInstanceMap.get(BgpInstance.makeKey(0, afi, safi));
         if (!instance) {
@@ -1225,6 +1255,10 @@ class BgpWorker {
 
         if (Array.isArray(config.routes)) {
             config.routes.forEach(deleteInput);
+        } else if (isUnreachabilityFamily(addressFamily)) {
+            // Withdrawal keys exclude Reporter TLVs.
+            const sequence = buildNlriSequence({ ...config, count: config.count ?? 1 });
+            for (let i = 0; i < sequence.count; i++) deleteInput(sequence.at(i));
         } else if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) {
             const sequence = buildSrPolicySequence(config);
             for (let i = 0; i < sequence.count; i++) deleteInput(sequence.at(i));
@@ -1316,6 +1350,7 @@ class BgpWorker {
         if (!managed) this.assertRouteMutationsAvailable();
         const count = Array.isArray(config.routes) ? config.routes.length : Number(config.count);
         if (!Number.isSafeInteger(count) || count < 1) throw new Error('路由组数量必须为正整数');
+        const isUnreachability = safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY;
         const isQp = safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP;
         const isVpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN;
         const isEvpn = safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN;
@@ -1325,6 +1360,7 @@ class BgpWorker {
             !isVpn &&
             !isEvpn &&
             !isLinkState &&
+            !isUnreachability &&
             !isMulticastSafi(safi) &&
             safi !== BgpConst.BGP_SAFI_TYPE.SAFI_MVPN
         )
@@ -1332,6 +1368,8 @@ class BgpWorker {
         const context = buildAttributeRuleContext(config, Math.random, count);
         if (!context.enabled) throw new Error('路由组必须使用树属性配置');
         if (context.rules.some(rule => rule.type === 'addPath')) throw new Error('当前地址族不支持ADD-PATH节点');
+        if (isUnreachability && !context.rules.some(rule => rule.type === 'mpNextHop'))
+            throw new Error('不可达路由需要MP Next Hop节点');
         if (!isVpn && !isEvpn && context.rules.some(rule => rule.type === 'label'))
             throw new Error('当前地址族不支持Label节点');
         if (isQp && context.rules.some(rule => rule.type === 'mpNextHop'))
@@ -1343,10 +1381,14 @@ class BgpWorker {
         if (isLinkState && !context.rules.some(rule => rule.type === 'mpNextHop'))
             throw new Error('Link-State路由需要MP Next Hop节点');
         const inputs = iterateTreeRouteInputs(config);
-        const validateUpdate = isLinkState ? this.createMpUpdateValidator(instance, 'Link-State') : null;
-        // One generated LS sequence has a fixed NLRI length. Explicit input lists may mix route types.
+        const validateUpdate =
+            isLinkState || isUnreachability
+                ? this.createMpUpdateValidator(instance, isLinkState ? 'Link-State' : 'Unreachability')
+                : null;
+        // A generated SAFI 81 sequence shares one Reporter list. Only a varying
+        // mask can change the NLRI size. Explicit inputs may have different TLVs.
         const fixedUpdateSize =
-            isLinkState &&
+            (isLinkState || (isUnreachability && getNlriPattern(config, 'mask').mode === 'fixed')) &&
             !Array.isArray(config.routes) &&
             context.rules.every(rule => rule.mode === 'auto' || rule.mode === 'fixed');
         const assertEncodable = route => this.assertTreeRouteEncodable(instance, route);
@@ -1490,6 +1532,12 @@ class BgpWorker {
                     !net.isIPv4(route.mpNextHop)
                 )
                     throw new Error('IPv4 组播路由需要 IPv4 MP Next Hop');
+                if (
+                    isUnreachability &&
+                    route.mpNextHop &&
+                    net.isIP(route.mpNextHop) !== (afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 ? 4 : 6)
+                )
+                    throw new Error('不可达路由的 MP Next Hop 必须与前缀同族');
                 if (isQp) route.dqpn = generated.dqpn ?? null;
                 if (
                     isEvpn &&
@@ -1544,7 +1592,8 @@ class BgpWorker {
             inserted += stats.inserted;
             updated += stats.updated;
             unchanged += stats.unchanged;
-            if (stats.changed) stream.write(batch.map(entry => entry.route));
+            if (stats.changed || instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY)
+                stream.write(batch.map(entry => entry.route));
         }
         stream.end();
         this.messageHandler.sendSuccessResponse(
@@ -1651,6 +1700,18 @@ class BgpWorker {
         }
     }
 
+    generateUnreachabilityRoutes(messageId, config) {
+        const addressFamily = Number(config.addressFamily);
+        if (!isUnreachabilityFamily(addressFamily)) throw new Error('当前地址族不支持不可达路由生成');
+        return this.generateMpTreeRoutes(messageId, {
+            ...config,
+            addressFamily,
+            routerId: this.bgpConfigData?.routerId,
+            localAs: this.bgpConfigData?.localAs,
+            nlriEncoding: 'mpReach'
+        });
+    }
+
     generateMulticastRoutes(messageId, config) {
         const addressFamily = Number(config.addressFamily);
         if (!isMulticastSafi(getAfiAndSafi(addressFamily).safi)) throw new Error('当前地址族不支持组播路由生成');
@@ -1665,16 +1726,7 @@ class BgpWorker {
     }
 
     generateMpTreeRoutes(messageId, config) {
-        const hop = config.mpNextHop || config.nextHop;
-        return this.generateSpecialTreeRoutes(messageId, {
-            ...config,
-            count: config.count ?? 1,
-            attributeRules: config.attributeRules ?? [
-                { type: 'origin', value: config.origin ?? BgpConst.BGP_ORIGIN_TYPE.IGP },
-                { type: 'asPath', value: config.asPath ?? '' }
-            ],
-            nlriRules: config.nlriRules ?? [{ type: 'mpNextHop', mode: hop ? 'fixed' : 'auto', value: hop }]
-        });
+        return this.generateSpecialTreeRoutes(messageId, withMpRouteDefaults(config));
     }
 
     generateVpnEvpnRoutes(messageId, config) {
@@ -2144,6 +2196,13 @@ class BgpWorker {
             logger.error('实例不存在');
             this.messageHandler.sendErrorResponse(messageId, '实例不存在');
             return;
+        }
+
+        if (instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+            for (const route of routeList) {
+                assertNoAddPath(route);
+                route.reporters = normalizeReporters(route.reporters);
+            }
         }
 
         const hasInstanceAttrChanged =

@@ -318,6 +318,13 @@ function parseAddressFamilyNlriSequence(
     addPathInfo,
     routeLabel
 ) {
+    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+        const errors = [];
+        if (![BgpConst.BGP_AFI_TYPE.AFI_IPV4, BgpConst.BGP_AFI_TYPE.AFI_IPV6].includes(afi))
+            errors.push('Unreachability requires IPv4 or IPv6');
+        else if (!isWithdrawn && startPosition === endPosition) errors.push('Unreachability NLRI is missing');
+        if (errors.length) return { valid: false, routes: [], errors, warnings: [], position: endPosition };
+    }
     const addPathWarning = getAddPathWarning(addPathInfo || {}, safi);
     return chooseNlriParseByLength(
         addPathEnabled =>
@@ -393,7 +400,7 @@ function parseBgpPacket(buffer, context) {
         // Add the parsed data based on message type
         switch (type) {
             case BgpConst.BGP_PACKET_TYPE.OPEN:
-                packet = { ...packet, ...parseOpenMessage(buffer) };
+                packet = { ...packet, ...parseOpenMessage(buffer, context?.unreachabilityCapability) };
                 break;
             case BgpConst.BGP_PACKET_TYPE.UPDATE:
                 packet = { ...packet, ...parseUpdateMessage(buffer, context) };
@@ -425,9 +432,11 @@ function parseBgpPacket(buffer, context) {
 /**
  * Parse BGP OPEN message
  * @param {Buffer} buffer - Raw BGP packet buffer
+ * @param {Object|null} [capability] - A configured peer code, null if disabled, or the default for packet inspection.
  * @returns {Object} Parsed OPEN message data
  */
-function parseOpenMessage(buffer) {
+function parseOpenMessage(buffer, capability = { code: BgpConst.BGP_OPEN_CAP_CODE.ENHANCED_UNREACHABILITY }) {
+    const unreachabilityCode = capability?.code;
     let position = BgpConst.BGP_HEAD_LEN;
     const version = buffer[position];
     position += 1;
@@ -488,7 +497,7 @@ function parseOpenMessage(buffer) {
                         ((capCode === capCodes.MULTIPROTOCOL_EXTENSIONS || capCode === capCodes.FOUR_OCTET_AS) &&
                             capLen !== 4) ||
                         (capCode === capCodes.ROUTE_REFRESH && capLen !== 0) ||
-                        (capCode === capCodes.BGP_ROLE && capLen !== 1) ||
+                        ([capCodes.BGP_ROLE, unreachabilityCode].includes(capCode) && capLen !== 1) ||
                         (capCode === capCodes.EXTENDED_NEXT_HOP_ENCODING && (capLen === 0 || capLen % 6 !== 0)) ||
                         (capCode === capCodes.ADD_PATH && (capLen === 0 || capLen % 4 !== 0))
                     )
@@ -542,6 +551,9 @@ function parseOpenMessage(buffer) {
                                 capability.safi = capability.nextHops[0].safi;
                                 capability.ipType = capability.nextHops[0].ipType;
                             }
+                            break;
+                        case unreachabilityCode:
+                            capability.aggregation = Boolean(buffer[tempPosition] & 0x80);
                             break;
                         case BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH: // ADD-PATH
                             capability.addPaths = [];
@@ -643,8 +655,13 @@ function parseUpdateMessage(buffer, context) {
             attributeErrors.push('SR Policy requires NO_ADVERTISE or an IPv4 address-specific Route Target');
     }
     const attributeWarnings = [];
+    let hasUnreachability = false;
+    let hasOtherSafi = withdrawnRoutesLength > 0 || position < buffer.length;
     for (let index = 0; index < pathAttributes.length; index++) {
         const attr = pathAttributes[index];
+        const mp = attr.mpReach || attr.mpUnreach;
+        if (mp?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) hasUnreachability = true;
+        else if (mp) hasOtherSafi = true;
         // RFC 9552 §8.2.2: discard the entire malformed BGP-LS Attribute when
         // its boundary is intact, so a valid MP_REACH NLRI remains usable.
         if (attr.typeCode === BgpConst.BGP_PATH_ATTR.BGP_LS && attr.valid === false) {
@@ -674,6 +691,8 @@ function parseUpdateMessage(buffer, context) {
         }
     }
 
+    if (hasUnreachability && hasOtherSafi)
+        attributeErrors.push('Unreachability cannot be mixed with another SAFI in one UPDATE');
     // Parse NLRI
     const parsedNlri = parseIpv4NlriSequence(buffer, position, buffer.length, addPathInfo, 'NLRI');
     const nlri = parsedNlri.routes;
@@ -1532,6 +1551,12 @@ function parseMpReachNlri(buffer, context) {
         ![4, 16, 32].includes(nextHopLength)
     )
         throw new Error('Invalid SR Policy next-hop length');
+    if (
+        safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY &&
+        ((afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 && nextHopLength !== 4) ||
+            (afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 && ![16, 32].includes(nextHopLength)))
+    )
+        throw new Error('Invalid Unreachability next-hop length');
     const nextHop = bgpAddressFamily.parseNextHop(buffer, position, nextHopLength, afi, safi);
 
     position += nextHopLength;
@@ -1633,7 +1658,7 @@ function getBgpPacketSummary(parsedPacket) {
             if (parsedPacket.capabilities && parsedPacket.capabilities.length > 0) {
                 summary += '\nCapabilities:';
                 parsedPacket.capabilities.forEach(cap => {
-                    const capName = getBgpOpenCapabilityName(cap.code);
+                    const capName = getBgpOpenCapabilityName(cap.code, cap.aggregation !== undefined);
                     summary += `\n  - ${capName}`;
 
                     if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS) {
@@ -1663,6 +1688,8 @@ function getBgpPacketSummary(parsedPacket) {
                             const ipTypeName = getIpTypeName(cap.ipType);
                             summary += ` (${afiName}/${safiName}/${ipTypeName})`;
                         }
+                    } else if (cap.aggregation !== undefined) {
+                        summary += ` (Code=${cap.code}, A=${Number(cap.aggregation)})`;
                     } else if (cap.code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
                         // ADD-PATH
                         if (cap.addPaths && cap.addPaths.length > 0) {

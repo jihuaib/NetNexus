@@ -1,0 +1,16 @@
+{
+    "capabilityCode": 250,
+    "reservedCapabilityCodes": [1, 2, 5, 9, 65, 69],
+    "reasons": {
+        "0": "Unspecified",
+        "1": "Policy Blocked",
+        "2": "Security Filtered",
+        "3": "RPKI Invalid",
+        "4": "No Export Policy",
+        "5": "Martian Address",
+        "6": "Bogon Prefix",
+        "7": "Maintenance",
+        "8": "Local Administrative Action",
+        "9": "Local Link Down"
+    }
+}

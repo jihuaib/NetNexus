@@ -37,6 +37,14 @@ const ADDRESS_FAMILY_CAPS = {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST
     },
+    'ipv4-unreachability': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY
+    },
+    'ipv6-unreachability': {
+        afi: BgpConst.BGP_AFI_TYPE.AFI_IPV6,
+        safi: BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY
+    },
     'ipv4-mdt': {
         afi: BgpConst.BGP_AFI_TYPE.AFI_IPV4,
         safi: BgpConst.BGP_SAFI_TYPE.SAFI_MDT
@@ -155,7 +163,16 @@ function optionalParam(value) {
     return Buffer.concat([Buffer.from([BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE, value.length]), value]);
 }
 
-function buildOpen({ localAs, routerId, holdTime, addressFamilies, addPathAddressFamilies, extendedNextHop }) {
+function buildOpen({
+    localAs,
+    routerId,
+    holdTime,
+    addressFamilies,
+    addPathAddressFamilies,
+    extendedNextHop,
+    unreachabilityAggregation,
+    unreachabilityCode
+}) {
     const mpCapabilities = addressFamilies.map(family => {
         const { afi, safi } = ADDRESS_FAMILY_CAPS[family];
         return capability(
@@ -197,6 +214,8 @@ function buildOpen({ localAs, routerId, holdTime, addressFamilies, addPathAddres
                   )
               ]
             : [];
+    if (addressFamilies.some(family => ADDRESS_FAMILY_CAPS[family].safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY))
+        mpCapabilities.push(capability(unreachabilityCode, Buffer.from([unreachabilityAggregation ? 0x80 : 0])));
     const capabilities = Buffer.concat([
         ...mpCapabilities,
         capability(BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH),
@@ -248,6 +267,7 @@ function summarizeNlri(route) {
         prefix: route.prefix,
         length: route.length,
         nlriLength: route.nlriLength,
+        reporters: route.reporters,
         routeType: route.routeType,
         rawNlri: route.rawNlri,
         rd: route.rd,
@@ -367,6 +387,10 @@ function parseOptions() {
             getArgValues('add-path-address-family'),
             DEFAULT_OPTIONS.addPathAddressFamilies
         ),
+        unreachabilityAggregation: hasArg('unreachability-aggregation'),
+        unreachabilityCode: Number(
+            getArgValue('unreachability-code', BgpConst.BGP_OPEN_CAP_CODE.ENHANCED_UNREACHABILITY)
+        ),
         extendedNextHop: hasArg('extended-next-hop')
     };
 }
@@ -380,6 +404,7 @@ async function main() {
     let established = false;
     let updateCount = 0;
     const parseContext = createAddPathParseContext(options.addPathAddressFamilies);
+    parseContext.unreachabilityCapability = { code: options.unreachabilityCode };
 
     const sendOpen = () => {
         if (openSent) {

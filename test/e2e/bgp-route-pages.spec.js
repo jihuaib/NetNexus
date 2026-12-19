@@ -15,6 +15,8 @@ const pageCases = [
     { route: '/#/bgp/route-ipv6', title: 'IPv6-UNC', testPrefix: 'bgp-ipv6' },
     { route: '/#/bgp/route-ipv4-multicast', title: 'IPv4 Multicast', testPrefix: 'bgp-ipv4-multicast' },
     { route: '/#/bgp/route-ipv6-multicast', title: 'IPv6 Multicast', testPrefix: 'bgp-ipv6-multicast' },
+    { route: '/#/bgp/route-ipv4-unreachability', title: 'IPv4 Unreachability', testPrefix: 'bgp-ipv4-unreachability' },
+    { route: '/#/bgp/route-ipv6-unreachability', title: 'IPv6 Unreachability', testPrefix: 'bgp-ipv6-unreachability' },
     { route: '/#/bgp/route-ipv4-mdt', title: 'IPv4 MDT', testPrefix: 'bgp-ipv4-mdt' },
     { route: '/#/bgp/route-ipv4-mvpn', title: 'IPv4-MVPN', testPrefix: 'bgp-ipv4-mvpn' },
     { route: '/#/bgp/route-ipv6-mvpn', title: 'IPv6-MVPN', testPrefix: 'bgp-ipv6-mvpn' },

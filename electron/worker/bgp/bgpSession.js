@@ -8,8 +8,13 @@ const logger = require('../../log/logger');
 const CommonUtils = require('../../utils/commonUtils');
 const BgpInstance = require('./bgpInstance');
 
+const unreachabilityFlags =
+    BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNREACHABILITY |
+    BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNREACHABILITY;
 // Families that require both local and remote MP capabilities before sending routes.
 const negotiatedFamilies = [
+    BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY,
+    BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY,
     BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST,
     BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST,
     BgpConst.BGP_ADDR_FAMILY.IPV4_MDT,
@@ -46,6 +51,7 @@ class BgpSession {
         this.peerRole = BgpConst.BGP_ROLE_TYPE.ROLE_INVALID;
         // 远端open报文可选参数
         this.openCapCustom = '';
+        this.unreachabilityCapability = null;
         // Peer Type
         this.peerType = BgpConst.BGP_PEER_TYPE.PEER_TYPE_INVALID;
         this.localAddPathMap = new Map();
@@ -102,6 +108,7 @@ class BgpSession {
         this.peerAddrFamilyFlags = 0;
         this.peerRole = BgpConst.BGP_ROLE_TYPE.ROLE_INVALID;
         this.openCapCustom = '';
+        this.unreachabilityCapability = null;
         this.localCapFlags = 0;
         this.localAddrFamilyFlags = 0;
         this.advertisedAddrFamilyFlags = 0;
@@ -158,6 +165,7 @@ class BgpSession {
 
     getAddPathSendParseContext() {
         return {
+            unreachabilityCapability: this.unreachabilityCapability,
             getAddPathReceiveInfo: (afi, safi) => ({ enabled: this.isAddPathSendEnabled(afi, safi) }),
             isAddPathReceiveEnabled: (afi, safi) => this.isAddPathSendEnabled(afi, safi)
         };
@@ -267,7 +275,7 @@ class BgpSession {
     sendOpenMsg() {
         const buf = this.buildOpenMsg();
         this.socket.write(buf);
-        const parsedPacket = parseBgpPacket(buf);
+        const parsedPacket = parseBgpPacket(buf, this);
         // Use the capabilities actually sent, including any custom OPEN parameters.
         this.advertisedAddrFamilyFlags = 0;
         for (const cap of parsedPacket.capabilities || []) {
@@ -560,6 +568,15 @@ class BgpSession {
         const optParams = [];
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS)) {
+            // One speaker-wide capability covers both AFIs. The high bit is A, all other bits are reserved.
+            if (this.localAddrFamilyFlags & unreachabilityFlags && this.unreachabilityCapability) {
+                const { code, aggregation } = this.unreachabilityCapability;
+                optParams.push(
+                    ...this.buildBgpCapability(BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE, 3, code, 1, [
+                        aggregation ? 0x80 : 0
+                    ])
+                );
+            }
             negotiatedFamilies.forEach(addressFamily => {
                 if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, getAddressFamilyFlag(addressFamily))) {
                     const { afi, safi } = getAfiAndSafi(addressFamily);

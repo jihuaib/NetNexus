@@ -77,10 +77,22 @@ class BgpApp {
                 BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES
             ],
             [
+                'Ipv4Unreachability',
+                BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY,
+                BgpConst.BGP_REQ_TYPES.GENERATE_UNREACHABILITY_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_UNREACHABILITY_ROUTES
+            ],
+            [
                 'Ipv6Multicast',
                 BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST,
                 BgpConst.BGP_REQ_TYPES.GENERATE_MULTICAST_ROUTES,
                 BgpConst.BGP_REQ_TYPES.DELETE_MULTICAST_ROUTES
+            ],
+            [
+                'Ipv6Unreachability',
+                BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY,
+                BgpConst.BGP_REQ_TYPES.GENERATE_UNREACHABILITY_ROUTES,
+                BgpConst.BGP_REQ_TYPES.DELETE_UNREACHABILITY_ROUTES
             ],
             [
                 'Ipv4Mdt',
@@ -531,8 +543,12 @@ class BgpApp {
                 return this.ipv4LabelRouteConfigFileKey;
             case BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST:
                 return 'ipv4-multicast-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY:
+                return 'ipv4-unreachability-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST:
                 return 'ipv6-multicast-route-config';
+            case BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY:
+                return 'ipv6-unreachability-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV4_MDT:
                 return 'ipv4-mdt-route-config';
             case BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN:
@@ -563,7 +579,9 @@ class BgpApp {
             [BgpConst.BGP_ADDR_FAMILY.IPV4_QP]: 'ipv4-qp-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_QP]: 'ipv6-qp-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_MULTICAST]: 'ipv4-multicast-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY]: 'ipv4-unreachability-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_MULTICAST]: 'ipv6-multicast-route-workspace',
+            [BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY]: 'ipv6-unreachability-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_MDT]: 'ipv4-mdt-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV4_MVPN]: 'ipv4-mvpn-route-workspace',
             [BgpConst.BGP_ADDR_FAMILY.IPV6_MVPN]: 'ipv6-mvpn-route-workspace'

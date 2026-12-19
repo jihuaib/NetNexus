@@ -17,6 +17,7 @@ BGP 模拟器用于在本机启动 BGP 服务，配置对等体并生成测试�
 - EVPN 邻居协商及 Type 1–5 路由构造，支持 MPLS、VXLAN/VNI 和 SRv6 Service SID。
 - Link-State 和 Link-State VPN 邻居协商，支持生成、更新和撤销节点、链路、IPv4 / IPv6 前缀、SR Policy 候选路径和 SRv6 SID。
 - IPv4 Multicast、IPv6 Multicast 和 IPv4 MDT 的能力协商、路由生成和撤回。
+- IPv4 / IPv6 Unreachability（SAFI 81）不可达报告的构造、通告、撤销和自定义 OPEN 能力。
 - IPv4 MVPN 和 IPv6 MVPN 路由生成和删除。
 - IPv4 / IPv6 QP 路由生成和删除。
 - IPv4 和 IPv6 SR Policy 候选路径生成、通告、更新和撤销，支持 MPLS Label 和 SRv6 SID。
@@ -353,6 +354,37 @@ Multicast 用于组播反向路径检查（RPF）。在 **Prefix** 和 **Mask** 
 IPv4 MDT 用于传统 Rosen MVPN 的默认组播分发树自动发现，见 [RFC 6037 §4.4.1](https://www.rfc-editor.org/rfc/rfc6037.html#section-4.4.1)。**PE Address** 填写 PE 的 IPv4 单播地址，**MDT Group** 填写公网组播地址（224.0.0.0–239.255.255.255）。默认按 Count 递增 PE 地址，保持 RD 和组地址不变。修改任一字段都会产生不同的 NLRI。模拟器只发送 BGP 信令，不建立 PIM 树或转发组播流量。
 
 ![IPv4 MDT 路由组预览和已生成路由](images/bgp/bgp-route-ipv4-mdt.png)
+
+### IPv4 / IPv6 Unreachability 不可达报告
+
+例如，上游仍在发布聚合路由 `10.2.1.0/24`，要测试设备如何处理其中一台主机的链路中断，可以单独构造 `10.2.1.1/32` 的不可达报告。发布和撤销报告都不会改动普通单播路由。
+
+#### 设置邻居的 OPEN 能力
+
+在 **BGP 配置** 和 **邻居配置** 中选择 **IPv4 Unreachability**（AFI 1、SAFI 81）或 **IPv6 Unreachability**（AFI 2、SAFI 81）。双方需要通过多协议扩展能力通告相应的 AFI 和 SAFI，未协商的地址族显示 `No Neg`。
+
+在 **邻居配置 → 不可达能力** 中设置增强能力。一个邻居的 IPv4 和 IPv6 不可达地址族共用一份设置。[Unreachability SAFI 草案 -06 §2.2](https://datatracker.ietf.org/doc/html/draft-tantsura-idr-unreachability-safi-06#section-2.2) 中增强能力编号为 TBD2，默认暂用 `250`（`0xFA`）。**Code** 可填 1–255 的十进制整数，不能与模拟器已有的能力编号 1、2、5、9、65、69 冲突。
+
+| OPEN 通告 | Code | A 位设为 1 | 发送的能力字段 |
+|---|---|---|---|
+| 开启（默认） | 250 | 否 | `FA 01 00` |
+| 开启 | 251 | 是 | `FB 01 80` |
+| 关闭 | — | — | 省略增强能力，保留地址族协商 |
+
+![邻居配置中的不可达 OPEN 能力编号和 A 位](images/bgp/bgp-peer-unreachability.png)
+
+#### 构造和发送报告
+
+1. 在对应路由页的 **NLRI** 中填写前缀和掩码。默认 Origin 为 Incomplete。
+2. 在 **Reporter TLV** 中添加报告。第一条的 Router ID 和 AS 留空时使用本机值。原因码默认 `9`（本地链路中断），维护场景可填 `7`。时间戳可填十进制 Unix 秒数。原因码和时间戳留空时省略相应子 TLV。
+3. 点击 **生成路由**，通过 `MP_REACH_NLRI` 发送。组内各前缀使用页面上的完整 Reporter 列表，保留顺序和重复项。本地及对端的增强能力、A 位均不改变列表。多个前缀可分包发送。单个前缀及其属性超过 4096 字节时，生成会报错，不会裁剪报告。
+4. 删除路由或撤销路由组时，通过 `MP_UNREACH_NLRI` 发送仅含长度和前缀的 NLRI。该地址族不使用 ADD-PATH。
+
+BGP 模拟器仅保存本地构造的路由。收到邻居的 UPDATE 时只解析并记录报文日志，不建立接收路由表，也不会将报告转发给其他邻居。
+
+![IPv4 不可达报告的 Reporter 列表和生成结果](images/bgp/bgp-route-ipv4-unreachability.png)
+
+![IPv6 不可达报告的构造和生成结果](images/bgp/bgp-route-ipv6-unreachability.png)
 
 ### IPv4 和 IPv6 MVPN 路由
 

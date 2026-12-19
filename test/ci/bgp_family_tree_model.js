@@ -56,7 +56,7 @@ for (const profile of Object.values(ROUTE_PROFILES)) {
     assert.deepEqual(validateRouteConfig(config), {}, profile.key);
     const payload = compileRouteTreePayload(config);
     assert.deepEqual(payload.attributeRules, group.config.attributeRules, profile.key);
-    const [record] = collectBgpGeneratedRoutes(payload);
+    const [record] = collectBgpGeneratedRoutes({ ...payload, routerId: '192.168.56.1', localAs: 65535 });
     assert.equal(record.srv6Sid, sid.value, profile.key);
     assert.equal(record.pathAttributes.filter(attr => attr.type === 'srPolicy').length, 1);
     const columns = getGeneratedRouteColumns(config, [], [record], 1);
@@ -952,7 +952,9 @@ assert.ok(
 );
 for (const [name, prefix, mask] of [
     ['ipv4-multicast', '0.0.0.0', 32],
-    ['ipv6-multicast', '::', 128]
+    ['ipv6-multicast', '::', 128],
+    ['ipv4-unreachability', '0.0.0.0', 32],
+    ['ipv6-unreachability', '::', 128]
 ]) {
     const { config } = createRouteGroup(name, 'default', { prefix, mask: 0, count: 1 });
     assert.deepEqual(validateRouteConfig(config), {});
@@ -961,6 +963,55 @@ for (const [name, prefix, mask] of [
         getRouteNlriPreview(config).rows.map(route => route.ip),
         [prefix]
     );
+}
+
+for (const [name, family, secondPrefix, invalidHop] of [
+    ['ipv4-unreachability', 21, '192.0.2.2', '2001:db8::1'],
+    ['ipv6-unreachability', 22, '2001:db8::2', '192.0.2.1']
+]) {
+    const group = createRouteGroup(name, 'default', { count: '2' });
+    const { config } = group;
+    assert.equal(config.addressFamily, family);
+    assert.deepEqual(config.reporters, [{ reason: 9 }]);
+    assert.equal(config.attributeRules.find(rule => rule.type === 'origin').value, 2);
+    assert.equal(getRouteNlriPreview(config).rows[1].ip, secondPrefix);
+    const hop = config.nlriRules.find(rule => rule.type === 'mpNextHop');
+    const wrongFamily = { ...hop, mode: 'fixed', value: invalidHop };
+    assert.ok(validateRouteConfig({ ...config, nlriRules: [wrongFamily] })[`rule:${hop.id}`]);
+    const reporter = {
+        routerId: '198.51.100.1',
+        asn: '4200000000',
+        reason: '64536',
+        timestamp: '18446744073709551615'
+    };
+    config.reporters.push(reporter, { ...reporter });
+    assert.deepEqual(validateRouteConfig(config), {});
+    const saved = serializeRouteWorkspace(name, [group], group.id);
+    assert.deepEqual(restoreRouteWorkspace(name, saved).groups, [group]);
+    const payload = compileRouteTreePayload(config, group);
+    const [record] = collectBgpGeneratedRoutes({ ...payload, routerId: '192.0.2.99', localAs: '65000' });
+    assert.deepEqual(record.reporters, [
+        { routerId: '192.0.2.99', asn: 65000, reason: 9 },
+        { ...reporter, asn: 4200000000, reason: 64536 },
+        { ...reporter, asn: 4200000000, reason: 64536 }
+    ]);
+    const columns = getGeneratedRouteColumns(config, [], [record], 1);
+    assert.match(columns.find(column => column.key === 'reporters').customRender({ record }), /AS 4200000000/);
+    assert.match(columns.find(column => column.key === 'reason').customRender({ record }), /Local Link Down.*64536/);
+    assert.deepEqual(validateRouteConfig({ ...config, reporters: Array(51).fill(reporter) }), {});
+    const migrated = createRouteGroup(name, 'legacy', {
+        nlriRules: [hop, { type: 'addPath', value: 5 }],
+        pathId: 5,
+        addPathEnabled: true
+    });
+    assert.deepEqual(migrated.config.nlriRules, [hop]);
+    assert.equal(migrated.config.pathId, undefined);
+    assert.equal(migrated.config.addPathEnabled, undefined);
+    assert.ok(!getRouteResultColumns(config, [{ type: 'addPath' }]).some(column => column.key === 'pathId'));
+    const duplicate = createRouteGroup(name, 'same prefix', { reporters: [reporter] });
+    assert.ok(findRouteGroupOverlap([group, duplicate], group.id));
+    for (const reporters of [[], [{ reason: 65536 }], [{ timestamp: '18446744073709551616' }], [{}, { asn: 10 }]])
+        assert.ok(validateRouteConfig({ ...config, reporters }).reporters);
 }
 
 const ipv6Mvpn = createRouteGroup('ipv6-mvpn', 'IPv6 multicast', {

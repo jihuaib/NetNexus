@@ -1,3 +1,5 @@
+import unreachability from '../../shared/bgpUnreachability.json';
+
 // 协议规定的BGP open capability code, 需要和后台定义保持一致, 后台会
 // 直接使用这个值处理
 export const BGP_OPEN_CAP_CODE = {
@@ -42,7 +44,9 @@ export const BGP_ADDR_FAMILY = {
     IPV6_MULTICAST: 17,
     IPV6_SR_POLICY: 18,
     IPV4_SR_POLICY: 19,
-    IPV4_MDT: 20
+    IPV4_MDT: 20,
+    IPV4_UNREACHABILITY: 21,
+    IPV6_UNREACHABILITY: 22
 };
 
 export const BGP_QP_ROUTE_GROWTH_MODE = {
@@ -112,6 +116,8 @@ export const ADDRESS_FAMILY_NAME = {
     [BGP_ADDR_FAMILY.LINK_STATE_VPN]: 'Link-State VPN',
     [BGP_ADDR_FAMILY.IPV4_MULTICAST]: 'IPv4 Multicast',
     [BGP_ADDR_FAMILY.IPV6_MULTICAST]: 'IPv6 Multicast',
+    [BGP_ADDR_FAMILY.IPV4_UNREACHABILITY]: 'IPv4 Unreachability',
+    [BGP_ADDR_FAMILY.IPV6_UNREACHABILITY]: 'IPv6 Unreachability',
     [BGP_ADDR_FAMILY.IPV4_SR_POLICY]: 'IPv4 SR Policy',
     [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: 'IPv6 SR Policy'
 };
@@ -122,12 +128,28 @@ export const MULTICAST_FAMILY_OPTIONS = [
     BGP_ADDR_FAMILY.IPV4_MDT
 ].map(value => ({ label: ADDRESS_FAMILY_NAME[value], value }));
 
+export const UNREACHABILITY_FAMILY_OPTIONS = [
+    BGP_ADDR_FAMILY.IPV4_UNREACHABILITY,
+    BGP_ADDR_FAMILY.IPV6_UNREACHABILITY
+].map(value => ({ label: ADDRESS_FAMILY_NAME[value], value }));
+
+export const isUnreachabilityFamily = addressFamily =>
+    UNREACHABILITY_FAMILY_OPTIONS.some(({ value }) => value === Number(addressFamily));
+
+export function formatUnreachabilityReason(reason) {
+    const code = String(reason ?? '').trim();
+    if (!code) return '未携带原因码';
+    const name = unreachability.reasons[code];
+    return name ? `${code} · ${name}` : String(code);
+}
+
 export const isSrPolicyFamily = addressFamily =>
     [BGP_ADDR_FAMILY.IPV4_SR_POLICY, BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(Number(addressFamily));
 
 export const getAddrFamilyType = (afi, safi) => {
     if (afi === 1 && safi === 1) return BGP_ADDR_FAMILY.IPV4_UNC;
     if (afi === 1 && safi === 2) return BGP_ADDR_FAMILY.IPV4_MULTICAST;
+    if (afi === 1 && safi === 81) return BGP_ADDR_FAMILY.IPV4_UNREACHABILITY;
     if (afi === 1 && safi === 128) return BGP_ADDR_FAMILY.VPNV4;
     if (afi === 1 && safi === 4) return BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
     if (afi === 1 && safi === 66) return BGP_ADDR_FAMILY.IPV4_MDT;
@@ -136,6 +158,7 @@ export const getAddrFamilyType = (afi, safi) => {
     if (afi === 1 && safi === 241) return BGP_ADDR_FAMILY.IPV4_QP;
     if (afi === 2 && safi === 1) return BGP_ADDR_FAMILY.IPV6_UNC;
     if (afi === 2 && safi === 2) return BGP_ADDR_FAMILY.IPV6_MULTICAST;
+    if (afi === 2 && safi === 81) return BGP_ADDR_FAMILY.IPV6_UNREACHABILITY;
     if (afi === 2 && safi === 128) return BGP_ADDR_FAMILY.VPNV6;
     if (afi === 2 && safi === 4) return BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST;
     if (afi === 2 && safi === 5) return BGP_ADDR_FAMILY.IPV6_MVPN;
@@ -230,7 +253,9 @@ export const BGP_EVENT_PAGE_ID = {
     PAGE_ID_ROUTE_LINK_STATE: 'bgp-route-link-state-runtime',
     PAGE_ID_ROUTE_LINK_STATE_VPN: 'bgp-route-link-state-vpn-runtime',
     PAGE_ID_ROUTE_IPV4_MULTICAST: 'bgp-route-ipv4-multicast-runtime',
+    PAGE_ID_ROUTE_IPV4_UNREACHABILITY: 'bgp-route-ipv4-unreachability-runtime',
     PAGE_ID_ROUTE_IPV6_MULTICAST: 'bgp-route-ipv6-multicast-runtime',
+    PAGE_ID_ROUTE_IPV6_UNREACHABILITY: 'bgp-route-ipv6-unreachability-runtime',
     PAGE_ID_ROUTE_IPV4_MDT: 'bgp-route-ipv4-mdt-runtime',
     PAGE_ID_ROUTE_IPV4_MVPN: 'bgp-route-ipv4-mvpn-runtime',
     PAGE_ID_ROUTE_IPV6_MVPN: 'bgp-route-ipv6-mvpn-runtime',

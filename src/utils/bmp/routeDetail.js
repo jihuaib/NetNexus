@@ -1,5 +1,12 @@
 import ipaddr from 'ipaddr.js';
-import { BGP_ADDR_FAMILY as AF, ADDRESS_FAMILY_NAME, getAddrFamilyType, isSrPolicyFamily } from '../../const/bgpConst';
+import {
+    BGP_ADDR_FAMILY as AF,
+    ADDRESS_FAMILY_NAME,
+    getAddrFamilyType,
+    isSrPolicyFamily,
+    isUnreachabilityFamily,
+    formatUnreachabilityReason
+} from '../../const/bgpConst';
 import { formatBgpRoutePrefix } from '../bgp/routePrefix';
 import communityParser from '../../../shared/bgpCommunityParser';
 import mvpnKey from '../../../shared/bgpMvpnKey';
@@ -1325,6 +1332,15 @@ export function getRoutePrefixFields(route, routeTypeLabel) {
     if (!route) return [];
     const family = routeFamily(route);
     const nlri = getRouteFields(route, family);
+    if (isUnreachabilityFamily(family)) {
+        const reporters = nlri.reporters ?? route.reporters;
+        if (!Array.isArray(reporters)) return [];
+        return reporters.map(({ routerId, asn, reason, timestamp }, index) => {
+            const lines = [`${routerId} · AS ${asn}`, formatUnreachabilityReason(reason)];
+            if (hasReadableValue(timestamp)) lines.push(`Unix 秒 ${timestamp}`);
+            return { label: `Reporter ${index + 1}`, value: lines.join('\n') };
+        });
+    }
     const type = Number(nlri.routeType ?? route.routeType);
     let fields = [];
     if (family === AF.L2VPN_EVPN) fields = ['routeType', ...(evpnPrefixFields[type] || [])];
@@ -1398,7 +1414,7 @@ export function getRouteSupplementalCards(route) {
     }
     addItem(extra, '撤销兼容字段', nlri.compatibilityField, 'code');
     const encoding = card('route-encoding', '路径标识与编码');
-    addItem(encoding, 'Path ID', nlri.pathId ?? route.pathId);
+    if (!isUnreachabilityFamily(family)) addItem(encoding, 'Path ID', nlri.pathId ?? route.pathId);
     addItem(
         encoding,
         'NLRI 编码',
@@ -1439,7 +1455,7 @@ function readableNlriCards(route, prefix) {
         });
     } else if (safi === 5) group.title = '组播 VPN 路由';
     else if ([128, 129].includes(safi)) group.title = 'VPN 路由';
-    else if (isSrPolicyFamily(family)) group.title = ADDRESS_FAMILY_NAME[family];
+    else if (isSrPolicyFamily(family) || isUnreachabilityFamily(family)) group.title = ADDRESS_FAMILY_NAME[family];
 
     for (const { label, value } of getRoutePrefixFields(
         route,

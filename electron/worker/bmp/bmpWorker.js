@@ -2460,7 +2460,7 @@ class BmpWorker {
         const afi = routeInfo.afi ?? lookup.afi ?? family.afi;
         const safi = routeInfo.safi ?? lookup.safi ?? family.safi;
         if (afi !== undefined && afi !== null && safi !== undefined && safi !== null) {
-            const plainIp = (Number(afi) === 1 || Number(afi) === 2) && [1, 2, 4, 128].includes(Number(safi));
+            const plainIp = (Number(afi) === 1 || Number(afi) === 2) && [1, 2, 4, 81, 128].includes(Number(safi));
             const nlri = routeInfo.nlriDetail || routeInfo.nlri;
             if (
                 !plainIp &&

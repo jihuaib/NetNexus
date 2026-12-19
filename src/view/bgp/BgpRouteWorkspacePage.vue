@@ -31,6 +31,7 @@
             </template>
             <BgpRouteTreeEditor
                 ref="treeEditorRef"
+                :class="{ 'reporter-workspace': isUnreachability }"
                 v-model:groups="routeGroups"
                 :active-group-id="activeGroupId"
                 :profile-key="profile.key"
@@ -181,7 +182,13 @@
     import RouteViewsImportModal from '../../components/RouteViewsImportModal.vue';
     import { dialog } from '../../utils/dialog';
     import { notify } from '../../utils/notify';
-    import { BGP_ADDR_FAMILY, BGP_EVENT_PAGE_ID, BGP_MVPN_ROUTE_TYPE, isSrPolicyFamily } from '../../const/bgpConst';
+    import {
+        BGP_ADDR_FAMILY,
+        BGP_EVENT_PAGE_ID,
+        BGP_MVPN_ROUTE_TYPE,
+        isSrPolicyFamily,
+        isUnreachabilityFamily
+    } from '../../const/bgpConst';
     import { runRouteAnalysis } from './bgpRouteAnalysisClient';
     import { isLinkStateRoute } from './bgpLinkStateSchema';
     import { useBgpRouteRuntime } from './useBgpRouteRuntime';
@@ -307,6 +314,14 @@
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_MULTICAST,
             routeLabel: 'IPv4 Multicast'
         },
+        'ipv4-unreachability': {
+            load: 'loadIpv4UnreachabilityRouteConfig',
+            save: 'saveIpv4UnreachabilityRouteConfig',
+            generate: 'generateIpv4UnreachabilityRoutes',
+            delete: 'deleteIpv4UnreachabilityRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV4_UNREACHABILITY,
+            routeLabel: 'IPv4 Unreachability'
+        },
         'ipv6-multicast': {
             load: 'loadIpv6MulticastRouteConfig',
             save: 'saveIpv6MulticastRouteConfig',
@@ -314,6 +329,14 @@
             delete: 'deleteIpv6MulticastRoutes',
             pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_MULTICAST,
             routeLabel: 'IPv6 Multicast'
+        },
+        'ipv6-unreachability': {
+            load: 'loadIpv6UnreachabilityRouteConfig',
+            save: 'saveIpv6UnreachabilityRouteConfig',
+            generate: 'generateIpv6UnreachabilityRoutes',
+            delete: 'deleteIpv6UnreachabilityRoutes',
+            pageId: BGP_EVENT_PAGE_ID.PAGE_ID_ROUTE_IPV6_UNREACHABILITY,
+            routeLabel: 'IPv6 Unreachability'
         },
         'ipv4-mdt': {
             load: 'loadIpv4MdtRouteConfig',
@@ -345,6 +368,7 @@
     const testPrefix = profile.testPrefix;
     const generateButtonTestId = api.generateButtonTestId || `${testPrefix}-generate-routes-button`;
     const isSrPolicy = isSrPolicyFamily(profile.addressFamily);
+    const isUnreachability = isUnreachabilityFamily(profile.addressFamily);
     const isLinkState = isLinkStateRoute(profile);
     const isMdt = profile.addressFamily === BGP_ADDR_FAMILY.IPV4_MDT;
     const isMvpn = [BGP_ADDR_FAMILY.IPV4_MVPN, BGP_ADDR_FAMILY.IPV6_MVPN].includes(profile.addressFamily);
@@ -836,6 +860,10 @@
         display: flex;
         flex-direction: column;
         overflow: hidden;
+    }
+
+    .bgp-route-card .reporter-workspace {
+        height: min(750px, calc(100vh - 350px));
     }
 
     .bgp-route-list-card {

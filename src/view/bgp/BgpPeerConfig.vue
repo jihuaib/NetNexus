@@ -116,6 +116,12 @@
                                 </nn-form-item>
                             </nn-col>
                         </nn-row>
+                        <BgpUnreachabilityCapability
+                            v-if="ipv4PeerConfigData.addressFamily.some(isUnreachabilityFamily)"
+                            v-model="ipv4PeerConfigData.unreachabilityCapability"
+                            test-prefix="bgp-ipv4-peer-unreachability"
+                            :error="capabilityError(ipv4PeerConfigData.unreachabilityCapability)"
+                        />
                         <nn-row>
                             <nn-col :span="24">
                                 <nn-form-item :wrapper-col="{ offset: 10, span: 20 }">
@@ -247,6 +253,12 @@
                             </nn-col>
                         </nn-row>
 
+                        <BgpUnreachabilityCapability
+                            v-if="ipv6PeerConfigData.addressFamilyIpv6.some(isUnreachabilityFamily)"
+                            v-model="ipv6PeerConfigData.unreachabilityCapability"
+                            test-prefix="bgp-ipv6-peer-unreachability"
+                            :error="capabilityError(ipv6PeerConfigData.unreachabilityCapability)"
+                        />
                         <nn-row>
                             <nn-col :span="24">
                                 <nn-form-item :wrapper-col="{ offset: 10, span: 20 }">
@@ -287,7 +299,9 @@
                                 </div>
                                 <nn-table
                                     :data-testid="`bgp-${family.label.toLowerCase().replaceAll(' ', '-')}-peer-table`"
-                                    :columns="PeerInfoColumns"
+                                    :columns="
+                                        isUnreachabilityFamily(family.family) ? unreachabilityColumns : PeerInfoColumns
+                                    "
                                     :data-source="family.peers"
                                     :row-key="
                                         record => `${record.vrfIndex || 0}-${record.peerIp}-${record.addressFamily}`
@@ -756,6 +770,8 @@
     import {
         BGP_ADDR_FAMILY,
         MULTICAST_FAMILY_OPTIONS,
+        UNREACHABILITY_FAMILY_OPTIONS,
+        isUnreachabilityFamily,
         BGP_PEER_TYPE,
         BGP_EVENT_PAGE_ID,
         BGP_RUNTIME_CHANGED_EVENT,
@@ -765,6 +781,8 @@
         IP_TYPE
     } from '../../const/bgpConst';
     import { DeleteOutlined, SettingOutlined, UnorderedListOutlined } from 'netnexus-ui/icons';
+    import BgpUnreachabilityCapability from '../../components/BgpUnreachabilityCapability.vue';
+    import { capabilityCode, reservedCapabilityCodes } from '../../../shared/bgpUnreachability.json';
     import BgpRawPacketModal from '../../components/BgpRawPacketModal.vue';
 
     import EventBus from '../../utils/eventBus';
@@ -824,6 +842,7 @@
         { label: 'Extended Next Hop Encoding', value: BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING }
     ];
 
+    const additionalFamilyOptions = [...MULTICAST_FAMILY_OPTIONS, ...UNREACHABILITY_FAMILY_OPTIONS];
     const roleOptions = [
         { label: 'Provider', value: BGP_ROLE_TYPE.ROLE_PROVIDER },
         { label: 'ROLE_RS', value: BGP_ROLE_TYPE.ROLE_RS },
@@ -841,7 +860,7 @@
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
         { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
         { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
-        ...MULTICAST_FAMILY_OPTIONS,
+        ...additionalFamilyOptions,
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -859,7 +878,7 @@
         { label: 'EVPN', value: BGP_ADDR_FAMILY.L2VPN_EVPN },
         { label: 'Link-State', value: BGP_ADDR_FAMILY.LINK_STATE },
         { label: 'Link-State VPN', value: BGP_ADDR_FAMILY.LINK_STATE_VPN },
-        ...MULTICAST_FAMILY_OPTIONS,
+        ...additionalFamilyOptions,
         { label: 'IPv4-MVPN', value: BGP_ADDR_FAMILY.IPV4_MVPN },
         { label: 'IPv6-MVPN', value: BGP_ADDR_FAMILY.IPV6_MVPN },
         { label: 'IPv4-QP', value: BGP_ADDR_FAMILY.IPV4_QP },
@@ -867,6 +886,39 @@
         { label: 'IPv4 SR Policy', value: BGP_ADDR_FAMILY.IPV4_SR_POLICY },
         { label: 'IPv6 SR Policy', value: BGP_ADDR_FAMILY.IPV6_SR_POLICY }
     ];
+
+    const createUnreachabilityCapability = (config, caps = []) => ({
+        enabled: config?.enabled !== false,
+        code: config?.code ?? capabilityCode,
+        aggregation: config?.aggregation ?? caps.includes(capabilityCode)
+    });
+    const restoreCapabilities = (peer, saved, key) => {
+        const caps = Array.isArray(saved[key]) ? saved[key] : [];
+        // Earlier configurations stored the A bit as a checked capability.
+        peer.unreachabilityCapability = createUnreachabilityCapability(saved.unreachabilityCapability, caps);
+        peer[key] = caps.filter(code => code !== capabilityCode);
+    };
+    const capabilityError = ({ enabled, code }) => {
+        if (!enabled) return '';
+        if (!/^\d+$/.test(String(code).trim()) || Number(code) < 1 || Number(code) > 255)
+            return '不可达能力 Code 必须是 1–255 的整数';
+        if (reservedCapabilityCodes.includes(Number(code))) return `Code ${code} 与标准 OPEN 能力冲突`;
+        return '';
+    };
+    const prepareUnreachabilityCapability = (payload, families) => {
+        if (!families.some(isUnreachabilityFamily)) {
+            delete payload.unreachabilityCapability;
+            return true;
+        }
+        const capability = payload.unreachabilityCapability;
+        const error = capabilityError({ ...capability, enabled: true });
+        if (capability.enabled && error) {
+            notify.error(error);
+            return false;
+        }
+        capability.code = error ? capabilityCode : Number(capability.code);
+        return true;
+    };
 
     // Peer configuration data
     const activeConfigTabKey = ref(IP_TYPE.IPV4);
@@ -877,6 +929,7 @@
         openCap: DEFAULT_VALUES.DEFAULT_OPEN_CAP,
         addressFamily: DEFAULT_VALUES.DEFAULT_ADDRESS_FAMILY,
         addressFamilyConfig: createAddressFamilyConfig(),
+        unreachabilityCapability: createUnreachabilityCapability(),
         role: '',
         openCapCustom: ''
     });
@@ -888,6 +941,7 @@
         openCapIpv6: DEFAULT_VALUES.DEFAULT_OPEN_CAP_IPV6,
         addressFamilyIpv6: DEFAULT_VALUES.DEFAULT_ADDRESS_FAMILY_IPV6,
         addressFamilyConfig: createAddressFamilyConfig(),
+        unreachabilityCapability: createUnreachabilityCapability(),
         roleIpv6: '',
         openCapCustomIpv6: ''
     });
@@ -1028,6 +1082,7 @@
 
         try {
             const payload = JSON.parse(JSON.stringify(ipv4PeerConfigData.value));
+            if (!prepareUnreachabilityCapability(payload, payload.addressFamily)) return;
             payload.addressFamilyConfig = createAddressFamilyConfig(
                 payload.addressFamily,
                 payload.openCap,
@@ -1060,6 +1115,7 @@
 
         try {
             const payload = JSON.parse(JSON.stringify(ipv6PeerConfigData.value));
+            if (!prepareUnreachabilityCapability(payload, payload.addressFamilyIpv6)) return;
             payload.addressFamilyConfig = createAddressFamilyConfig(
                 payload.addressFamilyIpv6,
                 payload.openCapIpv6,
@@ -1099,7 +1155,7 @@
     const ipv4SrPolicyPeerList = ref([]);
     const ipv6SrPolicyPeerList = ref([]);
     const peerListByFamily = {
-        ...Object.fromEntries(MULTICAST_FAMILY_OPTIONS.map(({ value }) => [value, ref([])])),
+        ...Object.fromEntries(additionalFamilyOptions.map(({ value }) => [value, ref([])])),
         [BGP_ADDR_FAMILY.IPV4_SR_POLICY]: ipv4SrPolicyPeerList,
         [BGP_ADDR_FAMILY.IPV6_SR_POLICY]: ipv6SrPolicyPeerList,
         [BGP_ADDR_FAMILY.IPV4_UNC]: ipv4UncPeerList,
@@ -1123,7 +1179,7 @@
         { family: BGP_ADDR_FAMILY.LINK_STATE_VPN, label: 'Link-State VPN', peers: linkStateVpnPeerList.value },
         { family: BGP_ADDR_FAMILY.IPV4_SR_POLICY, label: 'IPv4 SR Policy', peers: ipv4SrPolicyPeerList.value },
         { family: BGP_ADDR_FAMILY.IPV6_SR_POLICY, label: 'IPv6 SR Policy', peers: ipv6SrPolicyPeerList.value },
-        ...MULTICAST_FAMILY_OPTIONS.map(({ value: family, label }) => ({
+        ...additionalFamilyOptions.map(({ value: family, label }) => ({
             family,
             label,
             peers: peerListByFamily[family].value
@@ -1219,6 +1275,10 @@
             : peerColumns.filter(column => column.dataIndex !== 'advertisedAs')
     );
 
+    const unreachabilityColumns = computed(() =>
+        PeerInfoColumns.value.filter(column => column.dataIndex !== 'addPathSendEnabled')
+    );
+
     const onPeerChange = result => {
         const data = result.data;
         if (result.status === 'success') {
@@ -1287,9 +1347,7 @@
             ipv4PeerConfigData.value.peerIp = savedIpv4PeerConfig.data.peerIp;
             ipv4PeerConfigData.value.peerAs = savedIpv4PeerConfig.data.peerAs;
             ipv4PeerConfigData.value.holdTime = savedIpv4PeerConfig.data.holdTime;
-            ipv4PeerConfigData.value.openCap = Array.isArray(savedIpv4PeerConfig.data.openCap)
-                ? [...savedIpv4PeerConfig.data.openCap]
-                : [];
+            restoreCapabilities(ipv4PeerConfigData.value, savedIpv4PeerConfig.data, 'openCap');
             ipv4PeerConfigData.value.addressFamily = Array.isArray(savedIpv4PeerConfig.data.addressFamily)
                 ? [...savedIpv4PeerConfig.data.addressFamily]
                 : [];
@@ -1308,9 +1366,7 @@
             ipv6PeerConfigData.value.peerIpv6 = savedIpv6PeerConfig.data.peerIpv6;
             ipv6PeerConfigData.value.peerIpv6As = savedIpv6PeerConfig.data.peerIpv6As;
             ipv6PeerConfigData.value.holdTimeIpv6 = savedIpv6PeerConfig.data.holdTimeIpv6;
-            ipv6PeerConfigData.value.openCapIpv6 = Array.isArray(savedIpv6PeerConfig.data.openCapIpv6)
-                ? [...savedIpv6PeerConfig.data.openCapIpv6]
-                : [];
+            restoreCapabilities(ipv6PeerConfigData.value, savedIpv6PeerConfig.data, 'openCapIpv6');
             ipv6PeerConfigData.value.addressFamilyIpv6 = Array.isArray(savedIpv6PeerConfig.data.addressFamilyIpv6)
                 ? [...savedIpv6PeerConfig.data.addressFamilyIpv6]
                 : [];

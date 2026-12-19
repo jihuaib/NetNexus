@@ -232,6 +232,7 @@ function assertTreeFamily(packet, fixture, direction) {
 
     if (direction === 'reach') {
         assert.ok(findNodeByName(attrNode, 'Next Hop'), `${fixture.name} reach tree should contain Next Hop`);
+        if (fixture.safi === 81) assert.match(findNodeByName(attrNode, 'Reporter 1').value, /198\.51\.100\.1.*65001/);
         assert.ok(
             findNodeByName(attrNode, fixture.simpleTreeNlri ? 'NLRI' : 'NLRI Data'),
             `${fixture.name} reach tree should contain NLRI node`
@@ -363,6 +364,40 @@ const bgpLsNodeDescriptor = tlv(256, tlv(512, u32(65000)));
 const bgpLsIpv4Reachability = tlv(265, Buffer.from([24, 203, 0, 113]));
 
 const fixtures = [
+    withAfiSafi({
+        name: 'IPV4_UNREACHABILITY',
+        family: BgpConst.BGP_ADDR_FAMILY.IPV4_UNREACHABILITY,
+        nextHop: ipBytes('192.0.2.1'),
+        nlri: Buffer.from('000f18c00002010008c63364010000fde9', 'hex'),
+        withdrawNlri: Buffer.from('000418c00002', 'hex'),
+        assertReach(route) {
+            assert.equal(route.prefix, '192.0.2.0');
+            assert.equal(route.length, 24);
+            assert.deepEqual(route.reporters, [{ routerId: '198.51.100.1', asn: 65001 }]);
+        },
+        assertUnreach(route) {
+            assert.equal(route.prefix, '192.0.2.0');
+            assert.equal(route.length, 24);
+            assert.equal(route.reporters, undefined);
+        }
+    }),
+    withAfiSafi({
+        name: 'IPV6_UNREACHABILITY',
+        family: BgpConst.BGP_ADDR_FAMILY.IPV6_UNREACHABILITY,
+        nextHop: ipv6Bytes('20010db8000000000000000000000001'),
+        nlri: Buffer.from('00152020010db801000dc63364010000fde90100020009', 'hex'),
+        withdrawNlri: Buffer.from('00052020010db8', 'hex'),
+        assertReach(route) {
+            assert.equal(route.prefix, '2001:db8::');
+            assert.equal(route.length, 32);
+            assert.deepEqual(route.reporters, [{ routerId: '198.51.100.1', asn: 65001, reason: 9 }]);
+        },
+        assertUnreach(route) {
+            assert.equal(route.prefix, '2001:db8::');
+            assert.equal(route.length, 32);
+            assert.equal(route.reporters, undefined);
+        }
+    }),
     withAfiSafi({
         name: 'IPV4_SR_POLICY',
         family: BgpConst.BGP_ADDR_FAMILY.IPV4_SR_POLICY,

@@ -1071,6 +1071,19 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                                 }
                                 break;
 
+                            case BgpConst.BGP_OPEN_CAP_CODE.ENHANCED_UNREACHABILITY:
+                                if (capLen === 1 && valueOffset < capEndOffset) {
+                                    addLeafNode(
+                                        capabilityNode,
+                                        'Aggregation (A)',
+                                        valueOffset,
+                                        1,
+                                        buffer[valueOffset] >>> 7
+                                    );
+                                    addLeafNode(capabilityNode, 'Reserved', valueOffset, 1, buffer[valueOffset] & 0x7f);
+                                }
+                                break;
+
                             case BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS:
                                 if (capLen >= 4) {
                                     const as4 = buffer.readUInt32BE(valueOffset);

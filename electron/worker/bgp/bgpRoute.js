@@ -149,6 +149,12 @@ class BgpRoute {
             routeInfo.pathId = BgpRoute.normalizePathId(this.pathId);
         }
 
+        if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+            routeInfo.ip = this.ip;
+            routeInfo.mask = this.mask;
+            routeInfo.reporters = this.reporters;
+        }
+
         if (this.bgpInstance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) {
             routeInfo.ip = this.ip;
             routeInfo.mask = this.mask;

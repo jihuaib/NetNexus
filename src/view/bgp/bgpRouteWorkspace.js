@@ -1,6 +1,12 @@
 import ipaddr from 'ipaddr.js';
-import { BGP_ADDR_FAMILY as AF, isSrPolicyFamily } from '../../const/bgpConst';
+import {
+    BGP_ADDR_FAMILY as AF,
+    isSrPolicyFamily,
+    isUnreachabilityFamily,
+    formatUnreachabilityReason
+} from '../../const/bgpConst';
 import registry from '../../../shared/bgpAttributes.json';
+import unreachability from '../../../shared/bgpUnreachability.js';
 import srPolicy from '../../../shared/bgpSrPolicy.js';
 import nlriSequence from '../../../shared/bgpNlriSequence.js';
 import bgpLs from '../../../shared/bgpLs.js';
@@ -116,6 +122,16 @@ const families = {
         addressFamily: AF.IPV6_MULTICAST,
         defaults: { prefix: '2001:db8::', mask: '64', count: '10', ipStep: '1' }
     },
+    'ipv4-unreachability': {
+        title: 'IPv4 Unreachability',
+        addressFamily: AF.IPV4_UNREACHABILITY,
+        defaults: { prefix: '192.0.2.1', mask: '32', count: '1', ipStep: '1', reporters: [{ reason: 9 }] }
+    },
+    'ipv6-unreachability': {
+        title: 'IPv6 Unreachability',
+        addressFamily: AF.IPV6_UNREACHABILITY,
+        defaults: { prefix: '2001:db8::1', mask: '128', count: '1', ipStep: '1', reporters: [{ reason: 9 }] }
+    },
     'ipv4-mdt': {
         title: 'IPv4 MDT',
         addressFamily: AF.IPV4_MDT,
@@ -176,7 +192,8 @@ const IPV6_IP_START_BITS = [64, 80, 92, 96, 112];
 const isSrPolicy = config => isSrPolicyFamily(config.addressFamily);
 const isMdt = config => Number(config.addressFamily) === AF.IPV4_MDT;
 const isMvpn = config => [AF.IPV4_MVPN, AF.IPV6_MVPN].includes(Number(config.addressFamily));
-const isIpv6 = config => [AF.IPV6_UNC, AF.IPV6_QP, AF.IPV6_MULTICAST].includes(Number(config.addressFamily));
+const isIpv6 = config =>
+    [AF.IPV6_UNC, AF.IPV6_QP, AF.IPV6_MULTICAST, AF.IPV6_UNREACHABILITY].includes(Number(config.addressFamily));
 const isIpv4Route = config => [AF.IPV4_UNC, AF.IPV4_LABEL_UNICAST].includes(Number(config.addressFamily));
 const isIpv4Profile = profile => ['ipv4', 'ipv4-label'].includes(profile.key);
 let sequence = 0;
@@ -237,8 +254,15 @@ export function createRouteGroup(profile, name = '路由组 1', config = {}) {
                 ? ['rd', 'label', 'mpNextHop'].map(type => createAttributeRule(type, normalized.addressFamily))
                 : [createAttributeRule('mpNextHop', normalized.addressFamily, normalized)]
     );
+    if (isUnreachabilityFamily(normalized.addressFamily)) {
+        normalized.nlriRules = normalized.nlriRules.filter(rule => rule.type !== 'addPath');
+        delete normalized.pathId;
+        delete normalized.addPathEnabled;
+        delete normalized.addPathCount;
+    }
     if (
         (isLinkStateRoute(normalized) ||
+            isUnreachabilityFamily(normalized.addressFamily) ||
             [AF.IPV4_MULTICAST, AF.IPV6_MULTICAST, AF.IPV4_MDT].includes(normalized.addressFamily)) &&
         !normalized.nlriRules.some(rule => rule.type === 'mpNextHop')
     )
@@ -451,7 +475,9 @@ export function getRouteSections(config, profileKey) {
                     help: '从最高位 bit 0 开始计数。只在起始位至 bit 127 内按步长递增，超出区间时拒绝生成，不向高位进位。'
                 })
             );
-        if (isQp(config) || profile.key === 'ipv6')
+        if (isUnreachabilityFamily(config.addressFamily))
+            fields.push(field('reporters', 'Reporter TLV', { type: 'reporters' }));
+        if (isQp(config) || profile.key === 'ipv6' || isUnreachabilityFamily(config.addressFamily))
             fields.push(
                 field('ipStep', 'IP 步长', {
                     ...(isQp(config) ? { disabledWhen: { field: 'ipGenerationMode', equals: 'fixed' } } : {}),
@@ -478,6 +504,8 @@ export function compileRouteTreePayload(config, group) {
           }
         : Object.fromEntries(fields.map(field => [field.key, model[field.key]]));
     const payload = { ...routeFields, ...compileRouteRulePayload(config, group) };
+    if (isUnreachabilityFamily(config.addressFamily))
+        payload.reporters = unreachability.normalizeReporters(config.reporters, { allowLocal: true });
     if (isLinkStateRoute(config)) payload.vpn = Number(config.addressFamily) === AF.LINK_STATE_VPN;
     for (const field of schemaFields) if (!isSchemaFieldVisible(field, model)) delete payload[field.key];
     for (const key of ['prefix', 'mask', 'rd']) if (!fields.some(field => field.key === key)) delete payload[key];
@@ -658,6 +686,13 @@ export function validateRouteConfig(config) {
                     ? 'IP 步长必须为非负整数，0 表示固定 IP'
                     : 'IP 步长必须为正整数'
             );
+    }
+    if (isUnreachabilityFamily(config.addressFamily)) {
+        try {
+            unreachability.normalizeReporters(config.reporters, { allowLocal: true });
+        } catch (error) {
+            errors.reporters = error.message;
+        }
     }
     for (const rule of getRouteTreeRules(config).filter(rule => isRouteRuleVisible(rule, config))) {
         const error = getAttributeRuleError(rule, config);
@@ -961,6 +996,24 @@ export function getRouteResultColumns(config, rules) {
         ...column('nlri', '前缀', isEvpnRoute(config) || isMvpn(config) ? 480 : 280),
         customRender: ({ record }) => formatBgpRoutePrefix(record, record.addressFamily ?? config.addressFamily)
     };
+    if (isUnreachabilityFamily(config.addressFamily))
+        return [
+            { ...prefixColumn, width: isIpv6(config) ? 240 : 190 },
+            {
+                ...column('reporters', 'Reporter', 470),
+                customRender: ({ record }) =>
+                    record.reporters?.map(({ routerId, asn }) => `${routerId} · AS ${asn}`).join(' / ') || '—'
+            },
+            {
+                ...column('reason', '不可达原因', 350),
+                customRender: ({ record }) =>
+                    record.reporters?.map(({ reason }) => formatUnreachabilityReason(reason)).join(' / ') || '—'
+            },
+            ...getAttributeResultColumns(
+                config,
+                rules?.filter(rule => rule.type !== 'addPath')
+            )
+        ];
     if (isLinkStateRoute(config))
         return [
             { ...column('nlri', 'NLRI', 480), customRender: ({ record }) => formatLinkStateSummary(record) },

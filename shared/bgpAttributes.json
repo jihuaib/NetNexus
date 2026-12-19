@@ -115,8 +115,12 @@
             "type": "origin",
             "valueType": "origin",
             "label": "Origin",
-            "description": "路由来源，默认 IGP；可重复添加或移除以构造测试报文。",
+            "description": "路由来源，不可达地址族默认 Incomplete，其他地址族默认 IGP。可重复添加或移除以构造测试报文。",
             "defaultNode": true,
+            "familyDefaults": {
+                "21": { "value": 2 },
+                "22": { "value": 2 }
+            },
             "modes": ["fixed", "random", "list"],
             "default": {
                 "mode": "fixed",
@@ -453,8 +457,8 @@
             "section": "nlri",
             "editorSection": "attributes",
             "requiresMpReach": true,
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 14, 15, 16, 17, 18, 19, 20],
-            "requiredAddressFamilies": [14, 15, 16, 17, 20],
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+            "requiredAddressFamilies": [14, 15, 16, 17, 20, 21, 22],
             "familyDefaults": {
                 "7": {
                     "value": "2001:db8::1",
@@ -471,7 +475,15 @@
                     "max": "2001:db8::ffff",
                     "values": ["2001:db8::1", "2001:db8::2"]
                 },
-                "20": { "values": ["192.0.2.1", "192.0.2.2"] }
+                "20": { "values": ["192.0.2.1", "192.0.2.2"] },
+                "21": { "values": ["192.0.2.1", "192.0.2.2"] },
+                "22": {
+                    "value": "2001:db8::1",
+                    "start": "2001:db8::1",
+                    "min": "2001:db8::1",
+                    "max": "2001:db8::ffff",
+                    "values": ["2001:db8::1", "2001:db8::2"]
+                }
             },
             "contextDefaults": [
                 {
@@ -2229,7 +2241,8 @@
                 "7": { "endpointBehavior": 18 },
                 "9": { "endpointBehavior": 18 },
                 "17": { "endpointBehavior": 18 },
-                "18": { "endpointBehavior": 18 }
+                "18": { "endpointBehavior": 18 },
+                "22": { "endpointBehavior": 18 }
             },
             "default": {
                 "mode": "fixed",
@@ -2351,7 +2364,7 @@
             "valueType": "srPolicy",
             "label": "Tunnel Encapsulation",
             "description": "使用 SR Policy 隧道（Type 15）生成 Tunnel Encapsulation 属性（Type 23）。",
-            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 20],
+            "addressFamilies": [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 15, 16, 17, 20, 21, 22],
             "defaultNode": false,
             "repeatable": false,
             "modes": ["fixed"],
@@ -2364,7 +2377,8 @@
                 "5": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
                 "7": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
                 "9": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
-                "17": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } }
+                "17": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } },
+                "22": { "value": { "segmentType": "srv6", "segments": ["2001:db8:1::1"] } }
             },
             "summary": { "fixed": "SR Policy · {value.segments.length} 个段" },
             "resultColumn": { "title": "Tunnel Encapsulation", "key": "srPolicy", "width": 260 }

@@ -6,6 +6,7 @@ const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../const/bgpConst');
 const { getAfiAndSafi } = require('../../utils/bgp/bgpUtils');
 const { normalizeMdtRoute, makeMdtRouteKey } = require('../../utils/bgp/addressFamily/mdt');
+const { assertNoAddPath, normalizeReporters } = require('../../../shared/bgpUnreachability.js');
 const BgpRoute = require('./bgpRoute');
 const { canonicalizeAttr, freezeCanonicalAttr, isImmutableCanonicalAttr } = require('./bgpPathAttrStore');
 const { resetDatabaseIfVersionChanged } = require('./bgpDatabaseVersionCheck');
@@ -86,7 +87,9 @@ const ROUTE_TABLE_FAMILY_NAMES = Object.freeze([
     'IPV4_MULTICAST',
     'IPV6_MULTICAST',
     'IPV6_SR_POLICY',
-    'IPV4_SR_POLICY'
+    'IPV4_SR_POLICY',
+    'IPV4_UNREACHABILITY',
+    'IPV6_UNREACHABILITY'
 ]);
 const ROUTE_TABLE_DEFINITIONS = Object.freeze(
     ROUTE_TABLE_FAMILY_NAMES.map(name => {
@@ -107,7 +110,11 @@ const ROUTE_TABLE_DEFINITIONS = Object.freeze(
 );
 const ROUTE_TABLE_BY_FAMILY_KEY = new Map(ROUTE_TABLE_DEFINITIONS.map(definition => [definition.key, definition]));
 const ADDITIVE_V7_TABLE_NAMES = ROUTE_TABLE_DEFINITIONS.filter(def =>
-    [BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY, BgpConst.BGP_SAFI_TYPE.SAFI_MDT].includes(def.safi)
+    [
+        BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY,
+        BgpConst.BGP_SAFI_TYPE.SAFI_MDT,
+        BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY
+    ].includes(def.safi)
 ).map(def => def.tableName);
 const ROUTE_TABLE_NAMES = new Set(ROUTE_TABLE_DEFINITIONS.map(definition => definition.tableName));
 
@@ -225,6 +232,8 @@ function deriveRouteKey(route, definition) {
     }
     if (definition?.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) return makeBgpLsRouteKey(route);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MDT) return makeMdtRouteKey(route);
+    if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY)
+        return BgpRoute.makeKey(route.ip ?? route.prefix, route.mask ?? route.prefixLength ?? route.length);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) return BgpRoute.makeKey(route.ip, route.mask);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY) return makeSrPolicyRouteKey(route, definition.afi);
     if (definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN) return makeEvpnRouteKey(route);
@@ -316,11 +325,13 @@ function normalizeRouteInput(input, options = {}) {
         attr = extractInlineAttribute(route);
     }
 
+    const unreachability = options.definition?.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY;
+    if (unreachability) assertNoAddPath(route);
     return {
         routeKey,
         prefix: nullableString(route.ip ?? route.prefix),
         prefixLength: nullableInteger(route.mask ?? route.prefixLength ?? route.length),
-        rd: nullableString(route.rd),
+        rd: unreachability ? null : nullableString(route.rd),
         pathId: nullableInteger(route.pathId) ?? 0,
         routeType: nullableInteger(route.routeType),
         originatingRouterIp: nullableString(route.originatingRouterIp),
@@ -332,7 +343,10 @@ function normalizeRouteInput(input, options = {}) {
         label: nullableInteger(route.label),
         nlriEncoding: route.nlriEncoding === undefined ? null : BgpRoute.normalizeNlriEncoding(route.nlriEncoding),
         mpNextHop: route.mpNextHop === undefined ? null : BgpRoute.normalizeMpNextHop(route.mpNextHop),
-        nlriJson: extraNlriJson(route),
+        nlriJson:
+            unreachability && route.reporters !== undefined
+                ? JSON.stringify({ reporters: normalizeReporters(route.reporters) })
+                : extraNlriJson(route),
         attr
     };
 }
@@ -517,12 +531,14 @@ function managedRouteMembership(route, definition, nlriKey) {
         // The existing membership columns also index non-prefix NLRI identities.
         return { prefix: nlriKey ?? managedRouteNlriIdentity(route, definition), prefixLength: -1, rd: route.rd ?? '' };
     }
-    return { prefix: route.prefix, prefixLength: route.prefixLength, rd: route.rd };
+    // Only the ownership index requires an RD placeholder for a plain unreachable prefix.
+    const rd = definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY ? BgpRoute.DEFAULT_PUBLIC_RD : route.rd;
+    return { prefix: route.prefix, prefixLength: route.prefixLength, rd };
 }
 
 function normalizeManagedRoute(input, definition) {
     const rawRoute = input && input.route && typeof input.route === 'object' ? input.route : input;
-    const route = normalizeRouteInput(input, { routeKey: 'managed-candidate' });
+    const route = normalizeRouteInput(input, { definition, routeKey: 'managed-candidate' });
     if (definition.afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS) {
         if (rawRoute.vpn !== (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_BGP_LS_VPN))
             throw new Error('Link-State NLRI与地址族不匹配');
@@ -591,6 +607,11 @@ function normalizeManagedRoute(input, definition) {
     );
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MULTICAST) {
         route.rd = BgpRoute.normalizeRd();
+        route.routeKey = BgpRoute.makeKey(route.prefix, route.prefixLength);
+        return route;
+    }
+    if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY) {
+        if (rawRoute.reporters === undefined) throw new Error('不可达路由需要 Reporter');
         route.routeKey = BgpRoute.makeKey(route.prefix, route.prefixLength);
         return route;
     }

@@ -22,6 +22,8 @@
                 <nn-tab-pane key="route-ipv4-multicast" tab="IPv4 Multicast路由" />
                 <nn-tab-pane key="route-ipv6-multicast" tab="IPv6 Multicast路由" />
                 <nn-tab-pane key="route-ipv4-mdt" tab="IPv4 MDT路由" />
+                <nn-tab-pane key="route-ipv4-unreachability" tab="IPv4 Unreachability路由" />
+                <nn-tab-pane key="route-ipv6-unreachability" tab="IPv6 Unreachability路由" />
             </nn-tabs>
         </div>
 
@@ -66,7 +68,9 @@
         'route-ipv6-qp',
         'route-ipv4-multicast',
         'route-ipv6-multicast',
-        'route-ipv4-mdt'
+        'route-ipv4-mdt',
+        'route-ipv4-unreachability',
+        'route-ipv6-unreachability'
     ]);
 
     const handleTabChange = key => {

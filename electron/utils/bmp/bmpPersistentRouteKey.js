@@ -20,6 +20,7 @@ const SAFI_LABEL_UNICAST = 4;
 const SAFI_BGP_LS = 71;
 const SAFI_BGP_LS_VPN = 72;
 const SAFI_EVPN = 70;
+const SAFI_UNREACHABILITY = 81;
 const SAFI_VPN = 128;
 const SAFI_FLOW_SPEC = 133;
 const SAFI_QP = 241;
@@ -704,7 +705,11 @@ function canonicalizeNlriIdentity(input = {}) {
 
     if (
         (afi === AFI_IPV4 || afi === AFI_IPV6) &&
-        (safi === SAFI_UNICAST || safi === SAFI_MULTICAST || safi === SAFI_LABEL_UNICAST || safi === SAFI_VPN)
+        (safi === SAFI_UNICAST ||
+            safi === SAFI_MULTICAST ||
+            safi === SAFI_LABEL_UNICAST ||
+            safi === SAFI_UNREACHABILITY ||
+            safi === SAFI_VPN)
     ) {
         const identity = {
             kind: safi === SAFI_VPN ? 'vpn-prefix' : 'ip-prefix',
