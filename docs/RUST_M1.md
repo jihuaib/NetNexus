@@ -53,10 +53,9 @@ ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 user@linux-host
 
 使用 Node.js `16.20.2`、Rust stable、对应平台的 C/C++ 工具链。macOS 需要 Xcode Command Line Tools。只构建独立服务时，Linux 无需安装 Tauri、GTK、WebKitGTK 开发包。M1 不以 Windows 7 为目标。
 
-```bash
-# 通过 rustup 安装后，若当前终端还没有 cargo
-. "$HOME/.cargo/env"
+以下 npm 命令优先使用 `PATH` 中的 Cargo。若终端尚未加载 Rust 环境，脚本会自动查找 `$CARGO_HOME/bin`，默认是 `~/.cargo/bin`。无需修改终端配置。
 
+```bash
 # 在专用于 M1 的干净工作目录安装前端依赖
 npm ci --ignore-scripts
 
@@ -89,7 +88,7 @@ npm run test:rust                          # 独立服务和共享库
 npx playwright install chromium           # 首次运行浏览器测试
 npm run test:rust-ui                       # 真实登录、TCP/UDP、弹窗、断线恢复和 BMP 分页
 npm run test:desktop                       # 有图形会话及系统托盘的桌面环境
-cargo test --locked --workspace --manifest-path rust/Cargo.toml
+node scripts/run-rust.js cargo test --locked --workspace --manifest-path rust/Cargo.toml
 ```
 
 桌面冒烟测试使用独立的临时数据目录，验证第二实例聚焦、托盘隐藏与恢复、监控窗关闭与重开。发布前还需在目标平台检查多显示器跨屏、高 DPI、原生文件选择、退出确认和正式签名升级。
