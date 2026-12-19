@@ -7,8 +7,9 @@ publish = false
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
-netnexus-bmp-sample = { path = "../bmp-sample" }
-netnexus-syslog = { path = "../syslog" }
+netnexus-core = { path = "../core" }
+netnexus-security = { path = "../security" }
+netnexus-storage = { path = "../storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
@@ -16,8 +17,8 @@ rust-embed = { version = "8", features = ["debug-embed"] }
 mime_guess = "2"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-tempfile = "3"
 
 [dev-dependencies]
+tempfile = "3"
 tokio-tungstenite = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

@@ -1,0 +1,9 @@
+[package]
+name = "netnexus-bgp-codec"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+netnexus-wire = { path = "../wire" }

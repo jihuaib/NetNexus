@@ -6,5 +6,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+netnexus-wire = { path = "../codec/wire" }
+netnexus-bgp-codec = { path = "../codec/bgp" }
+netnexus-bmp-codec = { path = "../codec/bmp" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

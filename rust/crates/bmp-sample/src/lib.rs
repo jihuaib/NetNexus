@@ -1,10 +1,12 @@
 //! Read-only M1 example, deliberately limited to the fixed BMPv4 IPv4 capture.
 //! The fixture uses scripts/mockBmpClient.js routeMonitoringMessage + ipv4Update,
 //! three global peers, 16 /24 announcements each, four-byte ASNs, no Add-Path.
-use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection};
+use anyhow::{ensure, Result};
+use netnexus_bgp_codec::{AddressFamily, DecodeContext, Origin};
+use netnexus_bmp_codec::{decode_route_monitoring, RouteMonitoring, RouteMonitoringHeader};
+use netnexus_wire::{number, take};
+use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
-use std::{io::Read, net::Ipv4Addr};
 
 const CAPTURE: &[u8] = include_bytes!("../fixtures/routes.bmp");
 
@@ -41,19 +43,9 @@ impl Sample {
         let transaction = db.transaction()?;
         let mut capture = CAPTURE;
         while !capture.is_empty() {
-            ensure!(number::<1>(&mut capture)?[0] == 4, "expected BMP v4");
-            let length = u32::from_be_bytes(number(&mut capture)?) as usize;
-            ensure!(
-                length >= 6 && number::<1>(&mut capture)?[0] == 0,
-                "expected Route Monitoring"
-            );
-            for r in decode_peer(take(&mut capture, length - 6)?)? {
-                transaction.execute(
-                    "INSERT INTO routes(prefix,peer_ip,peer_as,next_hop,as_path,origin)
-                     VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![r.prefix, r.peer_ip, r.peer_as, r.next_hop, r.as_path, r.origin],
-                )?;
-            }
+            let header = RouteMonitoringHeader::decode(number(&mut capture)?)?;
+            let message = decode_peer(take(&mut capture, header.body_len)?)?;
+            insert_routes(&transaction, message)?;
         }
         transaction.commit()?;
         db.execute_batch("PRAGMA query_only=ON")?;
@@ -92,106 +84,44 @@ impl Sample {
     }
 }
 
-fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {
-    ensure!(input.len() >= len, "truncated BMP sample");
-    let (part, rest) = input.split_at(len);
-    *input = rest;
-    Ok(part)
+// The capture contains no OPEN exchange, so its negotiated format is supplied here.
+fn decode_peer(body: &[u8]) -> Result<RouteMonitoring> {
+    let context = DecodeContext {
+        family: AddressFamily::IPV4_UNICAST,
+        four_octet_asns: true,
+        add_path: false,
+    };
+    decode_route_monitoring(body, context)
 }
 
-fn number<const N: usize>(input: &mut &[u8]) -> Result<[u8; N]> {
-    let mut bytes = [0; N];
-    input.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn word(input: &mut &[u8]) -> Result<usize> {
-    Ok(u16::from_be_bytes(number(input)?) as usize)
-}
-
-fn decode_peer(mut input: &[u8]) -> Result<Vec<Route>> {
-    ensure!(word(&mut input)? == 0, "only global IPv4 peers supported");
-    take(&mut input, 20)?; // RD and IPv4 padding
-    let peer_ip = Ipv4Addr::from(number::<4>(&mut input)?);
-    let peer_as = u32::from_be_bytes(number(&mut input)?);
-    take(&mut input, 12)?; // BGP identifier and timestamp
-    ensure!(word(&mut input)? == 7, "missing BGP Message TLV");
-    let len = word(&mut input)?;
-    ensure!(
-        word(&mut input)? == 0 && len == input.len(),
-        "unexpected BGP TLV"
-    );
-    ensure!(
-        number::<16>(&mut input)? == [255; 16] && word(&mut input)? == len,
-        "invalid BGP header"
-    );
-    ensure!(
-        number::<1>(&mut input)? == [2] && word(&mut input)? == 0,
-        "expected UPDATE with no withdrawals"
-    );
-
-    let attr_len = word(&mut input)?;
-    let mut attrs = take(&mut input, attr_len)?;
-    let (mut path, mut hop, mut origin) = (None, None, None);
-    while !attrs.is_empty() {
-        let [flags, code] = number(&mut attrs)?;
-        let size = if flags & 0x10 != 0 {
-            word(&mut attrs)?
-        } else {
-            number::<1>(&mut attrs)?[0] as usize
-        };
-        let mut attr = take(&mut attrs, size)?;
-        match code {
-            1 => {
-                origin = Some(match attr {
-                    [0] => "IGP",
-                    [1] => "EGP",
-                    [2] => "Incomplete",
-                    _ => bail!("invalid origin"),
-                })
-            }
-            2 => {
-                let [kind, count] = number(&mut attr)?;
-                ensure!(
-                    kind == 2 && attr.len() == count as usize * 4,
-                    "expected a single AS_SEQUENCE"
-                );
-                let mut seq = Vec::new();
-                while !attr.is_empty() {
-                    seq.push(u32::from_be_bytes(number(&mut attr)?).to_string());
-                }
-                path = Some(seq.join(" "));
-            }
-            3 if size == 4 => hop = Some(Ipv4Addr::from(number::<4>(&mut attr)?)),
-            5 if size == 4 => (), // LOCAL_PREF is not displayed
-            _ => bail!("unsupported sample attribute {code}"),
-        }
+fn insert_routes(transaction: &Transaction<'_>, message: RouteMonitoring) -> Result<()> {
+    let RouteMonitoring { peer, update } = message;
+    let peer_ip = peer.address.to_string();
+    let next_hop = update.attributes.next_hop.to_string();
+    let as_path = update
+        .attributes
+        .as_path
+        .sequence
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let origin = match update.attributes.origin {
+        Origin::Igp => "IGP",
+        Origin::Egp => "EGP",
+        Origin::Incomplete => "Incomplete",
+    };
+    let mut insert = transaction.prepare_cached(
+        "INSERT INTO routes(prefix,peer_ip,peer_as,next_hop,as_path,origin)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+    )?;
+    for nlri in update.announced {
+        let prefix = format!("{}/{}", nlri.network, nlri.length);
+        insert.execute(params![
+            prefix, peer_ip, peer.asn, next_hop, as_path, origin
+        ])?;
     }
-    let origin = origin.context("missing origin")?;
-    let path = path.context("missing AS path")?;
-    let hop = hop.context("missing next hop")?;
-    let mut routes = Vec::new();
-    while !input.is_empty() {
-        let bits = number::<1>(&mut input)?[0];
-        ensure!(bits <= 32, "invalid IPv4 mask");
-        let mut address = [0; 4];
-        let bytes = usize::from(bits).div_ceil(8);
-        address[..bytes].copy_from_slice(take(&mut input, bytes)?);
-        let network = u32::from_be_bytes(address)
-            & u32::MAX
-                .checked_shl(32 - u32::from(bits))
-                .unwrap_or_default();
-        routes.push(Route {
-            id: 0,
-            prefix: format!("{}/{bits}", Ipv4Addr::from(network)),
-            peer_ip: peer_ip.to_string(),
-            peer_as,
-            next_hop: hop.to_string(),
-            as_path: path.clone(),
-            origin: origin.to_owned(),
-        });
-    }
-    Ok(routes)
+    Ok(())
 }
 
 #[cfg(test)]

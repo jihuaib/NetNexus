@@ -2237,8 +2237,9 @@ dependencies = [
  "anyhow",
  "axum",
  "mime_guess",
- "netnexus-bmp-sample",
- "netnexus-syslog",
+ "netnexus-core",
+ "netnexus-security",
+ "netnexus-storage",
  "reqwest 0.12.28",
  "rust-embed",
  "serde",
@@ -2251,12 +2252,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "netnexus-bgp-codec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "netnexus-wire",
+]
+
+[[package]]
+name = "netnexus-bmp-codec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "netnexus-bgp-codec",
+ "netnexus-wire",
+]
+
+[[package]]
 name = "netnexus-bmp-sample"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "netnexus-bgp-codec",
+ "netnexus-bmp-codec",
+ "netnexus-wire",
  "rusqlite",
  "serde",
+]
+
+[[package]]
+name = "netnexus-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "netnexus-bmp-sample",
+ "netnexus-storage",
+ "netnexus-syslog",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -2276,12 +2311,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "netnexus-security"
+version = "0.1.0"
+dependencies = [
+ "uuid",
+]
+
+[[package]]
 name = "netnexus-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "netnexus-api",
  "tokio",
+]
+
+[[package]]
+name = "netnexus-storage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2295,6 +2347,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "netnexus-wire"
+version = "0.1.0"
 
 [[package]]
 name = "new_debug_unreachable"

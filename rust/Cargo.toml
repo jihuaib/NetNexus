@@ -1,7 +1,27 @@
 [workspace]
 resolver = "2"
-members = ["apps/desktop", "apps/server", "crates/api", "crates/bmp-sample", "crates/syslog"]
-default-members = ["apps/server", "crates/api", "crates/bmp-sample", "crates/syslog"]
+members = [
+    "apps/desktop",
+    "apps/server",
+    "crates/api",
+    "crates/core",
+    "crates/security",
+    "crates/storage",
+    "crates/syslog",
+    "crates/bmp-sample",
+    "crates/codec/*",
+]
+# Running cargo test in the workspace must not pull desktop dependencies into headless CI.
+default-members = [
+    "apps/server",
+    "crates/api",
+    "crates/core",
+    "crates/security",
+    "crates/storage",
+    "crates/syslog",
+    "crates/bmp-sample",
+    "crates/codec/*",
+]
 
 [profile.dev]
 debug = 1

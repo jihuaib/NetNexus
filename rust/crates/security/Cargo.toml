@@ -1,0 +1,8 @@
+[package]
+name = "netnexus-security"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+uuid = { version = "1", features = ["v4"] }

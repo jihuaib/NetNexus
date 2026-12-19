@@ -1,4 +1,4 @@
-use crate::{http::Error, App};
+use crate::{error::Error, App};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -7,45 +7,21 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::Response,
 };
+use netnexus_core::{Event, Subscription};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::Duration,
-};
-use tokio::{
-    sync::broadcast::{self, error::RecvError},
-    time,
-};
-
-pub async fn publish(app: Arc<App>, mut rx: broadcast::Receiver<Value>) {
-    let mut stop = app.stopping.subscribe();
-    while !*stop.borrow() {
-        let event = tokio::select! {
-            _ = stop.changed() => break,
-            v = rx.recv() => match v {
-                Ok(event) => event,
-                Err(RecvError::Closed) => break,
-                Err(RecvError::Lagged(_)) => {
-                    rx = rx.resubscribe();
-                    Value::Null
-                },
-            }
-        };
-        let seq = app.seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = app.events.send((seq, Arc::new(event)));
-    }
-}
+use std::time::Duration;
+use tokio::{sync::broadcast::error::RecvError, time};
 
 #[derive(Deserialize)]
-pub struct Subscription {
+pub(crate) struct Options {
     scope: Option<String>,
 }
 
-pub async fn upgrade(
-    State(app): State<Arc<App>>,
+pub(crate) async fn upgrade(
+    State(app): State<App>,
     headers: HeaderMap,
-    Query(query): Query<Subscription>,
+    Query(query): Query<Options>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, Error> {
     if !headers.contains_key(header::ORIGIN)
@@ -56,12 +32,12 @@ pub async fn upgrade(
     let token = ws
         .requested_protocols()
         .find_map(|p| p.to_str().ok()?.strip_prefix("auth."))
-        .filter(|t| app.access.lock().unwrap().authorize(t).is_some())
+        .filter(|t| app.endpoint.access.lock().unwrap().authorize(t).is_some())
         .ok_or_else(|| Error(StatusCode::UNAUTHORIZED, "订阅授权无效".into()))?
         .to_owned();
     let monitor = query.scope.as_deref() == Some("monitor");
     // Subscribe before the 101 response, so the client's post-open snapshot covers any earlier changes.
-    let rx = app.events.subscribe();
+    let rx = app.runtime.subscribe();
     Ok(ws
         .protocols(["netnexus.v2"])
         .max_frame_size(1024)
@@ -71,12 +47,12 @@ pub async fn upgrade(
 
 async fn stream(
     mut socket: WebSocket,
-    app: Arc<App>,
+    app: App,
     token: String,
     monitor: bool,
-    mut rx: broadcast::Receiver<(u64, Arc<Value>)>,
+    mut rx: Subscription,
 ) {
-    let mut stop = app.stopping.subscribe();
+    let mut stop = app.runtime.stopping();
     let mut tick = time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut pending = None;
@@ -88,7 +64,7 @@ async fn stream(
                 _ => break,
             },
             _ = tick.tick() => {
-                if app.access.lock().unwrap().authorize(&token).is_none() {
+                if app.endpoint.access.lock().unwrap().authorize(&token).is_none() {
                     break;
                 }
                 let Some(frame) = pending.take() else { continue };
@@ -96,29 +72,26 @@ async fn stream(
             },
             event = rx.recv() => match event {
                 Err(RecvError::Closed) => break,
-                Err(RecvError::Lagged(_)) | Ok((_, _)) if rx.len() > 128 => {
+                Ok(event) if rx.len() <= 128 => match event {
+                    Event::Syslog { seq, data } if !monitor && data["type"] == 1 => {
+                        pending = Some(envelope(seq, &json!({"type": 4, "stats": data["stats"]})));
+                        continue;
+                    }
+                    Event::Syslog { seq, data } => {
+                        pending = None;
+                        envelope(seq, &data)
+                    }
+                    Event::Resync => {
+                        pending = None;
+                        json!({"type": "resync"})
+                    }
+                },
+                Err(RecvError::Lagged(_)) | Ok(_) => {
                     // A slow WebView must not retain a backlog or block protocol tasks.
                     rx = rx.resubscribe();
                     pending = None;
                     json!({"type": "resync"})
                 },
-                Err(RecvError::Lagged(_)) => {
-                    pending = None;
-                    rx = rx.resubscribe();
-                    json!({"type": "resync"})
-                },
-                Ok((_, event)) if event.is_null() => {
-                    pending = None;
-                    json!({"type": "resync"})
-                },
-                Ok((seq, event)) => {
-                    if !monitor && event["type"] == 1 {
-                        pending = Some(envelope(seq, &json!({"type": 4, "stats": event["stats"]})));
-                        continue;
-                    }
-                    pending = None;
-                    envelope(seq, &event)
-                }
             }
         };
         let send = socket.send(Message::Text(frame.to_string().into()));

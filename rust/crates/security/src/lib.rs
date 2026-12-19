@@ -1,3 +1,4 @@
+//! Window grants and service sessions. Transport policy belongs to the API.
 use std::{
     collections::HashMap,
     time::{Duration, Instant},

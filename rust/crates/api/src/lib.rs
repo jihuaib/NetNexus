@@ -1,61 +1,45 @@
-//! The two executables share their entire HTTP surface. This crate has no GUI dependency.
-mod access;
-mod events;
-mod http;
-mod store;
+//! Loopback server shared by the Tauri and headless executables.
+mod assets;
+mod error;
+mod middleware;
+mod routes;
+mod websocket;
 
-use access::{Access, Role};
 use anyhow::{ensure, Result};
-use netnexus_bmp_sample::Sample;
-use netnexus_syslog::Syslog;
+use netnexus_core::Runtime;
+use netnexus_security::{secret, Access, Role};
+use netnexus_storage::Store;
 use serde_json::Value;
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
-use store::{Settings, Store};
-use tokio::{
-    net::TcpListener,
-    sync::{broadcast, watch, Mutex as AsyncMutex},
-    task::JoinHandle,
-};
+use tokio::{net::TcpListener, sync::Mutex as AsyncMutex, task::JoinHandle};
 use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct Service(Arc<Handle>);
 
+// The HTTP task must not keep its own join handle alive.
 struct Handle {
-    state: Arc<App>,
+    state: Arc<Runtime>,
+    endpoint: Arc<Endpoint>,
     server: AsyncMutex<Option<JoinHandle<()>>>,
 }
 
+#[derive(Clone)]
 struct App {
+    runtime: Arc<Runtime>,
+    endpoint: Arc<Endpoint>,
+}
+
+struct Endpoint {
     origin: String,
     desktop: bool,
     instance: Uuid,
     access: Mutex<Access>,
-    store: Store,
-    settings: AsyncMutex<Settings>,
-    sample: Mutex<Sample>,
-    syslog: Syslog,
-    seq: AtomicU64,
-    events: broadcast::Sender<(u64, Arc<Value>)>,
-    stopping: watch::Sender<bool>,
-}
-
-impl App {
-    async fn snapshot(&self, revision: u64) -> Value {
-        let seq = self.seq.load(Ordering::Acquire);
-        let mut value = self.syslog.snapshot().await;
-        value["seq"] = seq.into();
-        value["revision"] = revision.into();
-        value
-    }
 }
 
 impl Service {
@@ -84,55 +68,47 @@ impl Service {
         if !cfg!(any(has_web_assets, test)) {
             anyhow::bail!("缺少 Vue 静态资源，请先执行 npm run build:rust-ui 并重新编译");
         }
-        let (store, settings) = Store::open(data_dir)?;
+        let store = Arc::new(Store::open(data_dir)?);
+        let state = Arc::new(Runtime::new(store.clone(), syslog_loopback || cfg!(test))?);
         let socket = TcpListener::bind(listen).await?;
-        let origin = format!("http://{}", socket.local_addr()?);
         let code = if desktop {
             None
         } else {
-            Some(store.server_code()?)
+            // Rotate on launch without exposing this credential in argv, stdout or the URL.
+            let code = secret();
+            store.write_access_code(&code)?;
+            Some(code)
         };
-        let (stopping, mut stop) = watch::channel(false);
-        let (events, _) = broadcast::channel(256);
-        let state = Arc::new(App {
-            origin,
+        let endpoint = Arc::new(Endpoint {
+            origin: format!("http://{}", socket.local_addr()?),
             desktop,
             instance: Uuid::new_v4(),
             access: Mutex::new(Access::new(code)),
-            store,
-            settings: AsyncMutex::new(settings),
-            sample: Mutex::new(Sample::load()?),
-            syslog: if syslog_loopback || cfg!(test) {
-                Syslog::loopback()
-            } else {
-                Syslog::new()
-            },
-            seq: AtomicU64::new(0),
-            events,
-            stopping,
         });
-        let listener = state.syslog.subscribe();
-        let event_task = tokio::spawn(events::publish(state.clone(), listener));
-        let router = http::router(state.clone());
+        let mut stop = state.stopping();
+        let router = routes::router(App {
+            runtime: state.clone(),
+            endpoint: endpoint.clone(),
+        });
         let task = tokio::spawn(async move {
             let result = axum::serve(socket, router)
                 .with_graceful_shutdown(async move {
                     let _ = stop.changed().await;
                 })
                 .await;
-            event_task.abort();
             if let Err(error) = result {
                 eprintln!("管理端监听失败: {error}");
             }
         });
         Ok(Self(Arc::new(Handle {
             state,
+            endpoint,
             server: AsyncMutex::new(Some(task)),
         })))
     }
 
     pub fn origin(&self) -> String {
-        self.0.state.origin.clone()
+        self.0.endpoint.origin.clone()
     }
 
     /// Called by the native shell only. Never return a bootstrap credential from a public route.
@@ -142,7 +118,7 @@ impl Service {
         } else {
             Role::Monitor
         };
-        let code = self.0.state.access.lock().unwrap().issue(role);
+        let code = self.0.endpoint.access.lock().unwrap().issue(role);
         let fragment = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("bootstrap", &code)
             .append_pair("route", route)
@@ -151,33 +127,27 @@ impl Service {
     }
 
     pub async fn syslog_config(&self) -> Value {
-        let saved = self.0.state.settings.lock().await;
-        serde_json::json!({"config":saved.config,"revision":saved.revision})
+        serde_json::json!(self.0.state.syslog_config().await)
     }
 
     pub async fn set_syslog_config(&self, config: Value, revision: u64) -> Result<()> {
-        let _ = http::update_config(&self.0.state, revision, serde_json::from_value(config)?)
-            .await
-            .map_err(|e| anyhow::anyhow!(e.1))?;
+        self.0
+            .state
+            .set_syslog_config(revision, serde_json::from_value(config)?)
+            .await?;
         Ok(())
     }
 
     pub async fn running(&self) -> bool {
-        self.0.state.syslog.snapshot().await["running"] == true
+        self.0.state.running().await
     }
 
     pub async fn shutdown(&self) {
-        let state = &self.0.state;
         let mut server = self.0.server.lock().await;
         let Some(mut task) = server.take() else {
             return;
         };
-        state.stopping.send_replace(true);
-        {
-            // Serialize with any in-flight start. No new starts are admitted after the flag.
-            let _guard = state.settings.lock().await;
-            let _ = state.syslog.stop().await;
-        }
+        self.0.state.shutdown().await;
         if tokio::time::timeout(Duration::from_secs(5), &mut task)
             .await
             .is_err()
@@ -190,7 +160,7 @@ impl Service {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.state.stopping.send_replace(true);
+        self.state.request_stop();
     }
 }
 

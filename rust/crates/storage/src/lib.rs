@@ -1,0 +1,64 @@
+//! Exclusive instance directory and atomic file replacement.
+use anyhow::{Context, Result};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub struct Store {
+    directory: PathBuf,
+    _lock: File,
+}
+
+impl Store {
+    pub fn open(directory: PathBuf) -> Result<Self> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&directory)?;
+        let lock = File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(directory.join("instance.lock"))?;
+        lock.try_lock().context("数据目录已被占用或无法锁定")?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    pub fn load<T: Default + DeserializeOwned>(&self) -> Result<T> {
+        match fs::read(self.directory.join("settings.json")) {
+            Ok(data) => serde_json::from_slice(&data).context("无法读取 settings.json"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(&self.directory)?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    }
+
+    pub fn save(&self, settings: &impl Serialize) -> Result<()> {
+        self.write(
+            &self.directory.join("settings.json"),
+            &serde_json::to_vec_pretty(settings)?,
+        )
+    }
+
+    pub fn write_access_code(&self, code: &str) -> Result<()> {
+        self.write(&self.directory.join("access-token"), code.as_bytes())
+    }
+}
