@@ -23,7 +23,7 @@ async function buildGoBgpTool(command, outputPath) {
 }
 
 // Test peers write a JSON "ready" line and reply to each stdin line with one JSON value.
-async function startGoBgpTool(command, args) {
+async function startGoBgpTool(command, args, launcher = []) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'netnexus-gobgp-'));
     const binary = path.join(directory, process.platform === 'win32' ? 'peer.exe' : 'peer');
     let child;
@@ -47,7 +47,8 @@ async function startGoBgpTool(command, args) {
     }
     try {
         await buildGoBgpTool(command, binary);
-        child = spawn(binary, args);
+        const [executable, ...argv] = [...launcher, binary, ...args];
+        child = spawn(executable, argv);
         finished = new Promise(resolve => child.once('close', resolve));
         child.on('error', error => {
             diagnostics += String(error);

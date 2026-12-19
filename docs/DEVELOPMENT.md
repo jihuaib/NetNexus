@@ -8,7 +8,8 @@ NetNexus 应用构建与 CI 固定使用 Node.js `16.20.2`，桌面运行时锁�
 
 根据要验证的功能，还可能需要：
 
-- Go `1.25.0` 或以上版本用于构建 BGP/BMP 互通测试对端。路由页面测试还需要 Playwright Chromium。
+- Docker（Linux 容器）用于运行 [BGP 地址族互通测试](#bgp-地址族互通测试)。
+- Go `1.25.0` 或以上版本用于[本地 GoBGP BMP 联调](#本地-gobgp-bmp-联调)。
 - CMake 和 C/C++ 工具链：首次构建当前平台的 libyang 运行时。
 - Ubuntu 24.04+ 的 x64 或 arm64 原生环境：构建对应架构的 Linux 安装包和 TCP 认证 helper。
 - Linux kernel 6.7+ 且 `CONFIG_TCP_AO=y`：运行 BMP 或 RPKI-RTR TCP-AO。
@@ -236,7 +237,8 @@ BMP 在 `CliHandlers.registerParameterProviders` 中注册 `bmp.clients`、`bmp.
 | `npm run dist:linux:arm64` | 在 arm64 Linux 主机生成 `.deb`。 |
 | `npm run lint` | 检查渲染层和主进程代码。 |
 | `npm test` | 运行主 CI 测试集合。 |
-| `npm run test:interop:bgp` | 依次验证 BMP 采集、路由页面及 IPv4/IPv6 SR Policy 互通。 |
+| `npm run test:interop:bgp` | 在 Docker 中依次验证 BMP 采集、路由页面、IPv4/IPv6 SR Policy 和 VLAN 子接口互通。 |
+| `npm run test:interop:bgp -- vlan-peers.js` | 按文件名筛选，只运行 VLAN 子接口互通测试。 |
 | `npm run gobgp:bmp:lab -- start` | 为本地 BMP 采集器启动可持续运行的 GoBGP 路由器和邻居。 |
 | `npm run mock:netconf` | 启动本地 NETCONF-over-SSH 测试设备。 |
 | `npm run mock:bmp` | 向本机 BMP 服务发送模拟数据。 |
@@ -301,29 +303,44 @@ npm run dev
 
 ## BGP 地址族互通测试
 
-在仓库根目录使用 Node.js `16.20.2`，并确保 `go version` 显示 Go `1.25.0` 或更高版本。首次运行用 `npm ci` 安装项目依赖，再用 `npx playwright install chromium` 安装浏览器。在需要安装系统库的 Linux 环境中使用 `npx playwright install --with-deps chromium`。准备完成后执行：
+宿主机只需安装 Node.js `16.20.2`，并启动支持 Linux 容器的 Docker。无需在宿主机运行 `npm ci` 或安装 Go、Playwright 和 Chromium。Windows、macOS、Linux 和 CI 均在仓库根目录执行以下命令。
 
 ```bash
 npm run test:interop:bgp
 ```
 
-入口自动发现 `test/integration/bgp/` 目录下的 `.js` 脚本，按文件名字典序逐个执行。新地址族只需在该目录添加独立脚本，用退出码表示结果。某个脚本失败后其余脚本继续运行，任一失败都会使最终命令返回非零退出码。
+首次运行需联网构建 Docker 镜像。镜像包含 Electron `22.3.27`、GoBGP `v4.12.0`、Playwright Chromium 和项目依赖。后续构建复用未变化的镜像层。测试流量仅在容器内的回环接口和隔离的网络命名空间中传输，不会修改宿主机网卡。
+
+入口自动发现 `test/integration/bgp/` 下的 `.js` 脚本，默认按文件名顺序运行以下四项测试。某个脚本失败后，其余脚本继续运行。任一脚本失败，命令最终返回非零退出码。新增地址族时，在该目录添加独立脚本，用退出码表示结果。
 
 GitHub Actions 的 **BGP Interoperability** 工作流在拉取请求和推送到 `main` 或 `master` 时运行同一条命令，也可在 Actions 页面手动运行。
-
-互通对端固定使用 GoBGP `v4.12.0`，通过本机回环地址建立 TCP 会话。首次构建需要联网下载 Go 模块，后续运行复用 Go 缓存。
 
 | 脚本 | 验证内容 |
 | --- | --- |
 | `bmp.js` | GoBGP 与邻居建立 IPv4 和 IPv6 会话，向 NetNexus 上报 12 个地址族。核对 pre-policy、post-policy 和 Loc-RIB 的路由、统计、撤回和邻居断开事件。 |
 | `route-pages.js` | 用 Chromium 操作路由页面，对照 GoBGP 收到的 IPv4 单播、IPv6 单播及带标签 IPv4 单播，默认每族 5000 条。同时运行 MVPN 页面回归。 |
 | `sr-policy.js` | 对 IPv4 和 IPv6 SR Policy 核对 MPLS Label、SRv6 SID 和 Binding SID，检查相同 NLRI 修改段列表时只收到更新，并确认逐条和整组撤回后的路由表。 |
+| `vlan-peers.js` | 验证 VLAN 101–110 上的 10 个 eBGP 会话同时建立，并逐邻居核对 GoBGP 接受的 100 条 IPv4 单播路由。 |
 
 GoBGP 原生解码 Type A 和 Type B 段。对于 SRv6 Binding SID，GoBGP `v4.12.0` 将子 TLV 20 作为未知字段保存在路由表中，脚本逐字节核对其中的标志、保留位和 16 字节 SID。这项测试验证 BGP 控制面的收发。[RFC 9830 §2.4.3](https://www.rfc-editor.org/rfc/rfc9830.html#section-2.4.3)
 
+### VLAN 子接口互通
+
+在命令末尾加上 `--` 和脚本文件名可单独运行一项测试。以下命令只验证 VLAN 子接口。
+
+```bash
+npm run test:interop:bgp -- vlan-peers.js
+```
+
+脚本在容器内用一对 veth 连接两个独立的 Linux 网络命名空间。NetNexus 调用与桌面端相同的 VLAN 服务创建子接口，GoBGP 端通过 iproute2 配置对应标签。进程退出后内核回收测试网络。
+
+第 `i` 个邻居使用 VLAN `100 + i`（`i` 从 1 到 10）。GoBGP（AS 65002）从 `10.77.i.2` 主动连接 NetNexus（AS 65001）的 `10.77.i.1:179`。双方 10 个会话均进入 Established 后，NetNexus 生成一次 `198.18.0.0/24` 到 `198.18.99.0/24` 的 100 个前缀，向全部邻居通告。
+
+脚本逐邻居核对 GoBGP 的 Received、Accepted 和 Adj-RIB-In，逐条检查前缀、AS_PATH 和 NEXT_HOP。预期每个邻居接受相同的 100 个前缀，共 1,000 条邻居路径。会话未建立、收敛超时或任一校验不通过都会使互通任务失败。
+
 ## 本地 GoBGP BMP 联调
 
-GoBGP 作为 BMP Client，主动连接 NetNexus BMP Server。使用与互通测试相同的 Go 工具链运行：
+GoBGP 作为 BMP Client，主动连接 NetNexus BMP Server。本地联调需要 Go `1.25.0` 或以上版本。
 
 ```bash
 # 启动后台实验环境，建立 IPv4 和 IPv6 BGP 会话并注入路由

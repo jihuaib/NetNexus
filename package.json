@@ -107,7 +107,7 @@
         "test:ci:minified": "node scripts/run-ci-tests-on-minified-electron.js",
         "test:e2e": "cross-env ELECTRON_RUN_AS_NODE=1 electron node_modules/@playwright/test/cli.js test",
         "test:e2e:browser": "cross-env E2E_TARGET=browser E2E_SKIP_PACK=1 ELECTRON_RUN_AS_NODE=1 electron node_modules/@playwright/test/cli.js test",
-        "test:interop:bgp": "node test/integration/run-bgp.js",
+        "test:interop:bgp": "node test/integration/docker-bgp.js",
         "test:e2e:huawei-bmp": "node scripts/huawei-bmp-full-e2e.js",
         "test:snmp": "node scripts/manual/snmp/snmp_test.js",
         "gobgp:bmp:lab": "node scripts/gobgp-bmp-lab-cli.js",
