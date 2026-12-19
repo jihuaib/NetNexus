@@ -2,9 +2,43 @@
 
 ## Project Structure & Module Organization
 
-NetNexus is a Vue 3/Electron network toolkit.
+NetNexus is a Vue 3 network toolkit. Rust powers the desktop-first Tauri application and the headless server.
+Keep the existing Electron application usable during the gradual migration.
+
+## Refactoring constraints
+
+- Freeze existing CI cases during refactoring. Keep test paths, contents, fixtures, snapshots, expected values,
+  timeouts, test discovery and coverage intact. This includes `test/`, Rust test files and inline test modules,
+  the desktop smoke test, scripts such as `scripts/test-rust-ui.js`, npm test commands and CI workflows.
+  Never skip, weaken, replace or special-case a test to get a pass. Fix production code when a regression occurs.
+  Verify the protected files and inline tests against the pre-refactor commit and run the original checks.
+- Preserve existing commands, public interfaces, Vue routes, API payloads, permissions and behavior throughout
+  a directory refactor. Maintain the Electron entry points and preload contracts for unmigrated features.
+  Keep Rust data separate. The Rust version does not target Win7 or require migration of Electron data or credentials.
+- Tauri 2 is the primary product. Keep offline startup, in-process Axum on a random loopback port, single instance,
+  independent monitor windows, tray, file dialogs, signed update checks and graceful shutdown. Opening or closing a
+  monitor must leave protocol ownership with the service. Keep desktop-only dependencies in `rust/apps/desktop/`.
+- `rust/apps/server/` must build and run on headless Linux without Tauri, GTK, WebKit, a display or a Node runtime.
+  Both programs embed the same Vue build and use the same service implementation, with independent state per instance.
+  Preserve loopback management, per-window one-use desktop grants, server access codes, Host/Origin validation,
+  session scopes, bounded subscriptions, reconnect snapshots, configuration revisions and listener cleanup.
+- Use same-origin `/api/v2` HTTP and WebSocket for migrated business features. Keep transport, protocol APIs,
+  platform behavior and views separate. Do not add a parallel Tauri invoke API, custom business IPC or a required
+  sidecar. Confine legacy Electron calls to the compatibility boundary.
+- Keep Rust application lifecycle and protocol orchestration independent of HTTP and the GUI. Separate request
+  handling, access control, persistence, protocol runtimes and wire codecs. Add concrete modules as features land.
+  Share a single implementation for native desktop actions and the equivalent HTTP operations.
+- BGP and BMP must reuse one BGP wire codec and typed protocol models. Keep BGP headers, OPEN/UPDATE attributes,
+  capabilities, address families, NLRI, AS paths, withdrawals and Add-Path semantics in shared BGP code as they
+  are implemented. Pass negotiated context explicitly. BMP handles its own framing, peer metadata and TLVs, then
+  delegates embedded BGP messages to that codec. Native BGP sessions and packet tools use the same implementation.
+  Keep BGP session state, BMP collection and route storage separate. Neither runtime depends on the other.
+  Codecs have no GUI, HTTP, socket or database dependencies. Preserve the current sample's supported wire subset.
+
+## Directory guide
 
 - `src/`: renderer views, components, router, Vuex store, and UI assets.
+- `rust/apps/` contains executables. `rust/crates/` contains reusable libraries managed by `rust/Cargo.toml`.
 - `electron/`: main process, preload APIs, application controllers, protocol workers, parsers, and utilities.
 - `shared/`: protocol definitions shared across processes.
 - `test/ci/`, `test/e2e/`, `test/integration/`: regression scripts, Playwright tests, and GoBGP interoperability tests.
@@ -21,6 +55,10 @@ Use Node.js `16.20.2`, matching application CI. Preserve the documented Electron
 - `npm run lint`: check JavaScript and Vue files in `src/` and `electron/`.
 - `npm run dist:linux:x64`: build a `.deb` on a native Ubuntu x64 host; use the arm64 variant on arm64.
 - `npm run docs:build`: build documentation using its isolated dependencies and runtime.
+- `npm run dev:desktop` and `npm run dev:server` start the Rust applications. Keep automatic Cargo lookup via
+  `scripts/run-rust.js`. Use `npm run build:desktop` or `npm run build:server` to package them.
+- `npm run test:rust`, `npm run test:rust-ui` and `npm run test:desktop` exercise the headless libraries, real browser
+  and native application. Build the UI before running Cargo directly. Use Rust stable, rustfmt and Clippy.
 
 ## Coding Style & Naming Conventions
 
