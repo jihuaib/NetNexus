@@ -1556,10 +1556,17 @@ function testCiRuntimeInstallOrdering() {
     assertRuntimeEnsuredBeforeTests('.github/workflows/release.yml', 'build-linux', 'publish');
 
     const interopJobSource = getWorkflowJobSource('.github/workflows/bgp-interop.yml', 'bgp-interop', null);
-    assert.match(
+    assert.match(interopJobSource, /run:\s*npm run test:interop:bgp\b/);
+    assert.doesNotMatch(
         interopJobSource,
-        /NETNEXUS_SKIP_LIBYANG_BUILD:\s*['"]1['"]/,
-        'the BGP interoperability job must explicitly skip the unrelated libyang postinstall build'
+        /\bnpm\s+(?:ci|install)\b/,
+        'the BGP interoperability job must install dependencies only inside Docker'
+    );
+    const interopDockerfile = fs.readFileSync(path.join(projectRoot, 'test/integration/bgp.Dockerfile'), 'utf8');
+    assert.match(
+        interopDockerfile,
+        /^RUN\s+npm ci\b[^\r\n;&|]*\s--ignore-scripts(?=\s|$)/m,
+        'the BGP interoperability image must skip the unrelated libyang postinstall build'
     );
 
     const macTestJobSource = getWorkflowJobSource('.github/workflows/test.yml', 'e2e-macos', 'e2e-windows');
