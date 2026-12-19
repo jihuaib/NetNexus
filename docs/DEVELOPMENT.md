@@ -2,6 +2,8 @@
 
 本文说明 NetNexus 源码运行、NetNexus UI 本地联调、常用验证脚本和文档维护方式。功能使用说明请通过左侧导航进入对应模块。
 
+[Rust M1 试用说明](./RUST_M1.md)介绍 Tauri 桌面端和 Linux 无界面服务。本文的运行时和兼容性要求适用于 Electron 版。
+
 ## 环境准备
 
 NetNexus 应用构建与 CI 固定使用 Node.js `16.20.2`，桌面运行时锁定 Electron `22.3.27`，以继续兼容 Windows 7/8/8.1。文档站使用独立依赖和隔离的 Node.js 22 运行时，不会加入应用的根依赖，也不会改变普通 `npm install`、`npm ci`、构建或测试流程。Electron 22 已结束上游安全维护；升级到 Electron 23 或更高版本会取消 Windows 7/8/8.1 兼容性，除非项目明确调整系统支持范围，否则不得升级该运行时主版本。
@@ -65,7 +67,7 @@ zgrep '^CONFIG_TCP_AO=y$' /proc/config.gz
 
 必须使用 Linux kernel 6.7+，并看到 `CONFIG_TCP_AO=y`。BMP 与 RPKI-RTR 共用随应用构建的原生 TCP 认证 helper；它同时承载 TCP-AO 和 TCP MD5，启动时会核对认证类型、内核能力、监听端口、地址族、Profile 数量和密钥数量，任一项不匹配都会拒绝启动。认证本身不要求以 root 启动应用；正式 `.deb` 会只为 NetNexus 可执行文件授予 `CAP_NET_BIND_SERVICE`，使普通用户可以监听 BGP 179、NTP 123 等低位端口，不会授予完整 root 权限。
 
-Electron 和 TCP 认证 helper 在同一 Linux 主机运行，因此还需要有效的 X11 或 Wayland 图形会话。Linux 会自动在应用数据目录的 `secure-credentials/master-key-v1` 创建本地主密钥，目录权限为 `0700`、文件权限为 `0600`；TCP 认证（TCP-AO、TCP MD5）和 NETCONF 配置中只保存 AES-256-GCM 密文，不需要额外的桌面密钥服务、DBus 会话或手工解锁。`.deb` 会依赖 `fonts-noto-cjk`，确保最小化系统及 X11 转发会话也能显示中文。纯 SSH/headless 环境中缺少 `$DISPLAY`/`$WAYLAND_DISPLAY` 时，Electron 无法启动。`npm start` 只提供渲染层开发资源，不能替代 Electron 主进程；当前不支持“Linux 后台运行协议服务，另一台机器通过浏览器使用前端”的分离部署。
+Electron 和 TCP 认证 helper 在同一 Linux 主机运行，因此还需要有效的 X11 或 Wayland 图形会话。Linux 会自动在应用数据目录的 `secure-credentials/master-key-v1` 创建本地主密钥，目录权限为 `0700`、文件权限为 `0600`；TCP 认证（TCP-AO、TCP MD5）和 NETCONF 配置中只保存 AES-256-GCM 密文，不需要额外的桌面密钥服务、DBus 会话或手工解锁。`.deb` 会依赖 `fonts-noto-cjk`，确保最小化系统及 X11 转发会话也能显示中文。纯 SSH/headless 环境中缺少 `$DISPLAY`/`$WAYLAND_DISPLAY` 时，Electron 无法启动。`npm start` 只提供渲染层开发资源，不能替代 Electron 主进程；Electron 版不支持“Linux 后台运行协议服务，另一台机器通过浏览器使用前端”的分离部署。
 
 通过 `ssh -Y` 使用 X11 转发时，直接启动并保存设置即可，不需要额外初始化凭据存储。典型密钥文件路径为 `~/.config/NetNexus/secure-credentials/master-key-v1`；备份凭据配置时应同时备份该文件。
 

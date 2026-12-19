@@ -23,6 +23,8 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 
 ## 快速开始
 
+**Rust M1 试用版**可通过 `npm run dev:desktop` 启动 Tauri 桌面端。Linux 无界面服务和浏览器共用同一套 Syslog 页面。安装和试用步骤见 [Rust M1](docs/RUST_M1.md)。下方命令启动原 Electron 版。
+
 ```bash
 npm install
 npm run dev
@@ -43,7 +45,7 @@ npm run dist:linux:arm64
 sudo apt install ./release/NetNexus-*-linux-*.deb
 ```
 
-项目仅发布 `.deb`；通过 `sudo apt install` 安装时，APT 会自动安装 `fonts-noto-cjk` 和 `libcap2-bin`，安装脚本会把 Electron 的 `chrome-sandbox` 设置为 `root:root 4755`，并授予 NetNexus 监听 BGP 179 等低位端口所需的 `CAP_NET_BIND_SERVICE`，无需用 root 启动应用。NetNexus 是 Electron 桌面应用，运行界面需要有效的 X11 或 Wayland 图形会话；Linux 会自动创建本地凭据密钥文件，X11 转发环境无需额外初始化。当前不支持在无桌面环境的 Linux 后台运行协议服务、再从另一台机器用浏览器打开前端的分离部署方式。安装、内核检查和 TCP 认证配置方法见[开发与运行](https://jihuaib.github.io/NetNexus/DEVELOPMENT.html#ubuntu-24-04-与-tcp-认证)、[TCP-AO 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-ao-设置)和 [TCP MD5 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-md5-设置)。
+项目仅发布 `.deb`；通过 `sudo apt install` 安装时，APT 会自动安装 `fonts-noto-cjk` 和 `libcap2-bin`，安装脚本会把 Electron 的 `chrome-sandbox` 设置为 `root:root 4755`，并授予 NetNexus 监听 BGP 179 等低位端口所需的 `CAP_NET_BIND_SERVICE`，无需用 root 启动应用。NetNexus 是 Electron 桌面应用，运行界面需要有效的 X11 或 Wayland 图形会话；Linux 会自动创建本地凭据密钥文件，X11 转发环境无需额外初始化。Electron 版不支持在无桌面环境的 Linux 后台运行协议服务、再从另一台机器用浏览器打开前端的分离部署方式。安装、内核检查和 TCP 认证配置方法见[开发与运行](https://jihuaib.github.io/NetNexus/DEVELOPMENT.html#ubuntu-24-04-与-tcp-认证)、[TCP-AO 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-ao-设置)和 [TCP MD5 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-md5-设置)。
 
 ## License
 

@@ -1,0 +1,63 @@
+name: Rust M1
+
+on:
+    pull_request:
+    push:
+        branches: [main, master, feat/rust-m1-desktop]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    headless:
+        name: Linux server and browser
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '16.20.2'
+                  cache: npm
+            - run: rustup update stable --no-self-update && rustup default stable
+            - run: npm ci --ignore-scripts
+            - run: npm run test:rust
+            - name: Check server dependencies
+              working-directory: rust
+              run: |
+                  cargo tree --locked -p netnexus-server --prefix none --edges normal,build > "$RUNNER_TEMP/server-deps"
+                  if grep -Ei '^(tauri|gtk|webkit|wry|gdk|libappindicator)' "$RUNNER_TEMP/server-deps"; then
+                      echo 'The server must build without desktop libraries.'
+                      exit 1
+                  fi
+            - run: npx playwright install chromium
+            - name: Exercise the standalone server without a display
+              run: env -u DISPLAY -u WAYLAND_DISPLAY npm run test:rust-ui
+
+    desktop:
+        name: Tauri desktop
+        runs-on: macos-15
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '16.20.2'
+                  cache: npm
+            - run: rustup update stable --no-self-update && rustup default stable
+            - run: rustup component add clippy rustfmt
+            - run: npm ci --ignore-scripts
+            - run: npm run build:rust-ui
+            - name: Check the entire workspace
+              working-directory: rust
+              run: |
+                  cargo fmt --all --check
+                  cargo clippy --workspace --locked --all-targets -- -D warnings
+                  cargo test --workspace --locked
+            - run: npm run build:desktop -- --bundles app
+            - name: Launch the packaged application
+              timeout-minutes: 3
+              shell: bash
+              run: |
+                  rust/target/release/bundle/macos/NetNexus.app/Contents/MacOS/netnexus-desktop --smoke-test | grep NETNEXUS_DESKTOP_SMOKE_OK
