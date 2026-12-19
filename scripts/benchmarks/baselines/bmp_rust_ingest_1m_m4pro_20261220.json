@@ -1,0 +1,298 @@
+{
+    "provenance": {
+        "directory": "release/benchmarks/1m-20261220-f9418a4/",
+        "sourceSHA256": {
+            "rust.json": "1f5e9f58c6784cd75c0a47b25e3d92f4aa9b6a1bf0a79ca76746157d8bb77dec",
+            "audit.json": "cad8074b4a20a5974c8be18667e0b86004970fea90b4185a3adb28ff997685c3",
+            "repro/measure.cjs": "cd4337438be0840820a0593358a4f514e1a195e12cdc813b3818f4b1a1c2ae07"
+        },
+        "selection": "All twelve Rust timings and fixture fingerprints come from rust.json. Closed main database sizes and verified replay counts come from audit.json. Per-query samples and live storage counters are omitted."
+    },
+    "backend": "netnexus-server --release",
+    "commit": "f9418a4008758c6f8b95c8912ba0fab6d847c294",
+    "binarySha256": "e1a3d95e5e594b3ac2e9b846724ca4b39ac460e67d2e95dd820ddfe0df8ea06f",
+    "measurementSha256": "cd4337438be0840820a0593358a4f514e1a195e12cdc813b3818f4b1a1c2ae07",
+    "routeCount": 1000000,
+    "rounds": 3,
+    "packetRoutes": 50,
+    "attributeGroups": 100,
+    "analysisEnabled": false,
+    "startedAt": "2026-12-19T16:17:15.269Z",
+    "system": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "cpu": "Apple M4 Pro",
+        "clientRuntime": {
+            "node": "16.17.1",
+            "v8": "10.8.168.25-electron.0",
+            "uv": "1.43.0",
+            "zlib": "1.2.12.1-motley",
+            "brotli": "1.0.9",
+            "ares": "1.18.1",
+            "modules": "110",
+            "nghttp2": "1.47.0",
+            "napi": "8",
+            "llhttp": "6.0.9",
+            "openssl": "1.1.1",
+            "cldr": "41.0",
+            "icu": "71.1",
+            "tz": "2022e",
+            "unicode": "14.0",
+            "electron": "22.3.27"
+        }
+    },
+    "method": "Loopback TCP until distinct committed marker via /bmp/routes/query every 25ms. Fresh Rust process + DB per kind/round. 1 decoder, 1 writer. Rust native transaction/flush policy.",
+    "limitations": [
+        "Rust does not expose firstSeenAt or watermark.bufferedBytes. Validated stable routeId, increasing lastSeenAt, ready and zero error counts instead.",
+        "Rust uses HTTP reads, Electron uses worker requests. Settings and runtime differ, not eligible for the Electron-only comparator."
+    ],
+    "fixtures": {
+        "peer": {
+            "bytes": 6380000,
+            "sha256": "88fc63276f4fb06d506d65f31e1f0f725d954361c102013ebff5ead52c6ac339"
+        },
+        "loc-rib": {
+            "bytes": 6620000,
+            "sha256": "995cc3ea40d012ab87a1eceb0ab65205a0cde4cf4d3ebf82d45fba6a511001a0"
+        }
+    },
+    "results": [
+        {
+            "round": 0,
+            "kind": "peer",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 11646.184,
+            "routesPerSecond": 85865,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:17:16.357Z"
+        },
+        {
+            "round": 0,
+            "kind": "peer",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 7968.706,
+            "routesPerSecond": 125491,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:17:28.057Z"
+        },
+        {
+            "round": 0,
+            "kind": "loc-rib",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 13432.789,
+            "routesPerSecond": 74445,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:17:39.673Z"
+        },
+        {
+            "round": 0,
+            "kind": "loc-rib",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 9424.206,
+            "routesPerSecond": 106110,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:17:53.160Z"
+        },
+        {
+            "round": 1,
+            "kind": "loc-rib",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 13376.036,
+            "routesPerSecond": 74761,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:18:07.252Z"
+        },
+        {
+            "round": 1,
+            "kind": "loc-rib",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 9701.166,
+            "routesPerSecond": 103080,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:18:20.683Z"
+        },
+        {
+            "round": 1,
+            "kind": "peer",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 11896.326,
+            "routesPerSecond": 84060,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:18:35.780Z"
+        },
+        {
+            "round": 1,
+            "kind": "peer",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 7919.507,
+            "routesPerSecond": 126270,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:18:47.727Z"
+        },
+        {
+            "round": 2,
+            "kind": "peer",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 11786.135,
+            "routesPerSecond": 84845,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:18:59.391Z"
+        },
+        {
+            "round": 2,
+            "kind": "peer",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 8084.244,
+            "routesPerSecond": 123697,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6380000,
+            "sampleLastSeenAt": "2026-12-19T16:19:11.229Z"
+        },
+        {
+            "round": 2,
+            "kind": "loc-rib",
+            "phase": "first",
+            "routes": 1000000,
+            "milliseconds": 13705.75,
+            "routesPerSecond": 72962,
+            "persistedTotal": 1000001,
+            "marker": "203.0.1.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:19:23.140Z"
+        },
+        {
+            "round": 2,
+            "kind": "loc-rib",
+            "phase": "repeat",
+            "routes": 1000000,
+            "milliseconds": 9719.784,
+            "routesPerSecond": 102883,
+            "persistedTotal": 1000002,
+            "marker": "203.0.2.0",
+            "fixtureBytes": 6620000,
+            "sampleLastSeenAt": "2026-12-19T16:19:36.899Z"
+        }
+    ],
+    "summary": [
+        {
+            "kind": "peer",
+            "phase": "first",
+            "medianMs": 11786.135,
+            "minMs": 11646.184,
+            "maxMs": 11896.326,
+            "routesPerSecond": 84845
+        },
+        {
+            "kind": "peer",
+            "phase": "repeat",
+            "medianMs": 7968.706,
+            "minMs": 7919.507,
+            "maxMs": 8084.244,
+            "routesPerSecond": 125491
+        },
+        {
+            "kind": "loc-rib",
+            "phase": "first",
+            "medianMs": 13432.789,
+            "minMs": 13376.036,
+            "maxMs": 13705.75,
+            "routesPerSecond": 74445
+        },
+        {
+            "kind": "loc-rib",
+            "phase": "repeat",
+            "medianMs": 9701.166,
+            "minMs": 9424.206,
+            "maxMs": 9719.784,
+            "routesPerSecond": 103080
+        }
+    ],
+    "effectiveConfig": {
+        "authType": "none",
+        "bmpV4TlvDraft": 20,
+        "pathMarkingTlvType": 8,
+        "persistenceEnabled": true,
+        "persistenceRefreshTimeoutMs": 1800000,
+        "port": "ephemeral",
+        "sourceInstanceCustomTemplate": "bgp instance name:{instance}",
+        "sourceInstanceTemplate": "h3c",
+        "sourceInstanceTlvType": 0,
+        "tcpAoProfileIds": [],
+        "tcpMd5ProfileIds": [],
+        "threadCount": 1
+    },
+    "finishedAt": "2026-12-19T16:19:51.722Z",
+    "closedFiles": [
+        {
+            "kind": "peer",
+            "round": 0,
+            "database": "routes.sqlite3",
+            "fileBytes": 1247416320,
+            "verifiedReplays": 1000000
+        },
+        {
+            "kind": "peer",
+            "round": 1,
+            "database": "routes.sqlite3",
+            "fileBytes": 1247416320,
+            "verifiedReplays": 1000000
+        },
+        {
+            "kind": "peer",
+            "round": 2,
+            "database": "routes.sqlite3",
+            "fileBytes": 1247416320,
+            "verifiedReplays": 1000000
+        },
+        {
+            "kind": "loc-rib",
+            "round": 0,
+            "database": "routes.sqlite3",
+            "fileBytes": 1589813248,
+            "verifiedReplays": 1000000
+        },
+        {
+            "kind": "loc-rib",
+            "round": 1,
+            "database": "routes.sqlite3",
+            "fileBytes": 1589813248,
+            "verifiedReplays": 1000000
+        },
+        {
+            "kind": "loc-rib",
+            "round": 2,
+            "database": "routes.sqlite3",
+            "fileBytes": 1589813248,
+            "verifiedReplays": 1000000
+        }
+    ]
+}

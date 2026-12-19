@@ -13,6 +13,9 @@
             </nn-card>
             <template v-else>
                 <GeneralSettings />
+                <ToolsSettings />
+                <FtpSettings />
+                <ApiSettings />
                 <DataSettings />
             </template>
         </div>
@@ -23,6 +26,9 @@
     import { inject } from 'vue';
     import { useRoute } from 'vue-router';
     import GeneralSettings from './GeneralSettings.vue';
+    import ToolsSettings from './ToolsSettings.vue';
+    import FtpSettings from './FtpSettings.vue';
+    import ApiSettings from './ApiSettings.vue';
     import DataSettings from './DataSettings.vue';
 
     const { status } = inject('rustSession');

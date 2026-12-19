@@ -1,12 +1,12 @@
 //! Route Lens and Route Assurance operate on the same committed scopes as the
 //! route tables. Missing observations are distinct from reported policy drops.
+use crate::catalog::SourceFile;
 use crate::{
     number, routes,
     store::{id, now},
 };
 use anyhow::{ensure, Result};
 use ipnet::IpNet;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,7 +67,7 @@ fn query(input: &str, state: &str) -> Result<(Value, Value)> {
     ))
 }
 
-pub(crate) fn lens(db: &Connection, input: &Value, state: Option<&Value>) -> Result<Value> {
+pub(crate) fn lens(dbs: &[SourceFile], input: &Value, state: Option<&Value>) -> Result<Value> {
     let text = input
         .as_str()
         .or_else(|| {
@@ -88,12 +88,8 @@ pub(crate) fn lens(db: &Connection, input: &Value, state: Option<&Value>) -> Res
     let mut clients = BTreeSet::new();
     let mut sessions = BTreeSet::new();
     let mut instances = BTreeSet::new();
-    let (mut count, mut reported, mut truncated) = (0, 0, false);
-    routes::scan(db, &filter, false, |route, client, owner| {
-        if count == limit {
-            truncated = true;
-            return Ok(false);
-        }
+    let (mut count, mut reported) = (0, 0);
+    let truncated = routes::scan_lens(dbs, &filter, limit, |route, client, owner| {
         count += 1;
         reported += usize::from(!route["pathStatus"].is_null());
         let stage = stage(&route);
@@ -123,7 +119,7 @@ pub(crate) fn lens(db: &Connection, input: &Value, state: Option<&Value>) -> Res
         entry["route"] = route;
         entry[if loc { "instance" } else { "session" }] = owner;
         stages.get_mut(stage).unwrap().push(entry);
-        Ok(true)
+        Ok(())
     })?;
     let mut diffs = json!({});
     let mut counts = json!({"total":0,"modified":0,"unchanged":0,"missingAfter":0,"missingAfterReported":0,"missingAfterInferred":0,"postOnly":0});
@@ -232,9 +228,9 @@ fn increment(value: &mut Value) {
     *value = json!(number(value).unwrap_or_default() + 1);
 }
 
-pub(crate) fn assurance(db: &Connection, filters: &Value, enabled: bool) -> Result<Value> {
+pub(crate) fn assurance(dbs: &[SourceFile], filters: &Value, enabled: bool) -> Result<Value> {
     ensure!(enabled, "路由矩阵分析未开启");
-    matrix(db, filters)
+    matrix(dbs, filters)
 }
 
 const CATEGORIES: [(&str, &str, u64); 5] = [
@@ -469,7 +465,7 @@ impl Matrix {
     }
 }
 
-fn matrix(db: &Connection, filters: &Value) -> Result<Value> {
+fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
     let page = number(&filters["page"]).unwrap_or(1).clamp(1, 1_000_000) as usize;
     let size = number(&filters["pageSize"]).unwrap_or(20).clamp(1, 200) as usize;
     let offset = (page - 1) * size;
@@ -480,7 +476,7 @@ fn matrix(db: &Connection, filters: &Value) -> Result<Value> {
     let mut result = Matrix::default();
     let mut entries = Vec::new();
     let mut last = String::new();
-    routes::scan(db, &query, true, |route, mut client, peer| {
+    routes::scan_assurance(dbs, &query, |route, mut client, peer| {
         let source = client["clientKey"].as_str().unwrap_or("");
         let af = route["addrFamilyType"].to_string();
         let vrfs = &peer["vrfTableNames"];
@@ -509,7 +505,7 @@ fn matrix(db: &Connection, filters: &Value) -> Result<Value> {
                 ))
             || !names.iter().any(|v| accepts(&filters["vrf"], v))
         {
-            return Ok(true);
+            return Ok(());
         }
         result.count(
             "clients",
@@ -557,7 +553,7 @@ fn matrix(db: &Connection, filters: &Value) -> Result<Value> {
             peer: owner,
             vrf: vrfs.clone(),
         });
-        Ok(true)
+        Ok(())
     })?;
     result.group(&entries, filters, offset, size);
     let funnel = STAGES

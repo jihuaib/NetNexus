@@ -8,3 +8,12 @@ publish = false
 anyhow = "1"
 netnexus-api = {path = "../../crates/api"}
 tokio = { version = "1", features = ["rt-multi-thread","macros","signal"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tempfile = "3"
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "time", "net"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

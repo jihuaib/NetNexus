@@ -2,6 +2,9 @@
     <div class="nn-container network-info-page">
         <!-- 面板头部 -->
         <nn-card title="网络信息" class="network-info-card">
+            <template v-if="session?.status.value.mode === 'server'" #extra>
+                <nn-tag>修改服务主机的网络配置可能中断连接</nn-tag>
+            </template>
             <div class="network-info-content">
                 <nn-tabs v-model:active-key="activePanelKey" size="small" class="network-tabs">
                     <nn-tab-pane key="interfaces" tab="接口信息">
@@ -349,6 +352,7 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { ref, reactive, computed, onMounted, onActivated, watch } from 'vue';
     import { notify } from '../../utils/notify';
     import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from 'netnexus-ui/icons';
@@ -360,6 +364,8 @@
         isValidIpv4,
         isValidIpv6
     } from '../../utils/validationCommon';
+
+    const { nativeApi, session } = useToolsPlatform();
 
     defineOptions({
         name: 'NetworkInfo'
@@ -563,14 +569,15 @@
     // Removed popover helper functions
 
     async function loadNetworkInfo() {
-        if (!window.nativeApi) {
+        if (isLoading.value) return;
+        if (!nativeApi) {
             notify.error('网络信息API不可用');
             return;
         }
 
         isLoading.value = true;
         try {
-            const response = await window.nativeApi.getNetworkInfo();
+            const response = await nativeApi.getNetworkInfo();
             if (response.status === 'success') {
                 interfaces.value = response.data;
                 // Auto-select first interface if none selected or selection no longer exists
@@ -676,14 +683,15 @@
     }
 
     async function loadRouteInfo() {
-        if (!window.nativeApi?.getRoutes) {
+        if (isRouteLoading.value) return;
+        if (!nativeApi?.getRoutes) {
             notify.error('本地路由API不可用');
             return;
         }
 
         isRouteLoading.value = true;
         try {
-            const response = await window.nativeApi.getRoutes();
+            const response = await nativeApi.getRoutes();
             if (response.status === 'success') {
                 routes.value = (response.data || []).map((route, index) => ({
                     ...route,
@@ -703,14 +711,14 @@
         if (validateRouteForm()) {
             return;
         }
-        if (!window.nativeApi?.manageRoute) {
+        if (!nativeApi?.manageRoute) {
             notify.error('本地路由管理API不可用');
             return;
         }
 
         isRouteAdding.value = true;
         try {
-            const response = await window.nativeApi.manageRoute({
+            const response = await nativeApi.manageRoute({
                 action: 'add',
                 family: routeForm.family,
                 destinationPrefix: `${routeForm.destination}/${routeForm.prefixLength}`,
@@ -734,7 +742,7 @@
     }
 
     async function handleDeleteRoute(record) {
-        if (!window.nativeApi?.manageRoute) {
+        if (!nativeApi?.manageRoute) {
             notify.error('本地路由管理API不可用');
             return;
         }
@@ -744,7 +752,7 @@
         }
 
         try {
-            const response = await window.nativeApi.manageRoute({
+            const response = await nativeApi.manageRoute({
                 action: 'delete',
                 family: normalizeRouteFamily(record.family),
                 destinationPrefix: record.destinationPrefix,
@@ -792,7 +800,7 @@
                 gateway: editForm.gateway
             };
 
-            const response = await window.nativeApi.manageNetwork(config);
+            const response = await nativeApi.manageNetwork(config);
             if (response.status === 'success') {
                 notify.success('更新成功');
                 closeEditModal();
@@ -821,7 +829,7 @@
                 ip: ip
             };
 
-            const response = await window.nativeApi.manageNetwork(config);
+            const response = await nativeApi.manageNetwork(config);
             if (response.status === 'success') {
                 notify.success('删除成功');
                 setTimeout(loadNetworkInfo, 1000);
@@ -859,7 +867,7 @@
                 gateway: addForm.gateway
             };
 
-            const response = await window.nativeApi.manageNetwork(config);
+            const response = await nativeApi.manageNetwork(config);
 
             if (response.status === 'success') {
                 notify.success('添加成功');

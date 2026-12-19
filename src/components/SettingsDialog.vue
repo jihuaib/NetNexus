@@ -78,7 +78,7 @@
         {
             key: 'tools',
             label: '工具',
-            description: '历史记录与 Wireshark 插件',
+            description: session ? '字符串与报文历史记录' : '历史记录与 Wireshark 插件',
             icon: settingsNavigationIcons.tools
         },
         {
@@ -127,7 +127,7 @@
     const settingsNavigationItems = session
         ? navigationItems.filter(
               item =>
-                  ['general', 'data-management'].includes(item.key) ||
+                  ['general', 'tools', 'ftp', 'api', 'data-management'].includes(item.key) ||
                   (session.status.value.tcpAuthentication && ['tcp-ao', 'tcp-md5'].includes(item.key))
           )
         : navigationItems;

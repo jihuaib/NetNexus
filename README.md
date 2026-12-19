@@ -17,13 +17,13 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 - **本地协议服务**：FTP、DHCPv4/v6、NTP、RADIUS、HWTACACS+、TFTP 和 Syslog，覆盖配置、运行状态、请求或会话记录。HWTACACS+ 支持华为设备的认证、命令授权与计费联调，详见[使用文档](docs/HWTACACS_SERVER.md)。
 - **gRPC 工具**：运行时编译任意 .proto，通用 gRPC 服务器接收设备 Telemetry Dial-out 上报（仓库附带华为 / Cisco / gNMI proto 模板），并可在流上回写或作为 gRPC 客户端下发。
 - **开发工具**：字符串生成、报文解析、端口监控、网络信息、HTTP API 测试、TCP-AO MAC 和 TCP/UDP 收发。
-- **数据与集成**：BMP SQLite 持久化、路由事件历史、统计报告和本机只读 HTTP API。
+- **数据与集成**：BMP SQLite 持久化、路由事件历史、统计报告，以及本机只读 [HTTP API](docs/API.md) 和 [Telnet CLI](docs/RUST_M1.md#外部接入)。
 
 完整功能说明、页面截图、API 和本地联调指南请查看[在线文档](https://jihuaib.github.io/NetNexus/)。
 
 ## 快速开始
 
-**Rust 试用版**可用 `npm run dev:desktop` 启动 Tauri 桌面端，也可用 `npm run dev:server` 启动无界面服务。两个入口共用原有的 Syslog、BGP 和 BMP 页面。详见 [Rust 桌面版与 Linux 服务](docs/RUST_M1.md)。下方命令启动原 Electron 版。
+**Rust 试用版**可用 `npm run dev:desktop` 启动 Tauri 桌面端，也可用 `npm run dev:server` 启动无界面服务。两个入口共用原有的八项开发工具以及 FTP、TFTP、Syslog、BGP 和 BMP 页面。五项协议服务和 TCP、UDP 工具分别在独立子进程中运行，可在进程资源管理器中查看各自的资源占用。详见 [Rust 桌面版与 Linux 服务](docs/RUST_M1.md) 和 [按进程查找代码](rust/README.md)。下方命令启动原 Electron 版。
 
 ```bash
 npm install

@@ -1,0 +1,190 @@
+{
+  "sqlite": "3.54.0",
+  "measurementSHA256": "a9160d0bcc7f7f7f8255a5b8d93d16392811f3e15490f2c41c6d8a6e1056f615",
+  "auditScriptSHA256": "e4a6573ae1a391d6a3c09707429dc363929bda6d73a81a91262d618a1c868719",
+  "summary": {
+    "databases": 6,
+    "totalRows": 6000012,
+    "verifiedReplays": 6000000,
+    "markerRows": 12,
+    "postStopStale": 6000012,
+    "attributeRefs": 6000012,
+    "annotationRefs": 6000012
+  },
+  "results": [
+    {
+      "kind": "peer",
+      "round": 0,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700016925,
+        "203.0.2.0/24": 1797700018577
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700016933,
+      "maxSeenMs": 1797700018577,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    },
+    {
+      "kind": "peer",
+      "round": 1,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700041408,
+        "203.0.2.0/24": 1797700043382
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700041416,
+      "maxSeenMs": 1797700043382,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    },
+    {
+      "kind": "peer",
+      "round": 2,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700049689,
+        "203.0.2.0/24": 1797700051355
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700049698,
+      "maxSeenMs": 1797700051355,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    },
+    {
+      "kind": "loc-rib",
+      "round": 0,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700025595,
+        "203.0.2.0/24": 1797700027395
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700025606,
+      "maxSeenMs": 1797700027395,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    },
+    {
+      "kind": "loc-rib",
+      "round": 1,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700033340,
+        "203.0.2.0/24": 1797700035028
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700033352,
+      "maxSeenMs": 1797700035027,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    },
+    {
+      "kind": "loc-rib",
+      "round": 2,
+      "fileBytes": 192962560,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797700057451,
+        "203.0.2.0/24": 1797700059116
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797700057462,
+      "maxSeenMs": 1797700059116,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      }
+    }
+  ]
+}

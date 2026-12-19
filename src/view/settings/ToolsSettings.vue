@@ -38,7 +38,11 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <nn-settings-section title="Wireshark" description="管理 BMP draft-20 Lua 插件及 TShark 检测状态。">
+        <nn-settings-section
+            v-if="!session"
+            title="Wireshark"
+            description="管理 BMP draft-20 Lua 插件及 TShark 检测状态。"
+        >
             <div class="wireshark-plugin-panel">
                 <nn-descriptions size="small" :column="1" bordered>
                     <nn-descriptions-item label="BMP draft-20 Lua插件">
@@ -82,11 +86,12 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { computed, ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_TOOLS_SETTINGS } from '../../const/toolsConst';
 
-    // 工具设置组件
+    const { commonApi, session } = useToolsPlatform();
     const settingsForm = ref({
         packetParser: {
             maxMessageHistory: DEFAULT_TOOLS_SETTINGS.packetParser.maxMessageHistory
@@ -136,7 +141,8 @@
     // 获取设置
     const getSettings = async () => {
         try {
-            const settings = await window.commonApi.getToolsSettings();
+            const settings = await commonApi.getToolsSettings();
+            if (settings.status === 'error') notify.error(settings.msg || '获取工具设置失败');
             if (settings.status === 'success' && settings.data) {
                 if (settings.data.packetParser) {
                     settingsForm.value.packetParser = settings.data.packetParser;
@@ -154,18 +160,19 @@
     const saveSettings = async () => {
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
-            await window.commonApi.saveToolsSettings(payload);
+            const result = await commonApi.saveToolsSettings(payload);
+            if (result?.status === 'error') throw new Error(result.msg);
             notify.success('设置已保存');
         } catch (error) {
             console.error('保存设置失败', error);
-            notify.error('保存设置失败');
+            notify.error(error.message || '保存设置失败');
         }
     };
 
     const refreshWiresharkBmpPluginStatus = async () => {
         wiresharkPluginRefreshing.value = true;
         try {
-            const resp = await window.commonApi.getWiresharkBmpPluginStatus();
+            const resp = await commonApi.getWiresharkBmpPluginStatus();
             if (resp.status === 'success') {
                 wiresharkPluginStatus.value = resp.data || {};
             } else {
@@ -182,7 +189,7 @@
     const installWiresharkBmpPlugin = async () => {
         wiresharkPluginLoading.value = true;
         try {
-            const resp = await window.commonApi.installWiresharkBmpPlugin();
+            const resp = await commonApi.installWiresharkBmpPlugin();
             if (resp.status === 'success') {
                 wiresharkPluginStatus.value = resp.data || {};
                 notify.success('插件已安装，重启Wireshark后生效');
@@ -200,7 +207,7 @@
     const openWiresharkPluginDirectory = async () => {
         wiresharkPluginOpening.value = true;
         try {
-            const resp = await window.commonApi.openWiresharkPluginDirectory();
+            const resp = await commonApi.openWiresharkPluginDirectory();
             if (resp.status === 'success') {
                 wiresharkPluginStatus.value = resp.data || {};
             } else {
@@ -217,7 +224,7 @@
     const uninstallWiresharkBmpPlugin = async () => {
         wiresharkPluginUninstalling.value = true;
         try {
-            const resp = await window.commonApi.uninstallWiresharkBmpPlugin();
+            const resp = await commonApi.uninstallWiresharkBmpPlugin();
             if (resp.status === 'success') {
                 wiresharkPluginStatus.value = resp.data || {};
                 notify.success('插件已卸载，重启Wireshark后生效');
@@ -234,7 +241,7 @@
 
     onMounted(() => {
         getSettings();
-        refreshWiresharkBmpPluginStatus();
+        if (!session) refreshWiresharkBmpPluginStatus();
     });
 </script>
 

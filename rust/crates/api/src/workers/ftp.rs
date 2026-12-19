@@ -1,0 +1,56 @@
+use super::{open_transfer_root, pipe};
+use crate::shared::{
+    error::{bad, Error},
+    process::FTP_CLIENTS,
+    Kind,
+};
+use axum::{extract::State, routing::get, Json, Router};
+use netnexus_ftp::{Ftp, User};
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::Arc;
+
+#[derive(Deserialize)]
+struct Login {
+    config: netnexus_ftp::Config,
+    user: netnexus_core::FtpUser,
+}
+
+async fn start_ftp(
+    State(server): State<Arc<Ftp>>,
+    Json(login): Json<Login>,
+) -> Result<Json<Value>, Error> {
+    let user = login.user;
+    let root = open_transfer_root(&user.root_dir).await?;
+    let account = User {
+        username: user.username,
+        password: user.password,
+        root_dir: user.root_dir,
+    };
+    server
+        .start_in(login.config, account, root)
+        .await
+        .map_err(bad)?;
+    Ok(Json(server.snapshot().await))
+}
+
+pub(super) async fn serve(loopback: bool) {
+    let server = Arc::new(Ftp::new(loopback));
+    let router = Router::new()
+        .route(
+            &Kind::Ftp.runtime_path(),
+            get(|State(s): State<Arc<Ftp>>| async move { Json(s.snapshot().await) })
+                .put(start_ftp)
+                .delete(|State(s): State<Arc<Ftp>>| async move {
+                    s.stop().await.map_err(bad)?;
+                    Ok::<_, Error>(Json(s.snapshot().await))
+                }),
+        )
+        .route(
+            FTP_CLIENTS,
+            get(|State(s): State<Arc<Ftp>>| async move { Json(s.clients().await) }),
+        )
+        .with_state(server.clone());
+    pipe::serve(router, server.subscribe()).await;
+    let _ = server.stop().await;
+}

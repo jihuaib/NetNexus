@@ -54,7 +54,7 @@ fn read_asn(input: &mut &[u8], wide: bool) -> Result<u32> {
     })
 }
 
-fn read_path(mut input: &[u8], wide: bool) -> Result<Vec<AsSegment>> {
+pub fn read_path(mut input: &[u8], wide: bool) -> Result<Vec<AsSegment>> {
     let mut segments = Vec::new();
     while !input.is_empty() {
         let [kind, count] = number(&mut input)?;
@@ -109,7 +109,7 @@ fn restore_path(path: &mut Vec<AsSegment>, suffix: Vec<AsSegment>) {
     path.extend(suffix);
 }
 
-pub(crate) fn next_hop(mut input: &[u8]) -> Result<(Option<IpAddr>, Option<Ipv6Addr>)> {
+pub fn next_hop(mut input: &[u8]) -> Result<(Option<IpAddr>, Option<Ipv6Addr>)> {
     if matches!(input.len(), 12 | 24 | 40 | 48) {
         take(&mut input, 8)?;
     }
@@ -143,18 +143,40 @@ impl Decoded<'_> {
     }
 }
 
+/// Borrowed attribute on the wire, before AS4 reconstruction or conversion
+/// into the normalized Attributes model used by routing.
+pub struct AttributeRef<'a> {
+    pub flags: u8,
+    pub code: u8,
+    pub value: &'a [u8],
+}
+
+impl<'a> AttributeRef<'a> {
+    pub fn read(input: &mut &'a [u8]) -> Result<Self> {
+        let [flags, code] = number(input)?;
+        let size = if flags & 0x10 != 0 {
+            word(input)?
+        } else {
+            usize::from(number::<1>(input)?[0])
+        };
+        Ok(Self {
+            flags,
+            code,
+            value: take(input, size)?,
+        })
+    }
+}
+
 pub(crate) fn decode<'a>(mut input: &'a [u8], ctx: &Context) -> Result<Decoded<'a>> {
     let mut result = Decoded::default();
     let mut as4 = Vec::new();
     let mut agg4 = None;
     while !input.is_empty() {
-        let [flags, code] = number(&mut input)?;
-        let size = if flags & 0x10 != 0 {
-            word(&mut input)?
-        } else {
-            usize::from(number::<1>(&mut input)?[0])
-        };
-        let mut value = take(&mut input, size)?;
+        let AttributeRef {
+            flags,
+            code,
+            mut value,
+        } = AttributeRef::read(&mut input)?;
         ensure!(!result.has(code), "duplicate BGP attribute {code}");
         result.seen[usize::from(code / 64)] |= 1 << (code % 64);
         let attrs = &mut result.attrs;

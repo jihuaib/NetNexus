@@ -10,7 +10,7 @@
                     <nn-input
                         v-model:value="connectForm.host"
                         placeholder="127.0.0.1"
-                        :disabled="isConnected"
+                        :disabled="isOpen"
                         style="width: 160px"
                         @press-enter="connect"
                     />
@@ -20,7 +20,7 @@
                         v-model:value="connectForm.port"
                         :min="1"
                         :max="65535"
-                        :disabled="isConnected"
+                        :disabled="isOpen"
                         placeholder="179"
                         style="width: 110px"
                     />
@@ -31,14 +31,12 @@
                         :min="1000"
                         :max="600000"
                         :step="1000"
-                        :disabled="isConnected"
+                        :disabled="isOpen"
                         style="width: 120px"
                     />
                 </nn-form-item>
                 <nn-form-item>
-                    <nn-button v-if="!isConnected" type="primary" :loading="connecting" @click="connect">
-                        建立连接
-                    </nn-button>
+                    <nn-button v-if="!isOpen" type="primary" :loading="connecting" @click="connect">建立连接</nn-button>
                     <nn-button v-else danger @click="disconnect">结束连接</nn-button>
                 </nn-form-item>
             </nn-form>
@@ -97,7 +95,8 @@
 </template>
 
 <script setup>
-    import { ref, reactive, computed, nextTick, onActivated, onDeactivated } from 'vue';
+    import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue';
+    import { useToolsPlatform } from '../../platform/tools';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
     import { TCP_TOOL_STATE, TCP_TOOL_STATE_NAME, TCP_TOOL_EVT_TYPES, TCP_TOOL_ENCODING } from '../../const/toolsConst';
@@ -106,6 +105,7 @@
         name: 'TcpTool'
     });
 
+    const { session, toolsApi } = useToolsPlatform();
     const PAGE_ID = 'tools-tcp-tool';
 
     const connectForm = reactive({
@@ -129,6 +129,7 @@
 
     const isConnected = computed(() => conn.value && conn.value.state === TCP_TOOL_STATE.CONNECTED);
 
+    const isOpen = computed(() => isConnected.value || conn.value?.state === TCP_TOOL_STATE.CONNECTING);
     const stateName = computed(() => (conn.value ? TCP_TOOL_STATE_NAME[conn.value.state] : '未连接'));
 
     const stateColor = computed(() => {
@@ -170,21 +171,23 @@
         });
     };
 
+    let logSize = 0;
     const addLog = (type, tag, text) => {
         logs.value.push({ type, tag, text, time: nowTime() });
-        if (logs.value.length > 1000) {
-            logs.value.splice(0, logs.value.length - 1000);
+        logSize += text.length;
+        while (logs.value.length > 1000 || (logs.value.length > 1 && logSize > 4 * 1024 * 1024)) {
+            logSize -= logs.value.shift().text.length;
         }
         scrollToBottom();
     };
 
     const connect = async () => {
-        if (isConnected.value) {
+        if (isOpen.value || connecting.value) {
             return;
         }
         connecting.value = true;
         try {
-            const result = await window.toolsApi.tcpConnect({
+            const result = await toolsApi.tcpConnect({
                 host: connectForm.host,
                 port: connectForm.port,
                 timeout: connectForm.timeout
@@ -193,6 +196,8 @@
                 notify.error(result.msg || '连接失败');
                 return;
             }
+            // Rust publishes a sequenced initial state even when WS delivery precedes this response.
+            if (session) return;
             const { id, host, port } = result.data;
             conn.value = {
                 id,
@@ -217,7 +222,7 @@
         }
         sending.value = true;
         try {
-            const result = await window.toolsApi.tcpSend({
+            const result = await toolsApi.tcpSend({
                 id: conn.value.id,
                 data: sendForm.data,
                 encoding: sendForm.encoding
@@ -226,7 +231,8 @@
                 notify.error(result.msg || '发送失败');
                 return;
             }
-            conn.value.bytesSent += result.data.length;
+            if (conn.value?.id !== result.data.id) return;
+            conn.value.bytesSent = Math.max(conn.value.bytesSent, result.data.bytesSent);
             addLog('send', '发送', formatSent(result.data.length));
         } catch (error) {
             notify.error('发送失败: ' + error.message);
@@ -247,26 +253,37 @@
             return;
         }
         try {
-            await window.toolsApi.tcpClose({ id: conn.value.id });
+            const result = await toolsApi.tcpClose({ id: conn.value.id });
+            if (result.status !== 'success') notify.error(result.msg || '关闭失败');
         } catch (error) {
             notify.error('结束连接失败: ' + error.message);
         }
     };
 
     const clearLogs = () => {
+        logSize = 0;
         logs.value = [];
     };
 
     const handleStateChange = data => {
-        if (!conn.value || data.id !== conn.value.id) {
+        if (!data) {
+            conn.value = null;
             return;
         }
-        conn.value.state = data.state;
-        conn.value.bytesSent = data.bytesSent;
-        conn.value.bytesReceived = data.bytesReceived;
+        const previous = conn.value?.id === data.id ? conn.value.state : null;
+        if (!previous) {
+            if (!session) return;
+            connectForm.host = data.host;
+            connectForm.port = data.port;
+            connectForm.timeout = data.timeout;
+            addLog('info', '连接', `正在连接 ${data.host}:${data.port}`);
+        }
+        conn.value = { ...data };
+        if (previous === data.state) return;
         if (data.state === TCP_TOOL_STATE.ERROR) {
             addLog('error', '错误', data.message || '连接错误');
         } else if (data.state === TCP_TOOL_STATE.CLOSED) {
+            if (data.lastError && previous !== TCP_TOOL_STATE.ERROR) addLog('error', '错误', data.lastError);
             addLog('info', '关闭', '连接已关闭');
         } else if (data.state === TCP_TOOL_STATE.CONNECTED) {
             addLog('info', '已连接', `${data.remoteAddress || ''}:${data.remotePort || ''}`);
@@ -277,17 +294,18 @@
         if (!conn.value || data.id !== conn.value.id) {
             return;
         }
-        conn.value.bytesReceived = data.totalReceived;
+        conn.value.bytesReceived = Math.max(conn.value.bytesReceived, data.totalReceived);
         const body = showText.value ? `${data.dataHex}  |  ${data.dataText}` : data.dataHex;
         addLog('recv', '接收', `${data.length} 字节: ${body}`);
     };
 
-    onActivated(() => {
+    onMounted(() => {
+        if (session) handleStateChange(session.sockets.current.tcp);
         EventBus.on(TCP_TOOL_EVT_TYPES.STATE_CHANGE, PAGE_ID, handleStateChange);
         EventBus.on(TCP_TOOL_EVT_TYPES.DATA, PAGE_ID, handleData);
     });
 
-    onDeactivated(() => {
+    onUnmounted(() => {
         EventBus.off(TCP_TOOL_EVT_TYPES.STATE_CHANGE, PAGE_ID);
         EventBus.off(TCP_TOOL_EVT_TYPES.DATA, PAGE_ID);
     });

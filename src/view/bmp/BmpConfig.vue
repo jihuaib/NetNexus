@@ -35,7 +35,7 @@
                         </nn-row>
                         <nn-row>
                             <nn-col :span="24">
-                                <nn-form-item :label="rustSession ? '并发解码数' : '处理线程数'" name="threadCount">
+                                <nn-form-item label="处理线程数" name="threadCount">
                                     <nn-tooltip
                                         :title="validationErrors.threadCount"
                                         :open="!!validationErrors.threadCount"
@@ -50,10 +50,7 @@
                                             :status="validationErrors.threadCount ? 'error' : ''"
                                         />
                                     </nn-tooltip>
-                                    <div v-if="rustSession" class="nn-helper-text">
-                                        同时解码 BMP 报文的任务上限。写入 SQLite 时按顺序提交，保存后下次启动生效。
-                                    </div>
-                                    <div v-else class="nn-helper-text">
+                                    <div class="nn-helper-text">
                                         收发处理与数据库写入各使用此数量的线程，最多同时接入此数量的客户端；超限连接将被拒绝。
                                         保存后下次启动生效。
                                     </div>
@@ -1363,6 +1360,7 @@
     };
 
     const loadClientList = async () => {
+        if (rustSession && !serverRunning.value) return;
         const requestId = ++clientListRequestId;
         try {
             const clientListResult = await window.bmpApi.getClientList();

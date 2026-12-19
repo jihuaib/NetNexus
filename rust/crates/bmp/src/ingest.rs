@@ -1,140 +1,91 @@
-//! One connection owns its negotiated contexts. Only committed changes are
-//! announced, so a monitor can immediately read the affected scope.
+//! The parser owns all wire state. A writer receives a FIFO of decoded frames
+//! for one connection and publishes UI changes only after their transactions commit.
+mod parser;
+
 use crate::{
-    number, refresh, routes,
-    store::{id, invalidate, now},
-    topology as topo, Emit,
+    refresh, routes,
+    store::invalidate,
+    topology as topo,
+    write::{Scope, Writer},
+    Emit,
 };
 use anyhow::{ensure, Context as _, Result};
-use netnexus_bgp_codec::{AddressFamily, Context, Negotiated, Open};
-use netnexus_bmp_codec::{decode_marked_update, Body, Message, Peer, Tlv};
+use netnexus_bgp_codec::{AddressFamily, BgpUpdate, Context};
+use netnexus_bmp_codec::{Peer, Tlv};
+pub(crate) use parser::Parser;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    net::SocketAddr,
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-pub(crate) struct Client {
-    local: SocketAddr,
-    remote: SocketAddr,
-    config: Value,
-    info: Value,
-    profile: Option<Value>,
+#[derive(Default)]
+pub(crate) struct Batch {
+    pub invalid_frames: u64,
     pub dropped_updates: u64,
-    pub diagnostics: std::collections::VecDeque<Value>,
+    pub diagnostics: VecDeque<Value>,
+    open: Option<Value>,
+    operations: Vec<Operation>,
+    termination: Option<Value>,
+}
+
+enum Operation {
+    Up {
+        peer: Peer,
+        families: Vec<AddressFamily>,
+        data: String,
+    },
+    Down(PeerDown),
+    Monitor(Monitor),
+    Statistics {
+        key: String,
+        rib: u8,
+        report: Value,
+    },
+}
+
+struct PeerDown {
+    key: String,
+    loc_rib: bool,
+    notification: bool,
+    reason: u8,
+    data: String,
+    tlvs: String,
+}
+
+// A BMP frame can carry multiple BGP UPDATEs. Keep the frame intact to
+// preserve its savepoint, indexed TLVs and per-frame expansion limit.
+struct Monitor {
+    peer: Peer,
+    peer_data: String,
+    updates: Vec<BgpUpdate>,
+    context: Context,
+    tlvs: Vec<Tlv>,
+    marking: u16,
+}
+
+struct FrameChanges {
+    owners: BTreeSet<String>,
+    routes: BTreeMap<String, (u8, usize)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Client {
+    info: Value,
     src: String,
-    peers: HashMap<String, Negotiated>,
     changes: BTreeMap<String, (u8, usize)>,
     owners: BTreeSet<String>,
 }
 
-fn instance_name(tlvs: &[Tlv], config: &Value) -> Result<Option<String>> {
-    let mut names = BTreeSet::new();
-    for item in tlvs {
-        let kind = item.kind | if item.enterprise.is_some() { 32768 } else { 0 };
-        if config["sourceInstanceTlvType"] != kind {
-            continue;
-        }
-        let Ok(value) = std::str::from_utf8(&item.value) else {
-            continue;
-        };
-        let name = match config["sourceInstanceTemplate"].as_str() {
-            Some("custom") => {
-                let (start, end) = config["sourceInstanceCustomTemplate"]
-                    .as_str()
-                    .and_then(|s| s.split_once("{instance}"))
-                    .context("模板无效")?;
-                value.strip_prefix(start).and_then(|v| v.strip_suffix(end))
-            }
-            Some("fullValue") => Some(value),
-            _ => value.split_once(':').and_then(|(key, val)| {
-                key.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .eq_ignore_ascii_case("bgp instance name")
-                    .then_some(val)
-            }),
-        };
-        if let Some(name) = name
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && !v.chars().any(char::is_control))
-        {
-            names.insert(name.to_owned());
-        }
-    }
-    ensure!(names.len() <= 1, "BMP Initiation 包含冲突的 BGP 实例名称");
-    Ok(names.pop_first())
-}
-
 impl Client {
-    pub fn new(
-        local: SocketAddr,
-        remote: SocketAddr,
-        config: Value,
-        profile: Option<Value>,
-    ) -> Self {
-        Self {
-            local,
-            remote,
-            config,
-            profile,
-            dropped_updates: 0,
-            diagnostics: Default::default(),
-            src: String::new(),
-            info: Value::Null,
-            peers: HashMap::new(),
-            changes: BTreeMap::new(),
-            owners: BTreeSet::new(),
-        }
-    }
-
     pub fn connected(&self) -> bool {
         !self.src.is_empty()
     }
 
-    fn open(&mut self, db: &Connection, version: u8, items: &[Tlv], emit: &Emit) -> Result<()> {
+    fn open(&mut self, db: &Connection, info: Value, emit: &Emit) -> Result<()> {
         ensure!(!self.connected(), "重复 BMP Initiation");
-        let text = |kind| {
-            items
-                .iter()
-                .rev()
-                .find(|t| t.enterprise.is_none() && t.kind == kind)
-                .map(topo::text)
-                .unwrap_or_default()
-        };
-        let name = text(2);
-        let instance = instance_name(items, &self.config)?;
-        let src = id(&json!([self.remote.ip(), name, instance]).to_string());
-        let endpoint = format!(
-            "connection:{}|{}|{}|{}",
-            self.local.ip(),
-            self.local.port(),
-            self.remote.ip(),
-            self.remote.port()
-        );
-        let connection = id(&format!("{endpoint}|{}", chrono::Utc::now()));
-        let mut info = json!({"clientKey":format!("source:{src}"),"connectionKey":endpoint,
-            "persistentSourceId":src,"sourceId":src,"persistentConnectionId":connection,"connectionId":connection,
-            "isOnline":true,"localIp":self.local.ip(),"localPort":self.local.port(),"remoteIp":self.remote.ip(),
-            "remotePort":self.remote.port(),"transport":"tcp","authentication":self.config["authType"],"connectionState":"open",
-            "sysName":name,"sysDesc":text(1),"bgpInstanceName":instance,"bmpVersion":version,
-            "bmpV4TlvDraft":self.config["bmpV4TlvDraft"],"rawTlvs":topo::tlvs(items),"terminationTlvs":[],"receivedAt":now()});
-        if let Some(profile) = self.profile.take() {
-            let prefix = if self.config["authType"] == "tcp-ao" {
-                "tcpAo"
-            } else {
-                "tcpMd5"
-            };
-            for (source, suffix) in [
-                ("id", "ProfileId"),
-                ("name", "ProfileName"),
-                ("peer", "Peer"),
-            ] {
-                info[format!("{prefix}{suffix}")] = profile[source].clone();
-                info[format!("auth{suffix}")] = profile[source].clone();
-            }
-        }
+        let src = info["sourceId"].as_str().context("缺少 BMP 源标识")?;
+        let endpoint = info["connectionKey"]
+            .as_str()
+            .context("缺少 BMP 连接标识")?;
         let tx = db.unchecked_transaction()?;
         let inserted=tx.execute(
             "INSERT INTO clients(src,connection,online,data) VALUES (?1,?2,1,?3)
@@ -143,9 +94,9 @@ impl Client {
             params![src,endpoint,info.to_string()]
         )?;
         ensure!(inserted == 1, "已存在相同 BMP 源的连接");
-        refresh::connect(&tx, &src)?;
+        refresh::connect(&tx, src)?;
         tx.commit()?;
-        self.src = src;
+        self.src = src.to_owned();
         self.info = info;
         emit("bmp:initiation", self.info.clone());
         Ok(())
@@ -158,17 +109,28 @@ impl Client {
         self.info["isOnline"] = json!(false);
         self.info["connectionState"] = json!("closed");
         let tx = db.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE clients SET online=0,data=? WHERE src=?",
-            params![self.info.to_string(), self.src],
+        let closed = tx.execute(
+            "UPDATE clients SET online=0,data=? WHERE src=? AND online=1
+             AND json_extract(data,'$.connectionId')=?",
+            params![
+                self.info.to_string(),
+                self.src,
+                self.info["connectionId"].as_str()
+            ],
         )?;
+        if closed == 0 {
+            // A late close must never mark a replacement session's routes stale.
+            self.src.clear();
+            return Ok(());
+        }
         tx.execute(
             "UPDATE owners SET data=json_set(data,'$.isOnline',json('false')) WHERE src=?",
             [&self.src],
         )?;
-        tx.execute("UPDATE routes SET staleAt=?,reason='bmp-session-close' WHERE staleAt IS NULL AND scope IN (SELECT id FROM scopes WHERE src=?)",params![now(),self.src])?;
+        refresh::mark_stale(&tx, &self.src, None, "bmp-session-close")?;
         refresh::disconnect(&tx, &self.src)?;
         tx.commit()?;
+        self.src.clear();
         emit("bmp:termination", self.info.clone());
         invalidate(emit);
         Ok(())
@@ -188,49 +150,41 @@ impl Client {
         Ok(())
     }
 
-    pub fn apply(&mut self, db: &Connection, message: Message, emit: &Emit) -> Result<bool> {
-        let version = message.version;
-        if let Body::Initiation(items) = message.body {
-            self.open(db, version, &items, emit)?;
-            return Ok(false);
+    pub fn apply(&mut self, db: &Connection, batch: Batch, emit: &Emit) -> Result<bool> {
+        if let Some(info) = batch.open {
+            self.open(db, info, emit)?;
         }
-        if !self.connected() {
-            self.open(db, version, &[], emit)?;
+        ensure!(self.connected(), "BMP 连接未建立");
+        let mut pending = batch.operations.into_iter().peekable();
+        while let Some(first) = pending.next() {
+            match first {
+                Operation::Monitor(frame) => {
+                    let following = std::iter::from_fn(|| {
+                        match pending.next_if(|op| matches!(op, Operation::Monitor(_))) {
+                            Some(Operation::Monitor(frame)) => Some(frame),
+                            _ => None,
+                        }
+                    });
+                    self.monitor_batch(db, std::iter::once(frame).chain(following))?;
+                }
+                Operation::Up {
+                    peer,
+                    families,
+                    data,
+                } => self.establish(db, &peer, &families, &data)?,
+                Operation::Down(down) => self.peer_down(db, down)?,
+                Operation::Statistics { key, rib, report } => {
+                    db.execute(
+                        "INSERT OR REPLACE INTO statistics(src,owner,rib,data) VALUES(?,?,?,?)",
+                        params![self.src, key, rib, report.to_string()],
+                    )?;
+                    topo::event(emit, &self.info, "bmp:statisticsReport", report);
+                }
+            }
         }
-        if let Body::Termination(items) = message.body {
-            self.info["terminationTlvs"] = topo::tlvs(&items);
+        if let Some(tlvs) = batch.termination {
+            self.info["terminationTlvs"] = tlvs;
             return Ok(true);
-        }
-        let Some(peer) = message.peer else {
-            return Ok(false);
-        };
-        match message.body {
-            Body::PeerUp {
-                local_address,
-                local_port,
-                remote_port,
-                sent,
-                received,
-                tlvs,
-            } => {
-                let mut data = topo::peer_info(&peer);
-                data["localIp"] = json!(local_address);
-                data["localPort"] = json!(local_port);
-                data["remotePort"] = json!(remote_port);
-                data["peerUpTlvs"] = topo::tlvs(&tlvs);
-                data["vrfTableNames"] = json!(tlvs
-                    .iter()
-                    .filter(|t| t.kind == 3 && t.enterprise.is_none())
-                    .map(topo::text)
-                    .collect::<Vec<_>>());
-                self.establish(db, &peer, sent, received, data)?;
-            }
-            Body::PeerDown { reason, data } => {
-                self.peer_down(db, &peer, reason, &data, &message.tlvs)?
-            }
-            Body::RouteMonitoring { messages, tlvs } => self.monitor(db, &peer, messages, &tlvs)?,
-            Body::Statistics(items) => self.statistics(db, &peer, &items, &message.tlvs, emit)?,
-            _ => {}
         }
         Ok(false)
     }
@@ -239,84 +193,44 @@ impl Client {
         &mut self,
         db: &Connection,
         peer: &Peer,
-        mut sent: Open,
-        mut received: Open,
-        mut data: Value,
+        families: &[AddressFamily],
+        data: &str,
     ) -> Result<()> {
-        if peer.peer_type == 3 {
-            // RFC 9069 fabricated OPENs can declare a Loc-RIB family
-            // solely by an Add-Path tuple, including empty tables.
-            for open in [&mut sent, &mut received] {
-                for (af, _) in &open.add_path {
-                    if !open.families.contains(af) {
-                        open.families.push(*af);
-                    }
-                }
-            }
-        }
-        data["recvAddressFamilies"] = json!(received.families);
-        data["sendAddressFamilies"] = json!(sent.families);
-        let mut negotiated = sent.negotiate(&received);
-        if peer.peer_type == 3 {
-            for &(af, mode) in &sent.add_path {
-                if mode != 0
-                    && received.add_path.contains(&(af, mode))
-                    && !negotiated.receive.add_path.contains(&af)
-                {
-                    negotiated.receive.add_path.push(af);
-                }
-            }
-        }
-        for af in &negotiated.families {
-            let name = af.app_id().to_string();
-            let receive = negotiated.receive.add_path.contains(af);
-            let send = negotiated.send.add_path.contains(af);
-            data["addPathReceiveMap"][&name] = json!(receive);
-            data["addPathSendMap"][&name] = json!(send);
-            data["addPathMap"][&name] = json!(receive || send);
-        }
-        for (direction, open) in [("recvAddPathMap", &received), ("sendAddPathMap", &sent)] {
-            for (af, mode) in &open.add_path {
-                data[direction][format!("{}|{}", af.afi, af.safi)] = json!(mode);
-            }
-        }
+        let mut owners = BTreeSet::new();
+        let mut changes = BTreeMap::new();
         let tx = db.unchecked_transaction()?;
-        for af in &negotiated.families {
+        for af in families {
             let owner = topo::owner(peer, *af);
             tx.execute("INSERT INTO owners VALUES(?,?,?,?) ON CONFLICT(src,owner) DO UPDATE SET data=excluded.data",
-                        params![self.src,owner,peer.peer_type==3,data.to_string()])?;
+                        params![self.src,owner,peer.peer_type==3,data])?;
             let (scope, created) = topo::ensure_scope(&tx, &self.src, peer, *af)?;
             if !created {
                 refresh::start(&tx, &scope, true)?;
-                let count=tx.execute(
-                            "UPDATE routes SET staleAt=?,reason='peer-up' WHERE scope=? AND staleAt IS NULL",
-                            params![now(),scope]
-                        )?;
+                let count = refresh::mark_stale(&tx, &self.src, Some(&scope), "peer-up")?;
                 if count > 0 {
-                    self.changes.insert(scope, (2, count));
+                    changes.insert(scope, (2, count));
                 }
             }
-            self.owners.insert(owner);
+            owners.insert(owner);
         }
         tx.commit()?;
-        self.peers.insert(topo::key(peer), negotiated);
+        self.owners.extend(owners);
+        self.changes.extend(changes);
+
         Ok(())
     }
 
-    fn peer_down(
-        &mut self,
-        db: &Connection,
-        peer: &Peer,
-        reason: u8,
-        data: &[u8],
-        trailers: &[Tlv],
-    ) -> Result<()> {
-        let key = topo::key(peer);
-        let notification = matches!(reason, 1 | 3)
-            && matches!(
-                netnexus_bgp_codec::decode_message(data, &Context::default()),
-                Ok(netnexus_bgp_codec::Message::Notification { .. })
-            );
+    fn peer_down(&mut self, db: &Connection, down: PeerDown) -> Result<()> {
+        let PeerDown {
+            key,
+            loc_rib,
+            notification,
+            reason,
+            data,
+            tlvs,
+        } = down;
+        let mut owners = BTreeSet::new();
+        let mut changes = BTreeMap::new();
         let tx = db.unchecked_transaction()?;
         let mut st = tx.prepare(
             "SELECT id,owner FROM scopes WHERE src=? AND (owner=? OR (rib=0 AND owner LIKE ?))",
@@ -325,258 +239,134 @@ impl Client {
         while let Some(row) = rows.next()? {
             let scope: String = row.get(0)?;
             let owner: String = row.get(1)?;
-            let reason_text = if peer.peer_type == 3 {
+            let reason_text = if loc_rib {
                 "loc-rib-peer-down"
             } else {
                 "peer-down"
             };
             refresh::down(&tx, &scope, reason_text)?;
-            let count = if notification && peer.peer_type != 3 {
-                tx.execute("DELETE FROM routes WHERE scope=?", [&scope])?
-            } else {
+            let count = if notification && !loc_rib {
                 tx.execute(
-                    "UPDATE routes SET staleAt=?,reason=?
-                     WHERE scope=? AND staleAt IS NULL",
-                    params![now(), reason_text, scope],
+                    "DELETE FROM routes WHERE scope=(SELECT seq FROM scopes WHERE id=?)",
+                    [&scope],
                 )?
+            } else {
+                refresh::mark_stale(&tx, &self.src, Some(&scope), reason_text)?
             };
             tx.execute(
                 "UPDATE owners SET data=json_set(data,'$.isOnline',json('false'),
                             '$.peerDownReason',?,'$.peerDownData',?,'$.peerDownTlvs',json(?))
                             WHERE src=? AND owner=?",
-                params![
-                    reason,
-                    topo::hex(data),
-                    topo::tlvs(trailers).to_string(),
-                    self.src,
-                    owner
-                ],
+                params![reason, data, tlvs, self.src, owner],
             )?;
-            self.owners.insert(owner);
-            self.changes
-                .insert(scope, (if notification { 0 } else { 2 }, count));
+            owners.insert(owner);
+            changes.insert(scope, (if notification { 0 } else { 2 }, count));
         }
         drop(rows);
         drop(st);
+        refresh::collect(&tx)?;
         tx.commit()?;
-        self.peers.remove(&key);
+        self.owners.extend(owners);
+        self.changes.extend(changes);
+
         Ok(())
     }
 
-    fn monitor(
+    // Each read is already bounded by read_batch. Coalesce adjacent monitoring
+    // frames only, keeping peer events and session boundaries in wire order.
+    fn monitor_batch(
         &mut self,
         db: &Connection,
-        peer: &Peer,
-        messages: Vec<Vec<u8>>,
-        tlvs: &[Tlv],
+        frames: impl Iterator<Item = Monitor>,
     ) -> Result<()> {
-        let mut context = self
-            .peers
-            .get(&topo::key(peer))
-            .map(|c| {
-                if peer.peer_type != 3 && peer.flags & 0x10 != 0 {
-                    &c.send
-                } else {
-                    &c.receive
+        let mut tx = db.unchecked_transaction()?;
+        let mut committed = Vec::new();
+        let mut result = Ok(());
+        for frame in frames {
+            let point = tx.savepoint()?;
+            match self.monitor(&point, frame) {
+                Ok(changes) => {
+                    point.commit()?;
+                    committed.push(changes);
                 }
-            })
-            .cloned()
-            .unwrap_or_default();
-        if peer.peer_type != 3 && peer.flags & 0x20 != 0 {
-            context.four_octet_asns = false;
-        }
-        let stateless = if self.config["bmpV4TlvDraft"] == 20 {
-            6
-        } else {
-            1
-        };
-        for t in tlvs
-            .iter()
-            .filter(|t| t.kind == stateless && t.enterprise.is_none())
-        {
-            if let Ok(open) = Open::decode_capabilities(&t.value) {
-                for (af, mode) in open.add_path {
-                    context.add_path.retain(|f| *f != af);
-                    if mode != 0 {
-                        context.add_path.push(af);
-                    }
+                Err(error) => {
+                    // Roll back this frame but commit all preceding good frames.
+                    point.finish()?;
+                    result = Err(error);
+                    break;
                 }
             }
         }
-        let tx = db.unchecked_transaction()?;
-        // Bound the work when one frame repeats a large attribute block
-        // or a set of indexed TLVs across many small NLRIs.
-        let mut remaining = 64 * 1024 * 1024usize;
-        for message in messages {
-            let marking = number(&self.config["pathMarkingTlvType"]).unwrap_or(8) as u16;
-            let update = match decode_marked_update(&message, &context, tlvs, marking) {
-                Ok(update) => update,
-                Err(error) => {
-                    self.dropped_updates += 1;
-                    // Invalid NLRI are packet diagnostics, never RIB entries.
-                    // Retain a bounded sample in memory without retaining packets.
-                    if let Some(missing) = error.downcast_ref::<netnexus_bgp_codec::MissingLabel>()
-                    {
-                        if self.diagnostics.len() >= 32 {
-                            self.diagnostics.pop_front();
-                        }
-                        self.diagnostics.push_back(json!({
-                            "valid":false,"receivedAt":now(),"sourceId":self.src,"peerType":peer.peer_type,
-                            "afi":missing.family.afi,"safi":missing.family.safi,
-                            "ip":missing.prefix.0,"mask":missing.prefix.1,"pathId":missing.path_id,
-                            "parseStatus":2,"errors":[error.to_string()]
-                        }));
-                    }
-                    continue;
-                }
-            };
+        refresh::collect(&tx)?;
+        tx.commit()?;
+        for frame in committed {
+            self.owners.extend(frame.owners);
+            for (scope, (kind, count)) in frame.routes {
+                self.changes.entry(scope).or_insert((kind, 0)).1 += count;
+            }
+        }
+        result
+    }
+
+    fn monitor(&self, tx: &Connection, frame: Monitor) -> Result<FrameChanges> {
+        let Monitor {
+            peer,
+            peer_data,
+            updates,
+            context,
+            tlvs,
+            marking,
+        } = frame;
+        let mut owners = BTreeSet::new();
+        let mut changes = BTreeMap::new();
+        let mut writer = Writer::new(tx)?;
+        for update in updates {
             let mut scopes = HashMap::new();
-            let mut scope = |af: AddressFamily| -> Result<String> {
+            let mut scope = |af: AddressFamily| -> Result<Scope> {
                 if let Some(s) = scopes.get(&af) {
-                    return Ok(String::clone(s));
+                    return Ok(Scope::clone(s));
                 }
-                let owner = topo::owner(peer, af);
-                let data = topo::peer_info(peer);
+                let owner = topo::owner(&peer, af);
                 let changed = tx
                     .prepare_cached(
                         "INSERT INTO owners VALUES(?,?,?,?) ON CONFLICT(src,owner)
                              DO UPDATE SET data=json_set(data,'$.isOnline',json('true'))
                              WHERE json_extract(data,'$.isOnline')=0",
                     )?
-                    .execute(params![
-                        self.src,
-                        owner,
-                        peer.peer_type == 3,
-                        data.to_string()
-                    ])?;
-                let (s, added) = topo::ensure_scope(&tx, &self.src, peer, af)?;
+                    .execute(params![self.src, owner, peer.peer_type == 3, peer_data])?;
+                let (s, added) = topo::ensure_scope(tx, &self.src, &peer, af)?;
                 if !added {
-                    refresh::start(&tx, &s, false)?;
+                    refresh::start(tx, &s, false)?;
                 }
                 if added || changed > 0 {
-                    self.owners.insert(owner);
+                    owners.insert(owner);
                 }
+                let s = Scope::load(tx, s)?;
                 scopes.insert(af, s.clone());
                 Ok(s)
             };
-            let attrs = routes::attributes(&update.attributes);
             for nlri in &update.withdrawn {
                 let s = scope(nlri.family)?;
                 tx.prepare_cached("DELETE FROM routes WHERE scope=? AND key=?")?
-                    .execute(params![s, routes::key(nlri)])?;
-                self.changes.entry(s).or_insert((0, 0)).1 += 1;
+                    .execute(params![s.seq, routes::key(nlri)])?;
+                changes.entry(s.id).or_insert((0, 0)).1 += 1;
             }
-            for (index, nlri) in update.announced.iter().enumerate() {
-                let s = scope(nlri.family)?;
-                let mut route = routes::record(nlri, &attrs, tlvs, index + 1, marking);
-                if nlri.path_id.is_some() && !context.add_path.contains(&nlri.family) {
-                    route["parseStatus"] = json!(1);
-                    route["parseWarnings"] = json!(["Add-Path inferred from Path Marking"]);
-                }
-                if nlri.family != AddressFamily::IPV4_UNICAST && update.mp_next_hop.is_some() {
-                    route["nextHop"] = json!(update.mp_next_hop);
-                }
-                let serialized = route.to_string();
-                remaining = remaining
-                    .checked_sub(serialized.len())
-                    .context("BMP 路由批次超出限制")?;
-                tx.prepare_cached(
-                            "INSERT INTO routes(scope,key,prefix,data) VALUES(?,?,?,?)
-                             ON CONFLICT(scope,key) DO UPDATE SET data=excluded.data,staleAt=NULL,reason=NULL"
-                        )?.execute(params![s,route["routeKey"].as_str(),route["displayPrefix"].as_str(),serialized])?;
-                self.changes.entry(s).or_insert((1, 0)).1 += 1;
-            }
+            writer.announce(&update, &context, &tlvs, marking, |af, count| {
+                let s = scope(af)?;
+                changes.entry(s.id.clone()).or_insert((1, 0)).1 += count;
+                Ok(s)
+            })?;
             if let Some(af) = update.eor {
                 let s = scope(af)?;
-                let count = refresh::end(&tx, &s)?;
+                let count = refresh::end(tx, &s.id)?;
                 if count > 0 {
-                    self.changes.insert(s, (0, count));
+                    changes.insert(s.id, (0, count));
                 }
             }
         }
-        tx.commit()?;
-        Ok(())
+        Ok(FrameChanges {
+            owners,
+            routes: changes,
+        })
     }
-
-    fn statistics(
-        &self,
-        db: &Connection,
-        peer: &Peer,
-        items: &[Tlv],
-        outer: &[Tlv],
-        emit: &Emit,
-    ) -> Result<()> {
-        let mut groups = BTreeMap::<u8, Vec<Value>>::new();
-        for item in items {
-            let rib = if peer.peer_type == 3 {
-                0
-            } else {
-                match item.kind {
-                    14 | 16 => 4,
-                    15 | 17 => 5,
-                    18 | 19 => 1,
-                    20 | 21 => 2,
-                    _ => topo::rib(peer),
-                }
-            };
-            let bytes = &item.value;
-            let mut stat = json!({"type":item.kind,"typeName":counter_name(item.kind),"valueHex":topo::hex(bytes),"afi":null,"safi":null});
-            let raw = if bytes.len() == 11 {
-                stat["afi"] = json!(u16::from_be_bytes([bytes[0], bytes[1]]));
-                stat["safi"] = json!(bytes[2]);
-                &bytes[3..]
-            } else {
-                bytes.as_slice()
-            };
-            let count = raw
-                .iter()
-                .take(8)
-                .fold(0u64, |sum, b| sum << 8 | u64::from(*b));
-            stat["value"] = if count > 9007199254740991 {
-                json!(count.to_string())
-            } else {
-                json!(count)
-            };
-            groups.entry(rib).or_default().push(stat);
-        }
-        for (rib, stats) in groups {
-            let mut report = json!({"statistics":stats,"updatedAt":now(),"ribType":topo::rib_value(rib),
-                "sessionFlags":peer.flags,"rawSessionFlags":peer.raw_flags,"effectiveSessionFlags":peer.flags,"tlvs":topo::tlvs(outer)});
-            report[if rib == 0 { "instance" } else { "session" }] = topo::peer_info(peer);
-            db.execute(
-                "INSERT OR REPLACE INTO statistics(src,owner,rib,data) VALUES(?,?,?,?)",
-                params![self.src, topo::key(peer), rib, report.to_string()],
-            )?;
-            topo::event(emit, &self.info, "bmp:statisticsReport", report);
-        }
-        Ok(())
-    }
-}
-
-fn counter_name(kind: u16) -> &'static str {
-    const NAMES: [&str; 22] = [
-        "拒绝的前缀数",
-        "重复的前缀通告数",
-        "重复的撤销数",
-        "因 Cluster List 无效的更新数",
-        "因 AS Path 环路无效的更新数",
-        "因 Originator ID 无效的更新数",
-        "因 AS Confed 环路无效的更新数",
-        "Adj-RIB-In 中的路由数",
-        "Loc-RIB 中的路由数",
-        "每 AFI/SAFI Adj-RIB-In 中的路由数",
-        "每 AFI/SAFI Loc-RIB 中的路由数",
-        "被视为撤销的更新数",
-        "被视为撤销的前缀数",
-        "重复的更新消息数",
-        "Pre-Policy Adj-RIB-Out 中的路由数",
-        "Post-Policy Adj-RIB-Out 中的路由数",
-        "每 AFI/SAFI Pre-Policy Adj-RIB-Out 中的路由数",
-        "每 AFI/SAFI Post-Policy Adj-RIB-Out 中的路由数",
-        "Pre-Policy Adj-RIB-In 中的路由数",
-        "每 AFI/SAFI Pre-Policy Adj-RIB-In 中的路由数",
-        "Post-Policy Adj-RIB-In 中的路由数",
-        "每 AFI/SAFI Post-Policy Adj-RIB-In 中的路由数",
-    ];
-    NAMES.get(kind as usize).copied().unwrap_or("Unknown")
 }

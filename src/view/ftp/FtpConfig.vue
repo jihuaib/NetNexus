@@ -13,6 +13,8 @@
                                     >
                                         <nn-input
                                             v-model:value="ftpConfig.port"
+                                            aria-label="服务器端口"
+                                            :disabled="lockConfig"
                                             :status="validationFtpConfigErrors.port ? 'error' : ''"
                                         />
                                     </nn-tooltip>
@@ -24,12 +26,18 @@
                                 <nn-button
                                     type="primary"
                                     :loading="serverLoading"
-                                    :disabled="serverRunning"
+                                    :disabled="serverRunning || unavailable || configPending"
                                     @click="startFtp"
                                 >
                                     启动服务器
                                 </nn-button>
-                                <nn-button type="primary" danger :disabled="!serverRunning" @click="stopFtp">
+                                <nn-button
+                                    type="primary"
+                                    danger
+                                    :loading="stopping"
+                                    :disabled="!serverRunning || unavailable"
+                                    @click="stopFtp"
+                                >
                                     停止服务器
                                 </nn-button>
                             </nn-space>
@@ -51,17 +59,11 @@
                                         :title="validationFtpUserErrors.rootDir"
                                         :open="!!validationFtpUserErrors.rootDir"
                                     >
-                                        <nn-input-group compact>
-                                            <nn-input
-                                                v-model:value="ftpUserConfig.rootDir"
-                                                :status="validationFtpUserErrors.rootDir ? 'error' : ''"
-                                                style="width: calc(100% - 40px)"
-                                                readonly
-                                            />
-                                            <nn-button type="primary" @click="selectDirectory">
-                                                <folder-outlined />
-                                            </nn-button>
-                                        </nn-input-group>
+                                        <TransferDirectory
+                                            v-model:value="ftpUserConfig.rootDir"
+                                            :status="validationFtpUserErrors.rootDir ? 'error' : ''"
+                                            :disabled="lockUser"
+                                        />
                                     </nn-tooltip>
                                 </nn-form-item>
                             </nn-col>
@@ -73,6 +75,8 @@
                                     >
                                         <nn-input
                                             v-model:value="ftpUserConfig.username"
+                                            aria-label="用户名"
+                                            :disabled="lockUser"
                                             :status="validationFtpUserErrors.username ? 'error' : ''"
                                         />
                                     </nn-tooltip>
@@ -86,6 +90,9 @@
                                     >
                                         <nn-input-password
                                             v-model:value="ftpUserConfig.password"
+                                            aria-label="密码"
+                                            :disabled="lockUser"
+                                            :placeholder="savedLogin ? '留空使用已保存密码' : ''"
                                             :status="validationFtpUserErrors.password ? 'error' : ''"
                                         />
                                     </nn-tooltip>
@@ -94,8 +101,10 @@
                         </nn-row>
                         <nn-form-item :wrapper-col="{ offset: 10, span: 20 }">
                             <nn-space>
-                                <nn-button type="primary" @click="addUser">添加用户</nn-button>
-                                <nn-button type="default" @click="showUserList">用户列表</nn-button>
+                                <nn-button type="primary" :disabled="lockUser" @click="addUser">添加用户</nn-button>
+                                <nn-button type="default" :disabled="lockUser" @click="showUserList">
+                                    用户列表
+                                </nn-button>
                             </nn-space>
                         </nn-form-item>
                     </nn-form>
@@ -111,7 +120,7 @@
                         <nn-table
                             :columns="clientColumns"
                             :data-source="clientList"
-                            :row-key="record => `${record.remoteIp}|${record.remotePort}`"
+                            :row-key="clientKey"
                             :pagination="{
                                 pageSize: 20,
                                 showSizeChanger: false,
@@ -133,6 +142,18 @@
             </nn-col>
         </nn-row>
 
+        <nn-modal v-model:open="clientDetailsVisible" title="FTP客户端详情" :footer="null">
+            <nn-descriptions v-if="selectedClient" :column="1" bordered size="small">
+                <nn-descriptions-item label="客户端IP">{{ selectedClient.remoteIp }}</nn-descriptions-item>
+                <nn-descriptions-item label="客户端端口">{{ selectedClient.remotePort }}</nn-descriptions-item>
+                <nn-descriptions-item label="本地IP">{{ selectedClient.localIp }}</nn-descriptions-item>
+                <nn-descriptions-item label="本地端口">{{ selectedClient.localPort }}</nn-descriptions-item>
+                <nn-descriptions-item label="用户名">{{ selectedClient.username }}</nn-descriptions-item>
+                <nn-descriptions-item label="状态">{{ selectedClient.status }}</nn-descriptions-item>
+                <nn-descriptions-item label="连接时间">{{ selectedClient.connectedTime }}</nn-descriptions-item>
+            </nn-descriptions>
+        </nn-modal>
+
         <!-- 用户列表弹窗 -->
         <nn-modal
             v-model:open="userListModalVisible"
@@ -145,6 +166,7 @@
                 <nn-table
                     :columns="userListColumns"
                     :data-source="userList"
+                    row-key="username"
                     :pagination="{
                         pageSize: 20,
                         showSizeChanger: false,
@@ -156,7 +178,9 @@
                 >
                     <template #bodyCell="{ column, record, index }">
                         <template v-if="column.key === 'password'">
+                            <span v-if="session">已保存</span>
                             <span
+                                v-else
                                 :title="passwordVisibility[index] ? '点击隐藏密码' : '点击显示密码'"
                                 @click="togglePasswordVisibility(index)"
                             >
@@ -178,9 +202,10 @@
 </template>
 
 <script setup>
-    import { ref, onMounted, onActivated, onDeactivated } from 'vue';
+    import { ref, computed, onActivated, onDeactivated } from 'vue';
     import { notify } from '../../utils/notify';
-    import { FolderOutlined } from 'netnexus-ui/icons';
+    import TransferDirectory from '../../components/TransferDirectory.vue';
+    import { useTransferPlatform, useTransferRuntime, useTransferList } from '../../platform/transfer';
     import {
         FormValidator,
         createFtpConfigValidationRules,
@@ -206,11 +231,24 @@
         password: DEFAULT_VALUES.DEFAULT_FTP_PASSWORD
     });
 
-    const serverLoading = ref(false);
+    const { session, ftpApi } = useTransferPlatform();
+    const configPending = ref(true);
     const serverRunning = ref(false);
+    const userList = ref([]);
+    const savedLogin = computed(() =>
+        Boolean(
+            session &&
+                userList.value.some(
+                    user =>
+                        user.username === ftpUserConfig.value.username && user.rootDir === ftpUserConfig.value.rootDir
+                )
+        )
+    );
+    const lockUser = computed(() => Boolean(session && (configPending.value || unavailable.value)));
+    const lockConfig = computed(() => Boolean(session && (lockUser.value || serverRunning.value)));
 
     // 客户端列表
-    const clientList = ref([]);
+    const clientKey = row => [row.localIp, row.localPort, row.remoteIp, row.remotePort].join('|');
     const clientColumns = [
         {
             title: '客户端IP',
@@ -271,28 +309,28 @@
             return;
         }
 
-        hasErrors = validatorFtpUser.validate(ftpUserConfig.value);
+        hasErrors = !savedLogin.value && validatorFtpUser.validate(ftpUserConfig.value);
         if (hasErrors) {
             notify.error('请检查配置信息是否正确');
             return;
         }
 
         try {
+            serverLoading.value = true;
             const ftpConfigPayload = JSON.parse(JSON.stringify(ftpConfig.value));
-            const saveResult = await window.ftpApi.saveFtpConfig(ftpConfigPayload);
+            const ftpUserConfigPayload = JSON.parse(JSON.stringify(ftpUserConfig.value));
+            const saveResult = await ftpApi.saveFtpConfig(ftpConfigPayload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-
-            const ftpUserConfigPayload = JSON.parse(JSON.stringify(ftpUserConfig.value));
-            const result = await window.ftpApi.startFtp(ftpConfigPayload, ftpUserConfigPayload);
+            const result = await ftpApi.startFtp(ftpConfigPayload, ftpUserConfigPayload);
 
             if (result.status === 'success') {
                 notify.success('FTP服务器启动成功');
                 serverRunning.value = true;
+                if (session) ftpUserConfig.value.password = '';
             } else {
                 notify.error(result.msg || 'FTP服务器启动失败');
             }
@@ -317,7 +355,8 @@
 
     const stopFtp = async () => {
         try {
-            const result = await window.ftpApi.stopFtp();
+            stopping.value = true;
+            const result = await ftpApi.stopFtp();
 
             if (result.status === 'success') {
                 notify.success('FTP服务器停止成功');
@@ -328,86 +367,90 @@
             }
         } catch (error) {
             notify.error(`FTP服务器停止出错: ${error.message}`);
+        } finally {
+            stopping.value = false;
         }
     };
 
     const onFtpEvt = result => {
-        if (result.status === 'success') {
-            const data = result.data;
-            if (data.type === FTP_SUB_EVT_TYPES.FTP_SUB_EVT_CONNCET) {
-                if (data.opType === 'add') {
-                    clientList.value = [...clientList.value, data.data];
-                } else if (data.opType === 'remove') {
-                    // 断开连接
-                    clientList.value = clientList.value.filter(
-                        client =>
-                            !(client.remoteIp === data.data.remoteIp && client.remotePort === data.data.remotePort)
-                    );
-                } else if (data.event === 'update') {
-                    // 更新客户端状态
-                    const index = clientList.value.findIndex(
-                        client => client.remoteIp === data.data.remoteIp && client.remotePort === data.data.remotePort
-                    );
-
-                    if (index !== -1) {
-                        const newList = [...clientList.value];
-                        newList[index] = data.data;
-                        clientList.value = newList;
-                    }
-                }
-            }
+        if (result.status !== 'success') return;
+        const { type, opType, event, data } = result.data;
+        if (type === FTP_SUB_EVT_TYPES.SERVER_STATUS && data.status === 'stopped') {
+            clientList.value = [];
+        }
+        if (type !== FTP_SUB_EVT_TYPES.FTP_SUB_EVT_CONNCET) return;
+        const key = clientKey(data);
+        const index = clientList.value.findIndex(client => clientKey(client) === key);
+        if (opType === 'remove') {
+            if (index !== -1) clientList.value.splice(index, 1);
+        } else if (opType === 'add' || opType === 'update' || event === 'update') {
+            if (index === -1) clientList.value.push(data);
+            else clientList.value[index] = data;
         }
     };
 
-    const selectDirectory = async () => {
+    const { rows: clientList } = useTransferList(
+        'ftp',
+        FTP_EVENT_PAGE_ID.PAGE_ID_FTP_CONFIG,
+        ftpApi.getClientList,
+        onFtpEvt,
+        '加载FTP客户端失败'
+    );
+
+    const loadConfig = async () => {
         try {
-            const result = await window.commonApi.selectDirectory();
+            const result = await ftpApi.getFtpConfig();
             if (result.status === 'success') {
-                const data = result.data;
-                if (data.filePaths && data.filePaths.length > 0) {
-                    ftpUserConfig.value.rootDir = data.filePaths[0];
-                }
-            }
+                if (result.data) ftpConfig.value = result.data;
+            } else notify.error(result.msg || '加载FTP配置失败');
         } catch (error) {
-            notify.error(`选择目录失败: ${error.message}`);
+            notify.error('加载FTP配置失败，' + error.message);
         }
     };
 
-    const loadClientList = async () => {
-        try {
-            const clientListResult = await window.ftpApi.getClientList();
-            if (clientListResult.status === 'success') {
-                clientList.value = clientListResult.data;
+    const { serverLoading, stopping, unavailable } = useTransferRuntime(
+        session,
+        'ftp',
+        loadConfig,
+        (state, previous) => {
+            serverRunning.value = state.running;
+            if (state.running && (!previous?.running || state.revision !== previous.revision)) {
+                ftpUserConfig.value = { username: state.username, rootDir: state.rootDir, password: '' };
             }
-        } catch (error) {
-            console.error(error);
-            notify.error('加载数据失败');
+            if (!state.running) clientList.value = [];
         }
+    );
+
+    const loadUsers = async () => {
+        const result = await ftpApi.getFtpUserList();
+        if (result.status !== 'success') {
+            notify.error(result.msg || '用户列表获取失败');
+            return false;
+        }
+        userList.value = result.data || [];
+        passwordVisibility.value = new Array(userList.value.length).fill(false);
+        return true;
     };
+
+    const usersId = Symbol('ftp-users');
+    let initialized = false;
+    onDeactivated(() => {
+        if (session) EventBus.off('ftp:users-conflict', usersId);
+    });
 
     onActivated(async () => {
-        EventBus.on('ftp:event', FTP_EVENT_PAGE_ID.PAGE_ID_FTP_CONFIG, onFtpEvt);
-        await loadClientList();
-    });
-
-    onDeactivated(() => {
-        EventBus.off('ftp:event', FTP_EVENT_PAGE_ID.PAGE_ID_FTP_CONFIG);
-    });
-
-    onMounted(async () => {
+        if (session) EventBus.on('ftp:users-conflict', usersId, loadUsers);
+        if (initialized) return;
+        initialized = true;
         try {
-            // 加载配置
-            const result = await window.ftpApi.getFtpConfig();
-            if (result.status === 'success' && result.data) {
-                ftpConfig.value = result.data;
-            }
-
-            const userListResult = await window.ftpApi.getFtpUserList();
-            if (userListResult.status === 'success' && userListResult.data && userListResult.data.length > 0) {
-                ftpUserConfig.value = userListResult.data[0];
+            await loadConfig();
+            if ((await loadUsers()) && userList.value.length && !serverRunning.value) {
+                loadUserItem(userList.value[0]);
             }
         } catch (error) {
-            console.error('初始化FTP配置出错:', error);
+            notify.error('初始化FTP配置出错，' + error.message);
+        } finally {
+            configPending.value = false;
         }
     });
 
@@ -418,8 +461,12 @@
             return;
         }
         const payload = JSON.parse(JSON.stringify(ftpUserConfig.value));
-        const result = await window.ftpApi.addFtpUser(payload);
+        const result = await ftpApi.addFtpUser(payload);
         if (result.status === 'success') {
+            if (session) {
+                userList.value = result.data;
+                ftpUserConfig.value.password = '';
+            }
             notify.success(result.msg || '用户添加成功');
         } else {
             notify.error(result.msg || '用户添加失败');
@@ -427,19 +474,9 @@
     };
 
     const showUserList = async () => {
-        const result = await window.ftpApi.getFtpUserList();
-        if (result.status === 'success') {
-            userList.value = result.data || [];
-            // 初始化密码显示状态数组，默认都隐藏
-            passwordVisibility.value = new Array(userList.value.length).fill(false);
-            userListModalVisible.value = true;
-        } else {
-            notify.error(result.msg || '用户列表获取失败');
-        }
+        if (await loadUsers()) userListModalVisible.value = true;
     };
 
-    // 用户列表相关状态
-    const userList = ref([]);
     const userListModalVisible = ref(false);
     const passwordVisibility = ref([]);
     const userListColumns = [
@@ -478,7 +515,7 @@
     const loadUserItem = record => {
         if (!record) return;
 
-        // 更新表单数据
+        validatorFtpUser.clearErrors();
         ftpUserConfig.value = {
             rootDir: record.rootDir || '',
             username: record.username || '',
@@ -491,12 +528,12 @@
 
     const deleteUser = async record => {
         const payload = JSON.parse(JSON.stringify(record));
-        const result = await window.ftpApi.deleteFtpUser(payload);
+        const result = await ftpApi.deleteFtpUser(payload);
         if (result.status === 'success') {
             notify.success(result.msg || '用户删除成功');
             // 删除用户后，更新用户列表
             const deletedIndex = userList.value.findIndex(item => item.username === record.username);
-            userList.value = userList.value.filter(item => item.username !== record.username);
+            userList.value = session ? result.data : userList.value.filter(item => item.username !== record.username);
             // 同时更新密码显示状态数组
             if (deletedIndex !== -1) {
                 passwordVisibility.value.splice(deletedIndex, 1);
@@ -506,8 +543,11 @@
         }
     };
 
-    const viewClientDetails = _record => {
-        // todo
+    const selectedClient = ref(null);
+    const clientDetailsVisible = ref(false);
+    const viewClientDetails = record => {
+        selectedClient.value = record;
+        clientDetailsVisible.value = true;
     };
 </script>
 

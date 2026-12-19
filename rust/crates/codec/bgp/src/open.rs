@@ -71,6 +71,18 @@ impl Default for Open {
     }
 }
 
+/// OPEN optional parameters and capability TLVs use the same type/length
+/// envelope. Only the outer parameter length is extended by RFC 9072.
+pub fn read_parameter<'a>(input: &mut &'a [u8], extended: bool) -> Result<(u8, &'a [u8])> {
+    let [kind] = number(input)?;
+    let size = if extended {
+        word(input)?
+    } else {
+        usize::from(number::<1>(input)?[0])
+    };
+    Ok((kind, take(input, size)?))
+}
+
 impl Open {
     pub fn negotiate(&self, remote: &Self) -> Negotiated {
         let families = if self.families.is_empty() || remote.families.is_empty() {
@@ -133,17 +145,11 @@ impl Open {
             ..Self::default()
         };
         while !input.is_empty() {
-            let [kind] = number(&mut input)?;
-            let size = if extended {
-                word(&mut input)?
-            } else {
-                usize::from(number::<1>(&mut input)?[0])
-            };
-            let mut parameter = take(&mut input, size)?;
+            let (kind, mut parameter) = read_parameter(&mut input, extended)?;
             ensure!(kind == 2, "unsupported OPEN optional parameter {kind}");
             while !parameter.is_empty() {
-                let [code, len] = number(&mut parameter)?;
-                open.read_capability(code, take(&mut parameter, usize::from(len))?)?;
+                let (code, value) = read_parameter(&mut parameter, false)?;
+                open.read_capability(code, value)?;
             }
         }
         Ok(open)
@@ -152,8 +158,8 @@ impl Open {
     pub fn decode_capabilities(mut bytes: &[u8]) -> Result<Self> {
         let mut open = Self::default();
         while !bytes.is_empty() {
-            let [code, len] = number(&mut bytes)?;
-            open.read_capability(code, take(&mut bytes, usize::from(len))?)?;
+            let (code, value) = read_parameter(&mut bytes, false)?;
+            open.read_capability(code, value)?;
         }
         Ok(open)
     }

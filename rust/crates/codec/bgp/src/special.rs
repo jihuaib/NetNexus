@@ -165,36 +165,47 @@ fn flow(mut data: &[u8], v6: bool, vpn: bool) -> Result<String> {
     Ok(components.join("; "))
 }
 
+/// The 16-bit type/length envelope is shared by BGP-LS descriptors,
+/// attributes and their sub-TLVs.
+pub fn ls_tlv<'a>(bytes: &mut &'a [u8]) -> Result<(usize, &'a [u8])> {
+    let kind = word(bytes)?;
+    let len = word(bytes)?;
+    Ok((kind, take(bytes, len)?))
+}
+
+pub fn descriptor_name(kind: usize) -> Option<&'static str> {
+    Some(match kind {
+        256 => "Local Node Descriptors",
+        257 => "Remote Node Descriptors",
+        258 => "Link Local/Remote IDs",
+        259 => "IPv4 Interface Address",
+        260 => "IPv4 Neighbor Address",
+        261 => "IPv6 Interface Address",
+        262 => "IPv6 Neighbor Address",
+        263 => "Multi-Topology ID",
+        264 => "OSPF Route Type",
+        265 => "IP Reachability",
+        512 => "Autonomous System",
+        513 => "BGP-LS Identifier",
+        514 => "OSPF Area ID",
+        515 => "IGP Router ID",
+        516 => "BGP Router-ID",
+        517 => "Member-AS Number",
+        518 => "SRv6 SID Information",
+        1028 => "IPv4 Router-ID",
+        1029 => "IPv6 Router-ID",
+        _ => return None,
+    })
+}
+
 fn descriptors(mut data: &[u8], v6: bool, child: bool) -> Result<Vec<String>> {
     let mut out = Vec::new();
     while !data.is_empty() {
-        let kind = word(&mut data)?;
-        let len = word(&mut data)?;
-        let mut body = take(&mut data, len)?;
-        let name = match kind {
-            256 => "Local Node Descriptors",
-            257 => "Remote Node Descriptors",
-            258 => "Link Local/Remote IDs",
-            259 => "IPv4 Interface Address",
-            260 => "IPv4 Neighbor Address",
-            261 => "IPv6 Interface Address",
-            262 => "IPv6 Neighbor Address",
-            263 => "Multi-Topology ID",
-            264 => "OSPF Route Type",
-            265 => "IP Reachability",
-            512 => "Autonomous System",
-            513 => "BGP-LS Identifier",
-            514 => "OSPF Area ID",
-            515 => "IGP Router ID",
-            516 => "BGP Router-ID",
-            517 => "Member-AS Number",
-            518 => "SRv6 SID Information",
-            1028 => "IPv4 Router-ID",
-            1029 => "IPv6 Router-ID",
-            _ => {
-                out.push(format!("Unknown ({kind})={}", hex(body, "")));
-                continue;
-            }
+        let (kind, mut body) = ls_tlv(&mut data)?;
+        let len = body.len();
+        let Some(name) = descriptor_name(kind) else {
+            out.push(format!("Unknown ({kind})={}", hex(body, "")));
+            continue;
         };
         let value = match kind {
             256 | 257 if !child => descriptors(body, v6, true)?.join(", "),
@@ -216,15 +227,40 @@ fn descriptors(mut data: &[u8], v6: bool, child: bool) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn link_state(mut data: &[u8], vpn: bool) -> Result<String> {
-    let kind = word(&mut data)?;
-    let len = word(&mut data)?;
-    ensure!(data.len() == len, "invalid BGP-LS length");
-    if vpn {
-        take(&mut data, 8)?;
+pub struct LinkState<'a> {
+    pub kind: usize,
+    pub rd: Option<[u8; 8]>,
+    pub protocol: u8,
+    pub identifier: u64,
+    pub descriptors: &'a [u8],
+}
+
+impl<'a> LinkState<'a> {
+    pub fn read(mut data: &'a [u8], vpn: bool) -> Result<Self> {
+        let kind = word(&mut data)?;
+        let len = word(&mut data)?;
+        ensure!(data.len() == len, "invalid BGP-LS length");
+        let rd = if vpn { Some(number(&mut data)?) } else { None };
+        let [protocol] = number(&mut data)?;
+        let identifier = u64::from_be_bytes(number(&mut data)?);
+        Ok(Self {
+            kind,
+            rd,
+            protocol,
+            identifier,
+            descriptors: data,
+        })
     }
-    let [proto] = number(&mut data)?;
-    let identifier = u64::from_be_bytes(number(&mut data)?);
+}
+
+fn link_state(data: &[u8], vpn: bool) -> Result<String> {
+    let LinkState {
+        kind,
+        protocol: proto,
+        identifier,
+        descriptors: data,
+        ..
+    } = LinkState::read(data, vpn)?;
     let name = match kind {
         1 => "Node",
         2 => "Link",

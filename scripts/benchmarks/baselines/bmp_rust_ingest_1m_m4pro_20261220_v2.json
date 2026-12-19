@@ -1,0 +1,938 @@
+{
+  "backend": "netnexus-server --release",
+  "commit": "f9418a4008758c6f8b95c8912ba0fab6d847c294",
+  "binarySha256": "790ae0b0a53b2aa0adbd44bb3a510cf735216e11ca99c5f94ae20781ff0b81a4",
+  "measurementSha256": "efcf96af1ac2826b85a1fa975dcaefc0ceb36a6ef6ce7c14f661d655d50a3fe5",
+  "routeCount": 1000000,
+  "rounds": 3,
+  "packetRoutes": 50,
+  "attributeGroups": 100,
+  "analysisEnabled": false,
+  "startedAt": "2026-12-19T17:06:49.836Z",
+  "system": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M4 Pro",
+    "clientRuntime": {
+      "node": "16.17.1",
+      "v8": "10.8.168.25-electron.0",
+      "uv": "1.43.0",
+      "zlib": "1.2.12.1-motley",
+      "brotli": "1.0.9",
+      "ares": "1.18.1",
+      "modules": "110",
+      "nghttp2": "1.47.0",
+      "napi": "8",
+      "llhttp": "6.0.9",
+      "openssl": "1.1.1",
+      "cldr": "41.0",
+      "icu": "71.1",
+      "tz": "2022e",
+      "unicode": "14.0",
+      "electron": "22.3.27"
+    }
+  },
+  "method": "Loopback TCP until distinct committed marker via /bmp/routes/query every 25ms. Fresh Rust process + DB per kind/round. 1 decoder, 1 writer. Rust native transaction/flush policy.",
+  "fixtures": {
+    "peer": {
+      "bytes": 6380000,
+      "sha256": "88fc63276f4fb06d506d65f31e1f0f725d954361c102013ebff5ead52c6ac339"
+    },
+    "loc-rib": {
+      "bytes": 6620000,
+      "sha256": "995cc3ea40d012ab87a1eceb0ab65205a0cde4cf4d3ebf82d45fba6a511001a0"
+    }
+  },
+  "results": [
+    {
+      "round": 0,
+      "kind": "peer",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 5843.49,
+      "routesPerSecond": 171131,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:06:51.086Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 191733760,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 201596880
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:51.086Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:53.878Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:56.925Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 39,
+      "maxPollMs": 72.607,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 0,
+      "kind": "peer",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1649.699,
+      "routesPerSecond": 606171,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:06:56.933Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 202825680
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:56.933Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:57.757Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:58.577Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 43,
+      "maxPollMs": 16.824,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 0,
+      "kind": "loc-rib",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 6984.963,
+      "routesPerSecond": 143165,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:06:58.618Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 190316544,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 201168464
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:06:58.618Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:02.019Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:05.595Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 21,
+      "maxPollMs": 51.54,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 0,
+      "kind": "loc-rib",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1791.075,
+      "routesPerSecond": 558324,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:07:05.606Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 203814480
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:05.606Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:06.526Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:07.395Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 35,
+      "maxPollMs": 19.651,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 1,
+      "kind": "loc-rib",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 5912.624,
+      "routesPerSecond": 169130,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:07:07.436Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 190312448,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 201164368
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:07.436Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:10.370Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:13.340Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 33,
+      "maxPollMs": 46.856,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 1,
+      "kind": "loc-rib",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1702.236,
+      "routesPerSecond": 587463,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:07:13.352Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 203814480
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:13.352Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:14.181Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:15.027Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 29,
+      "maxPollMs": 10.138,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 1,
+      "kind": "peer",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 6314.662,
+      "routesPerSecond": 158362,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:07:15.098Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 191733760,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 201596880
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:15.098Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:18.126Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:21.408Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 40,
+      "maxPollMs": 40.413,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 1,
+      "kind": "peer",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1975.472,
+      "routesPerSecond": 506208,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:07:21.416Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 202825680
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:21.416Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:22.527Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:23.382Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 35,
+      "maxPollMs": 21.983,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 2,
+      "kind": "peer",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 6258.901,
+      "routesPerSecond": 159772,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:07:23.436Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 191733760,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 201596880
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:23.436Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:26.370Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:29.689Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 57,
+      "maxPollMs": 265.651,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 2,
+      "kind": "peer",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1658.12,
+      "routesPerSecond": 603093,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6380000,
+      "sampleLastSeenAt": "2026-12-19T17:07:29.698Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 9830352,
+        "shm": 32768,
+        "total": 202825680
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:29.698Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:30.528Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:31.355Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 52,
+      "maxPollMs": 15.844,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 2,
+      "kind": "loc-rib",
+      "phase": "first",
+      "routes": 1000000,
+      "milliseconds": 6065.1,
+      "routesPerSecond": 164878,
+      "persistedTotal": 1000001,
+      "marker": "203.0.1.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:07:31.394Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 190312448,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 201164368
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:31.394Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:34.323Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:37.451Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 26,
+      "maxPollMs": 62.704,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    },
+    {
+      "round": 2,
+      "kind": "loc-rib",
+      "phase": "repeat",
+      "routes": 1000000,
+      "milliseconds": 1681.44,
+      "routesPerSecond": 594728,
+      "persistedTotal": 1000002,
+      "marker": "203.0.2.0",
+      "fixtureBytes": 6620000,
+      "sampleLastSeenAt": "2026-12-19T17:07:37.462Z",
+      "storage": {
+        "database": "routes-v2.sqlite3",
+        "main": 192962560,
+        "wal": 10819152,
+        "shm": 32768,
+        "total": 203814480
+      },
+      "samples": [
+        {
+          "index": 0,
+          "ip": "10.0.0.0",
+          "routeId": "1",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:37.462Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 500000,
+          "ip": "17.161.32.0",
+          "routeId": "500001",
+          "nextHop": "192.0.2.1",
+          "localPref": 100,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:38.296Z",
+          "firstSeenAt": null
+        },
+        {
+          "index": 999999,
+          "ip": "25.66.63.0",
+          "routeId": "1000000",
+          "nextHop": "192.0.2.100",
+          "localPref": 199,
+          "routeState": "active",
+          "lastSeenAt": "2026-12-19T17:07:39.116Z",
+          "firstSeenAt": null
+        }
+      ],
+      "polls": 34,
+      "maxPollMs": 14.196,
+      "status": {
+        "droppedUpdates": 0,
+        "enabled": true,
+        "invalidFrames": 0,
+        "journalMode": "wal",
+        "ready": true,
+        "recentDiagnostics": [],
+        "running": true,
+        "writeFailures": 0,
+        "writerWorkerCount": 1
+      }
+    }
+  ],
+  "summary": [
+    {
+      "kind": "peer",
+      "phase": "first",
+      "medianMs": 6258.901,
+      "minMs": 5843.49,
+      "maxMs": 6314.662,
+      "routesPerSecond": 159772
+    },
+    {
+      "kind": "peer",
+      "phase": "repeat",
+      "medianMs": 1658.12,
+      "minMs": 1649.699,
+      "maxMs": 1975.472,
+      "routesPerSecond": 603093
+    },
+    {
+      "kind": "loc-rib",
+      "phase": "first",
+      "medianMs": 6065.1,
+      "minMs": 5912.624,
+      "maxMs": 6984.963,
+      "routesPerSecond": 164878
+    },
+    {
+      "kind": "loc-rib",
+      "phase": "repeat",
+      "medianMs": 1702.236,
+      "minMs": 1681.44,
+      "maxMs": 1791.075,
+      "routesPerSecond": 587463
+    }
+  ],
+  "closedFiles": [
+    {
+      "kind": "peer",
+      "round": 0,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    },
+    {
+      "kind": "loc-rib",
+      "round": 0,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    },
+    {
+      "kind": "loc-rib",
+      "round": 1,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    },
+    {
+      "kind": "peer",
+      "round": 1,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    },
+    {
+      "kind": "peer",
+      "round": 2,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    },
+    {
+      "kind": "loc-rib",
+      "round": 2,
+      "database": "routes-v2.sqlite3",
+      "fileBytes": 192962560
+    }
+  ],
+  "sourceSHA256": {
+    "scripts/mockBmpClient.js": "112b6b0097b07b8c04f7dde5646cdcaa3c6c50ab481c97beafacf9acafbcce16",
+    "electron/const/bmpConst.js": "7db7999894b70d6b6be465e6a495508cdaee1a03005ddbe06a67b67f78d16245",
+    "rust/Cargo.toml": "208dcaa8c8eb41434e8a4ac9b6fb22c67d61b50b3a488c0c5bfcf4637370763c",
+    "rust/Cargo.lock": "1662e27c2f4d882ae847ea7706cba7236861fd60a34c3bdc269422330ca92253",
+    "rust/crates/bmp/Cargo.toml": "d646975cc3174512ae0c80a68f8d76daf48221b62bd867f2f59c3924214b446c",
+    "rust/crates/bmp/src/analysis.rs": "28b14cf01ca1178342745e238ffc5436e12ff4ec99c1e4df03b717b61441b532",
+    "rust/crates/bmp/src/external.rs": "84c00ac0d0956ae8d925d53cac190f13aebc7384dd38da5eab25631f45bf9d8a",
+    "rust/crates/bmp/src/ingest.rs": "e73041a8f42c20f26c6e6dce5240a2df1ae5fff9c01664ed8b3b5d51b5d9c3cf",
+    "rust/crates/bmp/src/lib.rs": "effd8060f35d1b65479ba363dc355a21cddcbf5d98b77d1d492530c531c2151e",
+    "rust/crates/bmp/src/refresh.rs": "c613f5472b2863814026ed46de81769fed7a12b1a53593bc5ef44dcaf30126a2",
+    "rust/crates/bmp/src/routes.rs": "f8ebe0305fa9f72e1dc90f6b481df152a27f2e723a0fada6e692cd29ac122f2e",
+    "rust/crates/bmp/src/runtime.rs": "dec372ef3714ed716ef968edf088f99ecd330b2cbee2084a463a371f56e014c4",
+    "rust/crates/bmp/src/schema.sql": "29b5638216fd048ab5feb3e7d250e94278b00d8c618b5ac65c50da6381b4fd96",
+    "rust/crates/bmp/src/store.rs": "8c001b455448543b946fd3193c87edaef8b3b021a599800b8a62beb7dedfb69f",
+    "rust/crates/bmp/src/topology.rs": "2cd220cf1c2f251dd3b6308ae2dce01e45fef60ae391932242f9857cb1867449",
+    "rust/crates/bmp/src/write.rs": "3648f3199a56c448538c3249aa520f2c2da4be3b84a2b3d79bf79542515de8c2",
+    "rust/crates/route-storage/Cargo.toml": "565932758b8d80b0e6ba1cddb8920aebc6b1de6d379d946aa72f51d3205ae4cc",
+    "rust/crates/route-storage/src/lib.rs": "ef3190ce9ebafd2d71da73eb5a5b01bc4b3e65a748df8c45174c9598caaedf68",
+    "rust/crates/codec/bmp/src/lib.rs": "46c6f1bb72dde82d7efdcd4510c1504d96aa6d72a4cb5067212e084f11be1cae",
+    "rust/crates/codec/bmp/src/subset.rs": "80921c72f6a5d2453d7f9a8dae0d6f599add938f6993f2046b347c7a4de1dbe0",
+    "rust/crates/codec/bmp/src/tlv.rs": "6707c0bcb8f88665a2ba233e68a2994fd9c85aa370335fec69f65de38853ad6b",
+    "rust/crates/codec/bgp/src/attributes.rs": "4413e30259c67bfdfa8e5b00227f2c6680aa731bc46eab6f8da4cd970c5c44b5",
+    "rust/crates/codec/bgp/src/community.rs": "72420d4b71afb81b4a704e9988c68ae2eff918f972f35317299a0fa126a70f38",
+    "rust/crates/codec/bgp/src/detail.rs": "b30291d577d3ad3fa041ad71c3ddd0cc3179cd0997d46b9ee0ad3c932f40336a",
+    "rust/crates/codec/bgp/src/family.rs": "399decde04d061ac157a4dbd981d79cb26bd78a7bfed7f516e4e6d3723ffacae",
+    "rust/crates/codec/bgp/src/lib.rs": "99d90702cfce79adf5f4d5c0e9ba11c917263ca9cfcf33a712d4236737bbac05",
+    "rust/crates/codec/bgp/src/nlri.rs": "ddf38a7480f7d308369a0af4e1549ce16d3e80b38e04f424edc76807e3e00d91",
+    "rust/crates/codec/bgp/src/open.rs": "d785da99321124df468277a1321dbb281bf9c638bd0d378b3daa4d3a1224a0a4",
+    "rust/crates/codec/bgp/src/special.rs": "5c83946fb2d0a88dc060c3931d2ac9132868b13d6e49d7e03e2a312295a3bf2f",
+    "rust/crates/codec/bgp/src/subset.rs": "f3e6c67e47d7daaa0dac875413b22eed927c5ba29175745a1e610a32f81c9485",
+    "rust/crates/codec/bgp/src/tunnel.rs": "943758b5d6450a9a84f409670f00bcf3f93237a596440baabae41afd0b46338b",
+    "rust/crates/codec/bgp/src/update.rs": "a77f532efe350840870c36b45db4bbc9a33d05cd2986d404edf19be29d58dbce",
+    "rust/crates/codec/wire/src/lib.rs": "110f79cd359711b86c69de4050d1721a4d9ef4f3881bd21207b536235d749521"
+  },
+  "effectiveConfig": {
+    "authType": "none",
+    "bmpV4TlvDraft": 20,
+    "pathMarkingTlvType": 8,
+    "persistenceEnabled": true,
+    "persistenceRefreshTimeoutMs": 1800000,
+    "port": "ephemeral",
+    "sourceInstanceCustomTemplate": "bgp instance name:{instance}",
+    "sourceInstanceTemplate": "h3c",
+    "sourceInstanceTlvType": 0,
+    "tcpAoProfileIds": [],
+    "tcpMd5ProfileIds": [],
+    "threadCount": 1
+  },
+  "finishedAt": "2026-12-19T17:07:39.154Z"
+}

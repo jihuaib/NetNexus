@@ -1,10 +1,28 @@
 # Tauri 桌面版与 Linux 无界面服务
 
-桌面用户双击 NetNexus 即可使用。Tauri 2 在进程内启动 Axum，监听随机回环端口。窗口、Vue 页面、图标和字体样式随包提供，运行时无需启动 Node、Vite 或其他后台进程。
+桌面用户双击 NetNexus 即可使用。Tauri 2 在进程内启动 Axum，监听随机回环端口。窗口、Vue 页面、图标和字体样式随包提供，运行时无需安装 Node、Vite 或额外的服务程序。
 
-桌面端和 Linux 无界面服务共用 Syslog、BGP、BMP 的 Rust 实现、SQLite 存储、HTTP 接口、WebSocket 事件及原有 Vue 页面。两种启动方式都能配置 BGP 邻居、收发路由、采集 BMP 报文并打开客户端监控。内置的 BMP 只读样例仍可单独查看，它使用内存数据库，与实际采集的数据分开。
+桌面端和 Linux 无界面服务共用八项开发工具以及 FTP、TFTP、Syslog、BGP、BMP 的 Rust 实现、HTTP 接口、WebSocket 事件及原有 Vue 页面。两种启动方式都能配置 BGP 邻居、收发路由、采集 BMP 报文并打开客户端监控。内置的 BMP 只读样例仍可单独查看，它使用内存数据库，与实际采集的数据分开。
 
 Tauri 启动时直接加载 Electron 版的 `electron/splash.html` 和原 Logo。桌面和浏览器共用原版侧栏、标签页及独立监控窗口。Rust 版默认打开 Syslog，尚未迁移的模块保留在原位置并置灰。桌面端从“更多选项 → 设置”或系统菜单打开原版设置弹窗，浏览器登录后可从侧栏底部进入设置。
+
+## 协议进程与资源管理器
+
+桌面版和无界面服务都由主进程提供管理接口、验证会话和分发事件。各协议按需启动同一可执行文件的独立子进程。主进程通过匿名管道上的 HTTP/2 访问这些子进程，无需额外的管理端口。FTP 密码只在启动服务时通过管道传给 FTP 子进程。
+
+| 子进程 | 启动和释放 |
+| --- | --- |
+| FTP、TFTP、Syslog | 各自启动服务时创建，停止服务时释放端口并退出 |
+| BGP、BMP | 启动服务时创建，停止后释放端口并退出。主进程可在停服时读写配置、查看文件大小和删除数据库文件 |
+| TCP 工具、UDP 工具 | 按协议分别创建，同一进程中的连接按登录会话隔离。关闭连接会释放套接字 |
+
+在桌面端打开“更多选项 → 进程资源管理器”，或从“窗口”菜单、托盘菜单进入。浏览器可从侧栏打开。页面只统计当前实例的主进程和已启动的协议子进程，不含浏览器或系统 WebView。可以对照 PID、CPU、工作集和启动时间定位资源占用。CPU 需要两次采样计算，多线程进程可能超过 100%。工作集合计可能重复统计共享内存，部分平台的峰值为采样期间观测到的最大值。
+
+![无界面服务主进程和五个协议子进程的资源占用](./images/tools/rust-process-resource-manager.png)
+
+登录、重连、读取运行状态和保存配置都不会启动 BGP 或 BMP。只有对应的子进程可以打开协议数据库。服务停止后，主进程只检查和清理数据库文件，不读取路由内容。
+
+关闭监控窗口不会停止协议。某个子进程异常退出时，其连接和内存记录会丢失，其他协议继续运行。重新打开对应页面并按需启动监听或重新连接。退出应用时主进程统一回收子进程，若主进程异常退出，子进程检测到管道关闭后也会退出。
 
 ## 试用桌面版
 
@@ -51,6 +69,76 @@ ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 user@linux-host
 - **Syslog 收包**需要在页面手动启动。示例中的 `--syslog-loopback` 只允许本机发送，测试报文应在 Linux 上发送。要接收设备报文，去掉此参数并按需配置防火墙。桌面版和独立服务默认在所有 IPv4 接口上收包，并尝试监听 IPv6。
 - 关闭浏览器不会停止接收。用 Ctrl+C 或 SIGTERM 停止服务。默认数据目录为当前目录的 `netnexus-data`，同一目录只能启动一个实例。
 
+## 使用 FTP 和 TFTP
+
+桌面端在原有的 [FTP](./FTP_SERVER.md) 和 [TFTP](./TFTP_SERVER.md) 页面点击文件夹按钮，用系统对话框选择共享目录。无界面服务默认共享实例目录下的 `transfers/`。在浏览器中点击文件夹按钮会填入服务器共享目录，也可以输入该目录下已有子目录的绝对路径。
+
+需要指定其他共享目录时，在服务器上创建专用目录，再通过 `--transfer-root` 指定。下面的例子用 `--transfer-loopback` 将 FTP 和 TFTP 都限定在本机。此参数独立于 `--syslog-loopback`。
+
+```bash
+mkdir -p "$HOME/netnexus-share/ftp" "$HOME/netnexus-share/tftp"
+./netnexus-server --data-dir "$HOME/.local/state/netnexus-m1" \
+  --transfer-root "$HOME/netnexus-share" --transfer-loopback
+```
+
+1. **FTP** 可用端口 `2121`，选择 `ftp` 子目录，填写用户名和密码。可以直接启动，也可以先添加用户供下次选择。每次启动只启用当前用户。可在客户端列表查看登录状态和连接详情。
+2. **TFTP** 可用端口 `1069`，选择 `tftp` 子目录，按需打开读写权限再启动。客户端请求 `blksize` 时以页面配置为上限，不协商时使用 512 字节。可在传输日志中查看最近 200 条记录。
+3. 在运行服务的机器上放入测试文件并下载。FTP 客户端会提示输入密码，下面的 TFTP 示例需要 curl 支持 TFTP。
+
+```bash
+printf 'ftp test\n' > "$HOME/netnexus-share/ftp/demo.txt"
+printf 'tftp test\n' > "$HOME/netnexus-share/tftp/demo.txt"
+curl --user demo ftp://127.0.0.1:2121/demo.txt
+curl tftp://127.0.0.1:1069/demo.txt
+```
+
+将 `demo` 换成配置的 FTP 用户名。切换标签页或关闭浏览器后传输服务继续运行。停止服务时断开客户端并清空运行期记录，重启应用后需要手动启动监听。
+
+FTP 登录和传输均为明文，TFTP 无需登录。默认监听全部 IPv4 接口并尝试监听 IPv6。只在可信网络开放所需端口，将两种协议的文件分开存放，以免 TFTP 暴露需要 FTP 登录的文件。共享目录不能包含实例数据，传输路径不跟随符号链接。已保存的 FTP 用户保存在 `ftp-users.enc`，接口只返回用户名和根目录。请同时保护实例目录中的 `credentials.key`。
+
+## 使用工具
+
+从主窗口侧栏进入“工具”。**通过浏览器访问时，端口、进程、网卡和路由都属于运行服务的主机**。HTTP、TCP 和 UDP 请求也从该主机发出，`127.0.0.1` 指向该主机。独立监控窗口无权操作这些工具。
+
+- **字符串生成、报文解析**各自默认保留最近 10 条历史，可在“设置 → 工具”中调整为 10 至 1000 条，每类最多 8 MiB。历史记录保存在当前实例的加密文件中。报文解析与 BGP、BMP 服务共用解码器。
+- **端口监听、网络信息**可查看监听进程、接口地址、路由和 VLAN 子接口。结束进程或更改网络配置可能中断当前连接，操作受服务进程的系统权限限制。Linux 需要安装 `iproute2`（`ip` 和 `ss`）。Windows 的 VLAN 操作依赖 Hyper-V 外部虚拟交换机。
+- **TCP-AO MAC** 计算后保存报文和计算选项，不保存输入密钥。
+- **HTTP API 测试**保留原有的 BMP 示例，默认访问本机 `18080` 端口上的 `/api/v1`。测试请求不会自动携带管理会话凭据。保存连接时会清空 `Authorization`、`Proxy-Authorization`、`Cookie` 和 `X-API-Key` 的值，请勿将密钥填入网址或请求体后保存。
+- **TCP 工具、UDP 工具**支持文本、十六进制和 Base64 收发。每个登录会话各自管理连接，切换标签不影响收发。管理连接短暂中断后，重连会恢复状态和字节计数，离线期间的报文不会重放。会话断开且约 60 秒没有活动时，服务会释放套接字。
+
+## 外部接入
+
+桌面端打开“设置 → API”，浏览器在“设置”页找到“接入配置”。选择“HTTP API”或“Telnet CLI”，点击“保存并应用”。两者只能启用一个，默认关闭。设置保存在实例目录的 `external-access.json`，下次启动时自动恢复。选择“关闭”会断开外部连接，BMP 采集继续运行。
+
+两个入口都只监听运行 NetNexus 的主机上的 `127.0.0.1`，供本机程序读取 BMP 数据，无需提供管理访问码。仅在信任本机其他用户时启用。它们不能修改协议配置或启停 BMP。若启动时端口已被占用，可在运行状态中查看错误，释放端口或调整设置后重新保存。
+
+### HTTP API
+
+默认端口为 `18080`，分页上限默认为 1000 条。下列命令在服务主机执行。也可使用“工具 → HTTP API测试”中的示例。修改监听端口后，请同步修改示例地址。
+
+```bash
+curl http://127.0.0.1:18080/api/v1/status
+curl http://127.0.0.1:18080/api/v1/bmp/status
+curl http://127.0.0.1:18080/api/v1/bmp/persistence/status
+```
+
+启动 BMP 并接入设备后，可以查询客户端、会话、Loc-RIB 实例、统计、路由列表和详情。停止采集后仍可查询服务状态。持久化查询由 BMP 子进程处理，需重新启动 BMP 才能查看已有数据。接口参数和示例见[外部 API](./API.md)。
+
+### Telnet CLI
+
+在服务主机执行 `telnet 127.0.0.1 3788`。端口固定，默认最多 5 个会话，可设为 1 至 100。修改会话上限会重启 CLI 并断开现有会话。
+
+```text
+show api status
+show cli command-info
+show bmp status
+show bmp client
+show bmp session client-id 1
+show bmp route client-id 1 session-id 1 af ipv4-unc rib pre-adj-rib-in
+```
+
+示例中的 `1` 是当前终端会话内的编号，请用列表返回的实际值替换。输入 `?` 查看帮助，按 Tab 补全，使用上下键浏览历史。分页时按空格或回车继续，按 `q` 退出分页。输入 `terminal length 0` 关闭分页，输入 `no terminal length 0` 恢复。在用户视图输入 `exit` 断开连接。
+
 ## 验证 BGP 和 BMP
 
 管理端口与协议端口相互独立。BGP 和 BMP 都需要手动启动，默认在所有 IPv4 接口上监听，并尝试监听 IPv6。`--syslog-loopback` 只限制 Syslog。测试时使用隔离网络或设置防火墙，按需放行邻居和 BMP 客户端。
@@ -60,7 +148,7 @@ ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 user@linux-host
 1. 在原有 BGP 配置页填写本地 AS、Router ID 和端口。实验环境可使用 AS `65000`、Router ID `192.0.2.10`、端口 `11790`。选择需要的地址族后启动。使用标准端口 `179` 时请注意系统权限。
 2. 在邻居配置页填写真实的对端地址、AS、能力和地址族。对端应连接到上一步的端口。在邻居进入 `Established` 状态后，再按地址族生成、查询或撤销路由。
 3. 在 IPv4 或 IPv6 单播页面可以导入内置的 `test_routes_100.mrt`，两个族各有 50 条路由。也可从本机文件选择器导入 MRT 或 gzip 文件。上传上限为 32 MiB，解压后上限为 64 MiB。服务端不接受任意文件路径。
-4. IPv4 单播、IPv6 单播和 IPv4 Label 可按地址族或路由组导出 MRT，停止 BGP 后也可以导出。桌面端使用系统保存对话框，请选择未被占用的 .mrt 文件名。浏览器通过下载保存。
+4. 在 BGP 运行时，IPv4 单播、IPv6 单播和 IPv4 Label 可按地址族或路由组导出 MRT。桌面端使用系统保存对话框，请选择未被占用的 .mrt 文件名。浏览器通过下载保存。
 
 原生 BGP 会话按 4096 字节上限拆分 UPDATE。报文工具仅向已建立的邻居发送经过校验的 KEEPALIVE、UPDATE 和 ROUTE-REFRESH，每次最多 64 条且不超过 64 KiB。路由生成与撤销请使用路由工作区，直接发送报文不会修改本地路由库。
 
@@ -73,7 +161,15 @@ ssh -N -L 127.0.0.1:18443:127.0.0.1:18443 user@linux-host
    ```
 
 2. 在客户端列表点击监控，检查 BGP 会话、各方向路由、Loc-RIB 与统计报告。关闭窗口不会停止采集。在 BMP 主窗口可查询路由矩阵及路由保障结果。
-3. 需要删除数据库时，先停止对应服务，再使用设置中的数据管理。两个协议分别使用实例目录的 `bgp/routes.sqlite` 和 `bmp/routes.sqlite3`，重启后需手动开启服务。
+3. 需要删除数据库时，先停止对应服务，再进入“设置 → 数据”确认删除。主进程等子进程退出后才允许删除，保留协议配置。两个协议分别使用实例目录的 `bgp/routes-v2.sqlite` 和 `bmp/routes-v3.clients/<sourceId>.sqlite3`，重启后需手动开启服务。
+
+BGP 新库按地址族保存本地路由和路由组，共用路径属性。邻居接收的路由只保存在连接的临时表中。旧版 Rust 的 `bgp/routes.sqlite` 原样保留，启动和清理新库都不会读取、迁移或删除旧库。百万条本地路由的复测命令和历史记录见仓库中的 `scripts/benchmarks/BGP_WRITE.md`。
+
+BMP 的“处理线程数”默认为 4，可设为 1–16，保存后下次启动生效。设为 N 时，服务创建 N 个解析线程和 N 个 SQLite 写入线程。IPv4 和 IPv6 监听共用 N 个连接槽。TCP 接入即占槽，满额时立即关闭新连接，未在 15 秒内完成初始化的连接会释放槽位。断开时先按接收顺序提交尾包并关闭会话，再释放槽位。历史客户端数不受 N 限制。
+
+同一来源的报文始终由同一写入线程处理，重连复用原文件。不同来源可以并行写入，也可能分配到同一写入线程并依次提交。调大 N 适合多台设备同时上报，单连接始终使用一个解析槽。管理端的 `GET /api/v2/bmp/persistence` 可查看连接上限、占用情况、解析线程和写入线程的分配、排队字节数及写入错误。线程编号仅在当前进程内有效。
+
+每个来源单独保存 BGP 属性和 BMP 路由注解，库内按会话或实例、地址族和 RIB 隔离路由。断连时按范围标记失效，重报、EOR 和清理只影响对应范围。跨库分页按库的创建顺序和库内路由 ID 排列。旧版 Rust 的 `bmp/routes.sqlite3` 和 `bmp/routes-v2.sqlite3` 原样保留，启动和清理新库都不会读取、迁移或删除旧库。百万路由首写、重报及多来源并发的复测方法见 `scripts/benchmarks/BMP_RUST_INGEST.md`。
 
 Linux 的 TCP MD5 与 TCP-AO 依赖对应的内核选项。请先停止 BMP，再保存对端和密钥。TCP-AO 允许保存轮换计划，当前监听仅支持每个 Profile 一把无时间限制的静态密钥。遇到不支持的计划或内核时，服务拒绝启动，不会降级到无认证模式。Profile 文件采用 AES-256-GCM 加密，配置只存标识，查询只返回密钥状态。请保护整个实例目录，尤其是与密文保存在同一目录的 `credentials.key`。
 
@@ -98,20 +194,42 @@ npm run build:server
 
 ## 代码目录与依赖
 
+两个应用的 `main.rs` 都先调用 `netnexus_api::init_process_host()`。主进程启动管理接口并按需创建子进程。子进程直接进入指定协议的启动流程，跳过桌面初始化和管理端口绑定。
+
+| 进程职责 | 代码位置 |
+| --- | --- |
+| 主进程的窗口授权、鉴权、HTTP 路由与 WebSocket | `rust/crates/api/src/host/` |
+| 主进程的子进程注册、启动、请求转发、事件接收与退出回收 | `rust/crates/api/src/host/supervisor/` |
+| 各协议子进程的入口、管道服务和运行时清理 | `rust/crates/api/src/workers/` |
+| 两端共用的进程标识、路径、路由表和响应格式 | `rust/crates/api/src/shared/` |
+| 主进程的配置、服务编排、事件序号和文件传输授权 | `rust/crates/core/src/host/` |
+| BGP 和 BMP 的控制器、配置修订与认证配置 | `rust/crates/core/src/routing/` |
+
+例如，修改 FTP 启停流程时，先查看 `host/routes/transfers.rs` 的公开接口和 `core/src/host/transfers/` 的配置检查。主进程通过 `host/supervisor/listeners.rs` 把请求交给 `workers/ftp.rs`，由 `rust/crates/ftp/` 处理控制连接和数据传输。
+
+### 应用与协议库
+
 | 路径 | 用途 |
 | --- | --- |
 | `src/app/` | Tauri 与浏览器共用的 Vue 入口、可用路由和会话装配 |
 | `src/router/shared.js` | 各运行模式共用的主窗口、监控窗、Syslog 路由和视图缓存逻辑 |
+| `src/router/tools.js` | Electron、Tauri 和浏览器共用的八个工具页路由 |
 | `src/view/Main.vue`、`src/view/MonitorWindow.vue` | 原版主窗口与独立监控窗布局 |
 | `src/transport/` | 同源 HTTP、认证、WebSocket 订阅、断线重连和快照恢复 |
-| `src/api/` | Syslog、BGP、BMP 和设置接口，维护协议自己的运行状态和配置版本 |
+| `src/api/` | 工具、FTP、TFTP、Syslog、BGP、BMP 和设置接口，维护协议自己的运行状态和配置版本 |
 | `src/platform/` | 一次性授权、开窗、原生事件和原版 Electron 接口适配 |
 | `src/view/` | 协议及设置页面。复用原有协议配置、路由工作区和监控页面 |
 | `rust/apps/desktop/` | 原生窗口、托盘、单实例、文件对话框和更新 |
 | `rust/apps/server/` | 无界面启动参数、访问码和停机信号 |
-| `rust/crates/api/` | Axum 路由、中间件、WebSocket、静态资源和服务入口 |
-| `rust/crates/core/` | 实例生命周期、配置修订、协议启停、事件序号和查询调度 |
 | `rust/crates/security/`、`rust/crates/storage/` | 会话与角色、实例目录锁及原子文件写入 |
+| `rust/crates/tools/` | 字符串生成、TCP-AO MAC 计算和 HTTP 客户端 |
+| `rust/crates/codec/packet/` | 报文分层解析、字段偏移和 BGP/BMP 解码器适配 |
+| `rust/crates/process-metrics/` | 当前实例的进程资源采样 |
+| `rust/crates/network-tools/` | 进程与端口查询、接口地址、路由和 VLAN 管理 |
+| `rust/crates/socket-tools/` | TCP 和 UDP 工具的收发、会话隔离及资源回收 |
+| `rust/crates/external-access/` | 本机 HTTP v1 和 Telnet CLI 监听、会话及查询。编译时复用 `electron/app/cli/commands.xml` |
+| `rust/crates/ftp/`、`rust/crates/tftp/` | FTP 控制连接、数据传输与 TFTP 请求、选项协商、重传和日志 |
+| `rust/crates/transfer-fs/` | 共享目录内的文件读写、上传暂存与原子替换 |
 | `rust/crates/syslog/` | TCP/UDP 接收、分帧、解析、消息历史和统计 |
 | `rust/crates/bgp/` | 邻居状态机、路由表、分组、通告与撤销、MRT 导入导出 |
 | `rust/crates/bmp/` | BMP 采集、会话与实例、统计、路由查询和分析 |
@@ -120,7 +238,7 @@ npm run build:server
 | `rust/crates/bmp-sample/` | 内置报文的解码参数、结果展示格式和 SQLite 只读分页 |
 | `rust/target/release/bundle/`、`rust/target/release/netnexus-server` | 桌面包和独立服务产物 |
 
-Vue 的业务请求统一走 `/api/v2`，无需 Tauri 业务命令。桌面主窗和监控窗分别使用一次性授权码。Syslog 监控窗可查询和清空消息。BMP 监控窗按来源标识授权，只能查询对应客户端及清理该来源的过期路由。关闭后授权失效。Vue 页面构建到 `dist-rust/` 并嵌入两个程序。修改页面后重新执行相应 npm 命令。原版 `npm run dev` 和 `npm run build` 仍走 Electron 与 `dist/`。
+Vue 的业务请求统一走 `/api/v2`，无需 Tauri 业务命令。桌面主窗和监控窗分别使用一次性授权码。进程资源管理器的桌面窗口只读状态、偏好和进程指标。Syslog 监控窗可查询和清空消息。BMP 监控窗按来源标识授权，只能查询对应客户端及清理该来源的过期路由。关闭后授权失效。Vue 页面构建到 `dist-rust/` 并嵌入两个程序。修改页面后重新执行相应 npm 命令。原版 `npm run dev` 和 `npm run build` 仍走 Electron 与 `dist/`。
 
 “检查更新”只在配置可信 HTTPS 更新源、发布公钥和签名版本校验后启用在线安装。试用包未配置发布密钥和更新源，实际升级时请使用本地安装包。Linux 桌面版通过系统安装包升级。
 
@@ -145,6 +263,8 @@ bmp-sample┘
 npm run test:rust                          # 独立服务和共享库
 npx playwright install chromium           # 首次运行浏览器测试
 npm run test:rust-ui                       # 真实登录、TCP/UDP、弹窗、断线恢复和 BMP 分页
+node scripts/manual/tools/check-rust.js    # 使用上一步构建的服务，验证八个工具页和回环收发
+node scripts/manual/external-access/check-bmp.js  # 需空闲的 3788 端口，验证 HTTP、CLI 和离线查询
 npm run test:desktop                       # 有图形会话及系统托盘的桌面环境
 node scripts/run-rust.js cargo test --locked --workspace --manifest-path rust/Cargo.toml
 ```

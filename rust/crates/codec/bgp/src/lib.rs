@@ -1,6 +1,7 @@
 //! Typed BGP wire messages shared by sessions, route dumps and BMP monitoring.
 //! Packet boundaries and negotiated ASN widths/Add-Path directions are explicit.
 mod attributes;
+mod community;
 mod detail;
 mod family;
 mod nlri;
@@ -15,16 +16,20 @@ use netnexus_wire::{number, word};
 use serde::Serialize;
 
 pub use attributes::{
-    decode_attributes, encode_attributes, AsSegment, Attribute, Attributes, Origin,
+    decode_attributes, encode_attributes, next_hop, read_path, AsSegment, Attribute, AttributeRef,
+    Attributes, Origin,
 };
-pub use detail::{Mdt, Mvpn, NlriDetail, Qp, Reporter, Unreachability};
+pub use community::{Administrator, ExtendedCommunity, TargetKind};
+pub use detail::{
+    distinguisher, tlv as read_tlv, Mdt, Mvpn, NlriDetail, Qp, Reporter, Unreachability,
+};
 pub use family::AddressFamily;
 pub use nlri::{decode_nlri, encode_nlri, MissingLabel, Nlri};
-pub use open::{Capability, Context, Negotiated, Open};
-pub use special::SrPolicy;
+pub use open::{read_parameter, Capability, Context, Negotiated, Open};
+pub use special::{descriptor_name, ls_tlv, LinkState, SrPolicy};
 pub use subset::{decode_update, AsPath, DecodeContext, Ipv4Prefix, PathAttributes, Update};
 pub use tunnel::{route_target, Field as TunnelField, TunnelEncapsulation, TunnelTlv};
-pub use update::{encode_updates, BgpUpdate};
+pub use update::{encode_updates, BgpUpdate, UpdateSections};
 
 pub const HEADER_LEN: usize = 19;
 pub const MAX_LEN: usize = 4096;

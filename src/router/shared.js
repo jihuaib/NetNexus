@@ -14,6 +14,18 @@ export const mainWindow = {
     meta: { keepAlive: true }
 };
 
+export const processMonitor = {
+    path: 'process-resource-manager',
+    name: 'ProcessResourceManagerMonitor',
+    component: () => import('../view/system/ProcessResourceManager.vue'),
+    meta: {
+        monitorWindow: true,
+        windowTitle: '进程资源管理器 - NetNexus',
+        monitorCompactTop: true,
+        monitorTestId: 'process-resource-manager-shell'
+    }
+};
+
 export const syslogMonitor = {
     path: 'syslog-message-log',
     name: 'SyslogMessageLogMonitor',

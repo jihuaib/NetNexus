@@ -1,20 +1,25 @@
-use crate::{ingest::Client, number, store::Database, Emit};
+mod pool;
+
+use self::pool::{Lease, Pool, Threads};
+use crate::{ingest::Parser, number, store::Database, Emit};
 use anyhow::{ensure, Result};
-use netnexus_bmp_codec::{decode_message, frame_length};
+use netnexus_bmp_codec::frame_length;
 use serde_json::Value;
 use socket2::{Domain, Socket, Type};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::{watch, Semaphore},
+    sync::watch,
     task::{JoinHandle, JoinSet},
-    time::{sleep, timeout},
+    time::{sleep, timeout_at, Instant},
 };
 
 pub(crate) struct Server {
     stop: watch::Sender<bool>,
     workers: JoinHandle<()>,
+    pool: Arc<Pool>,
+    threads: Threads,
 }
 
 fn listener(address: SocketAddr, auth: &Value) -> Result<Option<TcpListener>> {
@@ -56,9 +61,10 @@ impl Server {
         let v4 = listener(([0; 4], port).into(), &auth)?;
         let v6 = listener(([0; 8], port).into(), &auth)?;
         ensure!(v4.is_some() || v6.is_some(), "未配置可用的 BMP 监听地址");
-        let decoders = Arc::new(Semaphore::new(
-            number(&config["threadCount"]).unwrap_or(4) as usize
-        ));
+        let count = number(&config["threadCount"]).unwrap_or(4) as usize;
+        let (pool, threads) = Pool::new(count, db.clone(), emit)?;
+        db.start();
+        let incoming = pool.clone();
         let (stop, mut rx) = watch::channel(false);
         let workers = tokio::spawn(async move {
             let mut clients = JoinSet::new();
@@ -71,13 +77,7 @@ impl Server {
                     _ = rx.changed() => break,
                     Some(_) = clients.join_next() => continue,
                     _ = sweep.tick() => {
-                        let send=emit.clone();
-                        let _=db.with(move|store|{
-                            if crate::refresh::sweep(store.conn()?,timeout_ms,&send).is_err(){
-                                store.write_failures+=1;
-                            }
-                            Ok(())
-                        }).await;
+                        incoming.sweep(timeout_ms);
                         continue;
                     }
                     stream = accept(&v4) => stream,
@@ -87,9 +87,11 @@ impl Server {
                     sleep(Duration::from_millis(100)).await;
                     continue;
                 };
-                if clients.len() >= 256 {
+                // The lease covers the TCP handshake through the writer's CLOSE
+                // acknowledgement. A full pool refuses the socket without queuing it.
+                let Some(lease) = incoming.reserve(remote) else {
                     continue;
-                }
+                };
                 let Ok(profile) = netnexus_tcp_auth::matched_profile(&stream, &auth) else {
                     continue;
                 };
@@ -98,42 +100,86 @@ impl Server {
                 };
                 clients.spawn(collect(
                     stream,
-                    Client::new(local, remote, config.clone(), profile),
-                    db.clone(),
+                    Parser::new(local, remote, config.clone(), profile),
                     rx.clone(),
-                    emit.clone(),
-                    decoders.clone(),
+                    lease,
                 ));
             }
             drop((v4, v6));
             while clients.join_next().await.is_some() {}
         });
-        Ok(Self { stop, workers })
+        Ok(Self {
+            stop,
+            workers,
+            pool,
+            threads,
+        })
+    }
+
+    pub fn status(&self) -> Value {
+        self.pool.status()
+    }
+
+    pub async fn mutate(&self, method: String, args: Vec<Value>) -> Result<Value> {
+        self.pool.mutate(method, args).await
     }
 
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         let _ = self.workers.await;
+        drop(self.pool);
+        let _ = tokio::task::spawn_blocking(move || {
+            for thread in self.threads {
+                let _ = thread.join();
+            }
+        })
+        .await;
     }
+}
+
+const READ_BUFFER: usize = 65536;
+const MAX_FRAME: usize = 1024 * 1024;
+
+// read_exact hides partial bytes. Track only incomplete reads so the status
+// endpoint can account for a slow client without a lock per complete frame.
+async fn fill(
+    reader: &mut BufReader<TcpStream>,
+    mut dst: &mut [u8],
+    mut used: usize,
+    lease: &Lease,
+) -> Result<()> {
+    while !dst.is_empty() {
+        let count = reader.read(dst).await?;
+        ensure!(count > 0, "BMP 连接已关闭");
+        used += count;
+        dst = &mut dst[count..];
+        if !dst.is_empty() {
+            lease.retained(used);
+        }
+    }
+    Ok(())
 }
 
 // Bound each batch by both bytes and frame count. A blocked writer naturally
 // backpressures this TCP connection instead of queuing unbounded updates.
-async fn read_batch(reader: &mut BufReader<TcpStream>) -> Result<Vec<Vec<u8>>> {
+async fn read_batch(reader: &mut BufReader<TcpStream>, lease: &Lease) -> Result<Vec<Vec<u8>>> {
     let mut frames = Vec::new();
     let mut size = 0;
     loop {
         let mut header = [0; 6];
-        reader.read_exact(&mut header).await?;
+        fill(reader, &mut header, 0, lease).await?;
         let len = frame_length(&header)?;
-        ensure!((6..=1024 * 1024).contains(&len), "BMP 帧长度异常");
+        ensure!((6..=MAX_FRAME).contains(&len), "BMP 帧长度异常");
         let mut frame = vec![0; len];
         frame[..6].copy_from_slice(&header);
-        reader.read_exact(&mut frame[6..]).await?;
+        if len > 6 && reader.buffer().is_empty() {
+            lease.retained(6);
+        }
+        fill(reader, &mut frame[6..], 6, lease).await?;
         frames.push(frame);
         size += len;
         let buffer = reader.buffer();
-        if size >= 65536
+        if size >= READ_BUFFER
             || frames.len() >= 128
             || buffer.len() < 6
             || frame_length(&buffer[..6]).map_or(true, |len| len > buffer.len())
@@ -146,87 +192,45 @@ async fn read_batch(reader: &mut BufReader<TcpStream>) -> Result<Vec<Vec<u8>>> {
 
 async fn collect(
     stream: TcpStream,
-    mut client: Client,
-    db: Database,
+    mut parser: Parser,
     mut stop: watch::Receiver<bool>,
-    emit: Emit,
-    decoders: Arc<Semaphore>,
+    mut lease: Lease,
 ) {
-    let mut reader = BufReader::with_capacity(65536, stream);
+    let mut reader = BufReader::with_capacity(READ_BUFFER, stream);
+    let handshake = Instant::now() + Duration::from_secs(15);
+    let mut draining = None;
     loop {
-        let batch = tokio::select! {
-            biased;
-            _ = stop.changed() => break,
-            frames = async {
-                if client.connected() {
-                    read_batch(&mut reader).await
-                } else {
-                    timeout(Duration::from_secs(30), read_batch(&mut reader)).await?
+        // Keep the same read future when STOP races a partial header. Allow
+        // buffered complete frames through, but never wait on a stalled peer
+        // indefinitely or cut short an accepted parser/writer operation.
+        let batch = {
+            let buffered = reader.buffer();
+            let complete = buffered.len() >= 6
+                && frame_length(buffered).is_ok_and(|len| len <= buffered.len());
+            let mut pending = std::pin::pin!(read_batch(&mut reader, &lease));
+            if let Some(deadline) = draining {
+                if !complete && Instant::now() >= deadline {
+                    break;
                 }
-            } => frames,
-        };
-        let Ok(frames) = batch else { break };
-        let Ok(_permit) = decoders.acquire().await else {
-            break;
-        };
-        let frame_count = frames.len();
-        let Ok(messages) = tokio::task::spawn_blocking(move || {
-            frames
-                .into_iter()
-                .filter_map(|frame| decode_message(&frame).ok())
-                .collect::<Vec<_>>()
-        })
-        .await
-        else {
-            break;
-        };
-        let send = emit.clone();
-        let result = db
-            .with(move |store| {
-                store.invalid_frames += (frame_count - messages.len()) as u64;
-                let mut done = false;
-                for message in messages {
-                    match client.apply(store.conn()?, message, &send) {
-                        Ok(false) => {}
-                        Ok(true) => {
-                            done = true;
-                            break;
-                        }
-                        Err(error) => {
-                            if error.is::<rusqlite::Error>() {
-                                store.write_failures += 1;
-                            } else {
-                                store.invalid_frames += 1;
-                            }
-                            // The failed transaction rolled back. Never publish
-                            // change hints for its partially processed scopes.
-                            return Ok((client, true));
-                        }
+                timeout_at(deadline, &mut pending).await
+            } else {
+                tokio::select! {
+                    biased;
+                    _=stop.changed()=>{
+                        let deadline=Instant::now()+Duration::from_millis(100);
+                        draining=Some(deadline);
+                        timeout_at(deadline,&mut pending).await
                     }
+                    _=tokio::time::sleep_until(handshake),if !lease.initiated()=>break,
+                    frames=&mut pending=>Ok(frames),
                 }
-                store.dropped_updates += std::mem::take(&mut client.dropped_updates);
-                store.diagnostics.append(&mut client.diagnostics);
-                let excess = store.diagnostics.len().saturating_sub(32);
-                store.diagnostics.drain(..excess);
-                if client.flush(store.conn()?, &send).is_err() {
-                    store.write_failures += 1;
-                    done = true;
-                }
-                Ok((client, done))
-            })
-            .await;
-        let Ok((next, done)) = result else { return };
-        client = next;
-        if done {
-            break;
+            }
+        };
+        let Ok(Ok(frames)) = batch else { break };
+        match lease.process(parser, frames, reader.buffer().len()).await {
+            Ok((next, false)) => parser = next,
+            _ => break,
         }
     }
-    let _ = db
-        .with(move |store| {
-            if client.close(store.conn()?, &emit).is_err() {
-                store.write_failures += 1;
-            }
-            Ok(())
-        })
-        .await;
+    lease.close().await;
 }

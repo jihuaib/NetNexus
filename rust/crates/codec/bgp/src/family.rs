@@ -67,7 +67,7 @@ impl AddressFamily {
         let [a, b] = self.afi.to_be_bytes();
         [a, b, self.safi]
     }
-    pub(crate) fn read(input: &mut &[u8]) -> std::io::Result<Self> {
+    pub fn read(input: &mut &[u8]) -> std::io::Result<Self> {
         let [a, b, safi] = number(input)?;
         Ok(Self {
             afi: u16::from_be_bytes([a, b]),

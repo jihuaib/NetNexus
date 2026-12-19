@@ -1,0 +1,202 @@
+{
+  "sqlite": "3.54.0",
+  "measurementSHA256": "d08b7dc1cd3eefb94993d4298de5d76821339bc537579b455d5637ca1683ac96",
+  "auditScriptSHA256": "02c8917880ae03e4386e736f807f1fd7b544c0e037ab55c84c38105f18fd953a",
+  "summary": {
+    "databases": 6,
+    "totalRows": 6000012,
+    "verifiedReplays": 6000000,
+    "markerRows": 12,
+    "postStopStale": 6000012,
+    "attributeRefs": 6000012,
+    "annotationRefs": 6000012
+  },
+  "results": [
+    {
+      "kind": "peer",
+      "round": 0,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701326174,
+        "203.0.2.0/24": 1797701327850
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701326189,
+      "maxSeenMs": 1797701327850,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "22fd0e70a05437fcc30f10df0fdb8422a40d69369fa3259eb03b55099feb243e",
+      "writerIndex": 0
+    },
+    {
+      "kind": "peer",
+      "round": 1,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701349179,
+        "203.0.2.0/24": 1797701350865
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701349207,
+      "maxSeenMs": 1797701350865,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "22fd0e70a05437fcc30f10df0fdb8422a40d69369fa3259eb03b55099feb243e",
+      "writerIndex": 0
+    },
+    {
+      "kind": "peer",
+      "round": 2,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701356838,
+        "203.0.2.0/24": 1797701358462
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701356860,
+      "maxSeenMs": 1797701358461,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "22fd0e70a05437fcc30f10df0fdb8422a40d69369fa3259eb03b55099feb243e",
+      "writerIndex": 0
+    },
+    {
+      "kind": "loc-rib",
+      "round": 0,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701333914,
+        "203.0.2.0/24": 1797701335623
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701333927,
+      "maxSeenMs": 1797701335623,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "33cdda6a8cea249c6b0e49ac5284696ee7fa2364e00dead281126200b0806374",
+      "writerIndex": 0
+    },
+    {
+      "kind": "loc-rib",
+      "round": 1,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701341581,
+        "203.0.2.0/24": 1797701343296
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701341611,
+      "maxSeenMs": 1797701343296,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "33cdda6a8cea249c6b0e49ac5284696ee7fa2364e00dead281126200b0806374",
+      "writerIndex": 0
+    },
+    {
+      "kind": "loc-rib",
+      "round": 2,
+      "fileBytes": 192974848,
+      "integrityCheck": "ok",
+      "foreignKeyViolations": 0,
+      "totalRows": 1000002,
+      "scopeGroups": 1,
+      "active": 0,
+      "stale": 1000002,
+      "historyGroups": 1,
+      "historyRemaining": 1000002,
+      "markersMs": {
+        "203.0.1.0/24": 1797701364240,
+        "203.0.2.0/24": 1797701365900
+      },
+      "businessRows": 1000000,
+      "verifiedReplays": 1000000,
+      "minSeenMs": 1797701364257,
+      "maxSeenMs": 1797701365900,
+      "attributes": {
+        "groups": 101,
+        "refs": 1000002
+      },
+      "annotations": {
+        "groups": 1,
+        "refs": 1000002
+      },
+      "sourceId": "33cdda6a8cea249c6b0e49ac5284696ee7fa2364e00dead281126200b0806374",
+      "writerIndex": 0
+    }
+  ]
+}

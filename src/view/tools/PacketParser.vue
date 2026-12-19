@@ -123,7 +123,8 @@
 </template>
 
 <script setup>
-    import { ref, onMounted } from 'vue';
+    import { useToolsPlatform } from '../../platform/tools';
+    import { ref } from 'vue';
     import { notify } from '../../utils/notify';
     import { FormValidator, createPacketDataValidationRules } from '../../utils/validationCommon';
     import {
@@ -134,6 +135,9 @@
         TRANSPORT_PROTOCOL,
         TRANSPORT_PROTOCOL_NAME
     } from '../../const/toolsConst';
+
+    const { toolsApi } = useToolsPlatform();
+
     defineOptions({
         name: 'PacketParser'
     });
@@ -214,7 +218,7 @@
     // 显示历史记录弹窗
     const showParseHistory = async () => {
         try {
-            const resp = await window.toolsApi.getPacketParserHistory();
+            const resp = await toolsApi.getPacketParserHistory();
             if (resp.status === 'success') {
                 parseHistory.value = resp.data || [];
                 historyModalVisible.value = true;
@@ -257,7 +261,7 @@
     // 清空历史记录
     const clearHistory = async () => {
         try {
-            const resp = await window.toolsApi.clearPacketParserHistory();
+            const resp = await toolsApi.clearPacketParserHistory();
             if (resp.status === 'success') {
                 parseHistory.value = [];
                 notify.success('历史记录已清空');
@@ -290,10 +294,7 @@
                 transportProtocol: formState.value.transportProtocol
             };
 
-            let resp;
-
-            // 根据报文类型选择不同的解析方法
-            resp = await window.toolsApi.parsePacket(payload);
+            const resp = await toolsApi.parsePacket(payload);
 
             if (resp.status === 'success') {
                 rawParseResult.value = resp.data;
@@ -318,8 +319,6 @@
             }
         }
     });
-
-    onMounted(async () => {});
 </script>
 
 <style scoped>

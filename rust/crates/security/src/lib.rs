@@ -18,9 +18,11 @@ pub enum Role {
     Operator,
     Monitor,
     BmpMonitor(String),
+    ProcessMonitor,
 }
 
 struct Grant {
+    id: Uuid,
     role: Role,
     expires: Instant,
 }
@@ -49,6 +51,7 @@ impl Access {
         self.codes.insert(
             code.clone(),
             Grant {
+                id: Uuid::new_v4(),
                 role,
                 expires: now + CODE_LIFETIME,
             },
@@ -76,6 +79,7 @@ impl Access {
         self.sessions.insert(
             token.clone(),
             Grant {
+                id: Uuid::new_v4(),
                 role,
                 expires: now + SESSION_IDLE,
             },
@@ -89,12 +93,17 @@ impl Access {
     }
 
     pub fn authorize(&mut self, token: &str) -> Option<Role> {
+        self.authorize_session(token).map(|(role, _)| role)
+    }
+
+    // Protocol runtimes identify the session without retaining its bearer credential.
+    pub fn authorize_session(&mut self, token: &str) -> Option<(Role, Uuid)> {
         let now = Instant::now();
         let grant = self.sessions.get_mut(token)?;
         if self.server_code.is_some() && grant.expires <= now {
             return None;
         }
         grant.expires = now + SESSION_IDLE;
-        Some(grant.role.clone())
+        Some((grant.role.clone(), grant.id))
     }
 }

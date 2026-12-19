@@ -10,6 +10,8 @@
                                     <nn-tooltip :title="validationErrors.port" :open="!!validationErrors.port">
                                         <nn-input-number
                                             v-model:value="formData.port"
+                                            aria-label="监听端口"
+                                            :disabled="lockConfig"
                                             :min="1"
                                             :max="65535"
                                             style="width: 100%"
@@ -21,18 +23,12 @@
                             <nn-col :span="16">
                                 <nn-form-item label="根目录">
                                     <nn-tooltip :title="validationErrors.rootDir" :open="!!validationErrors.rootDir">
-                                        <nn-input-group compact>
-                                            <nn-input
-                                                v-model:value="formData.rootDir"
-                                                :status="validationErrors.rootDir ? 'error' : ''"
-                                                style="width: calc(100% - 40px)"
-                                                readonly
-                                                placeholder="请选择 TFTP 文件根目录"
-                                            />
-                                            <nn-button type="primary" @click="selectDirectory">
-                                                <folder-outlined />
-                                            </nn-button>
-                                        </nn-input-group>
+                                        <TransferDirectory
+                                            v-model:value="formData.rootDir"
+                                            :status="validationErrors.rootDir ? 'error' : ''"
+                                            :disabled="lockConfig"
+                                            placeholder="请选择 TFTP 文件根目录"
+                                        />
                                     </nn-tooltip>
                                 </nn-form-item>
                             </nn-col>
@@ -47,6 +43,8 @@
                                     >
                                         <nn-input-number
                                             v-model:value="formData.blockSize"
+                                            aria-label="块大小"
+                                            :disabled="lockConfig"
                                             :min="8"
                                             :max="65464"
                                             addon-after="字节"
@@ -61,6 +59,8 @@
                                     <nn-tooltip :title="validationErrors.timeout" :open="!!validationErrors.timeout">
                                         <nn-input-number
                                             v-model:value="formData.timeout"
+                                            aria-label="超时时间"
+                                            :disabled="lockConfig"
                                             :min="1"
                                             :max="255"
                                             addon-after="秒"
@@ -75,6 +75,8 @@
                                     <nn-tooltip :title="validationErrors.retries" :open="!!validationErrors.retries">
                                         <nn-input-number
                                             v-model:value="formData.retries"
+                                            aria-label="重传次数"
+                                            :disabled="lockConfig"
                                             :min="0"
                                             :max="20"
                                             style="width: 100%"
@@ -88,12 +90,12 @@
                         <nn-row :gutter="24">
                             <nn-col :span="8">
                                 <nn-form-item label="允许读取(下载)">
-                                    <nn-switch v-model:checked="formData.allowRead" />
+                                    <nn-switch v-model:checked="formData.allowRead" :disabled="lockConfig" />
                                 </nn-form-item>
                             </nn-col>
                             <nn-col :span="8">
                                 <nn-form-item label="允许写入(上传)">
-                                    <nn-switch v-model:checked="formData.allowWrite" />
+                                    <nn-switch v-model:checked="formData.allowWrite" :disabled="lockConfig" />
                                 </nn-form-item>
                             </nn-col>
                         </nn-row>
@@ -108,12 +110,18 @@
                                 <nn-button
                                     type="primary"
                                     :loading="serverLoading"
-                                    :disabled="isServerRunning"
+                                    :disabled="isServerRunning || unavailable || configPending"
                                     @click="startTftp"
                                 >
                                     启动服务器
                                 </nn-button>
-                                <nn-button type="primary" danger :disabled="!isServerRunning" @click="stopTftp">
+                                <nn-button
+                                    type="primary"
+                                    danger
+                                    :loading="stopping"
+                                    :disabled="!isServerRunning || unavailable"
+                                    @click="stopTftp"
+                                >
                                     停止服务器
                                 </nn-button>
                             </nn-space>
@@ -128,15 +136,15 @@
                 <nn-card title="服务状态" class="adaptive-config-fill-card">
                     <nn-descriptions :column="2" bordered>
                         <nn-descriptions-item label="服务状态">
-                            <nn-tag :color="isServerRunning ? 'green' : 'red'">
-                                {{ isServerRunning ? '运行中' : '已停止' }}
+                            <nn-tag :color="disconnected ? 'warning' : isServerRunning ? 'green' : 'red'">
+                                {{ disconnected ? '状态待同步' : isServerRunning ? '运行中' : '已停止' }}
                             </nn-tag>
                         </nn-descriptions-item>
-                        <nn-descriptions-item label="监听端口">{{ formData.port }}</nn-descriptions-item>
+                        <nn-descriptions-item label="监听端口">{{ activeConfig.port }}</nn-descriptions-item>
                         <nn-descriptions-item label="根目录" :span="2">
-                            {{ formData.rootDir || '-' }}
+                            {{ activeConfig.rootDir || '-' }}
                         </nn-descriptions-item>
-                        <nn-descriptions-item label="块大小">{{ formData.blockSize }} 字节</nn-descriptions-item>
+                        <nn-descriptions-item label="块大小">{{ activeConfig.blockSize }} 字节</nn-descriptions-item>
                         <nn-descriptions-item label="已记录传输">{{ transferCount }}</nn-descriptions-item>
                         <nn-descriptions-item label="最近传输时间">{{ lastTransferAt }}</nn-descriptions-item>
                         <nn-descriptions-item label="最近客户端">{{ lastClient }}</nn-descriptions-item>
@@ -148,9 +156,10 @@
 </template>
 
 <script setup>
-    import { ref, onMounted, onActivated, onDeactivated } from 'vue';
+    import { ref, computed, onActivated, onDeactivated } from 'vue';
     import { notify } from '../../utils/notify';
-    import { FolderOutlined } from 'netnexus-ui/icons';
+    import TransferDirectory from '../../components/TransferDirectory.vue';
+    import { useTransferPlatform, useTransferRuntime } from '../../platform/transfer';
     import { DEFAULT_VALUES, TFTP_SUB_EVT_TYPES, TFTP_EVENT_PAGE_ID } from '../../const/tftpConst';
     import EventBus from '../../utils/eventBus';
 
@@ -177,7 +186,12 @@
         retries: ''
     });
 
-    const serverLoading = ref(false);
+    const { session, tftpApi } = useTransferPlatform();
+    const configPending = ref(true);
+    const activeConfig = computed(() => session?.transfers.tftp.runtime.value?.config || formData.value);
+    const lockConfig = computed(() =>
+        Boolean(session && (configPending.value || unavailable.value || isServerRunning.value))
+    );
     const isServerRunning = ref(false);
     const transferCount = ref(0);
     const lastTransferAt = ref('-');
@@ -213,29 +227,30 @@
     };
 
     const loadConfig = async () => {
+        configPending.value = true;
         try {
-            const result = await window.tftpApi.getTftpConfig();
-            if (result.status === 'success' && result.data) {
-                formData.value = { ...formData.value, ...result.data };
-            }
+            const result = await tftpApi.getTftpConfig();
+            if (result.status === 'success') {
+                if (result.data) formData.value = { ...formData.value, ...result.data };
+            } else notify.error(result.msg || '加载配置失败');
         } catch (error) {
-            notify.error('加载配置失败: ' + error.message);
+            notify.error('加载配置失败，' + error.message);
+        } finally {
+            configPending.value = false;
         }
     };
 
-    const selectDirectory = async () => {
-        try {
-            const result = await window.commonApi.selectDirectory();
-            if (result.status === 'success') {
-                const data = result.data;
-                if (data.filePaths && data.filePaths.length > 0) {
-                    formData.value.rootDir = data.filePaths[0];
-                }
-            }
-        } catch (error) {
-            notify.error(`选择目录失败: ${error.message}`);
+    const { serverLoading, stopping, unavailable, disconnected } = useTransferRuntime(
+        session,
+        'tftp',
+        loadConfig,
+        state => {
+            isServerRunning.value = state.running;
+            transferCount.value = state.stats?.transferCount ?? 0;
+            lastTransferAt.value = state.stats?.lastTransferAt || '-';
+            lastClient.value = state.stats?.lastClient || '-';
         }
-    };
+    );
 
     const startTftp = async () => {
         if (!validateConfig()) {
@@ -244,15 +259,15 @@
         }
 
         try {
+            serverLoading.value = true;
             const payload = JSON.parse(JSON.stringify(formData.value));
-            const saveResult = await window.tftpApi.saveTftpConfig(payload);
+            const saveResult = await tftpApi.saveTftpConfig(payload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-            const startResult = await window.tftpApi.startTftp(payload);
+            const startResult = await tftpApi.startTftp(payload);
             if (startResult.status === 'success') {
                 isServerRunning.value = true;
                 notify.success(startResult.msg || 'TFTP服务启动成功');
@@ -268,7 +283,8 @@
 
     const stopTftp = async () => {
         try {
-            const result = await window.tftpApi.stopTftp();
+            stopping.value = true;
+            const result = await tftpApi.stopTftp();
             if (result.status === 'success') {
                 notify.success(result.msg || 'TFTP服务已停止');
                 isServerRunning.value = false;
@@ -280,6 +296,8 @@
             }
         } catch (error) {
             notify.error('TFTP服务停止失败: ' + error.message);
+        } finally {
+            stopping.value = false;
         }
     };
 
@@ -313,16 +331,17 @@
         }
     });
 
-    onMounted(() => {
-        loadConfig();
-    });
-
+    let initialized = false;
     onActivated(() => {
-        EventBus.on('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_CONFIG, handleTftpEvent);
+        if (!initialized) {
+            initialized = true;
+            loadConfig();
+        }
+        if (!session) EventBus.on('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_CONFIG, handleTftpEvent);
     });
 
     onDeactivated(() => {
-        EventBus.off('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_CONFIG);
+        if (!session) EventBus.off('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_CONFIG);
     });
 </script>
 

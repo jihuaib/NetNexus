@@ -5,6 +5,36 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+/// Rotate only populated scopes. This generation is independent of the
+/// protocol epoch: a reconnect must not overwrite an older stale reason.
+pub fn mark_stale(db: &Connection, src: &str, scope: Option<&str>, reason: &str) -> Result<usize> {
+    let filter = if scope.is_some() {
+        "src=?1 AND id=?2 AND active>0"
+    } else {
+        "src=?1 AND ?2 IS NULL AND active>0"
+    };
+    let mut insert = db.prepare_cached(&format!(
+        "INSERT INTO history(scope,generation,staleAt,reason,remaining)
+         SELECT seq,generation,?3,?4,active FROM scopes WHERE {filter} RETURNING remaining"
+    ))?;
+    let count = insert
+        .query_map(params![src, scope, crate::store::now(), reason], |row| {
+            row.get::<_, usize>(0)
+        })?
+        .sum::<rusqlite::Result<usize>>()?;
+    db.prepare_cached(&format!(
+        "UPDATE scopes SET generation=generation+1,stale=stale+active,active=0 WHERE {filter}"
+    ))?
+    .execute(params![src, scope])?;
+    Ok(count)
+}
+
+pub fn collect(db: &Connection) -> Result<()> {
+    use netnexus_route_storage::Dictionary;
+    Dictionary::Attributes.collect(db)?;
+    Dictionary::Annotations.collect(db)
+}
+
 pub fn connect(db: &Connection, src: &str) -> Result<()> {
     db.execute(
         "UPDATE epochs SET started=? WHERE scope IN (SELECT id FROM scopes WHERE src=?)",
@@ -53,7 +83,8 @@ pub fn down(db: &Connection, scope: &str, reason: &str) -> Result<()> {
 
 pub fn purge(db: &Connection, scope: &str) -> Result<usize> {
     Ok(db.execute(
-        "DELETE FROM routes WHERE scope=? AND staleAt IS NOT NULL",
+        "DELETE FROM routes WHERE scope=(SELECT seq FROM scopes WHERE id=?1)
+           AND generation<(SELECT generation FROM scopes WHERE id=?1)",
         [scope],
     )?)
 }
@@ -80,9 +111,11 @@ pub fn sweep(db: &Connection, timeout_ms: i64, emit: &Emit) -> Result<()> {
     let mut changed = Vec::new();
     for (scope, state, client) in expired {
         // One transaction per sweep, bounded work when an entire table expires.
-        let deleted=tx.execute(
-            "DELETE FROM routes WHERE id IN (SELECT id FROM routes WHERE scope=? AND staleAt IS NOT NULL LIMIT 5000)",
-            [&scope]
+        let deleted = tx.execute(
+            "DELETE FROM routes WHERE id IN
+                (SELECT id FROM routes WHERE scope=(SELECT seq FROM scopes WHERE id=?1)
+                 AND generation<(SELECT generation FROM scopes WHERE id=?1) LIMIT 5000)",
+            [&scope],
         )?;
         if deleted < 5000 {
             let (state, reason) = if state == "down" {
@@ -100,6 +133,7 @@ pub fn sweep(db: &Connection, timeout_ms: i64, emit: &Emit) -> Result<()> {
             break;
         }
     }
+    collect(&tx)?;
     tx.commit()?;
     for (scope, client, count) in changed {
         topology::changed(db, emit, &client, &scope, 0, count)?;

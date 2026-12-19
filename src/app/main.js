@@ -6,21 +6,33 @@ import 'netnexus-ui/style.css';
 import '../assets/styles/common.css';
 import App from '../App.vue';
 import store from '../store';
-import { createAppRouter, mainWindow, monitorWindow, syslogModule, syslogMonitor } from '../router/shared';
+import {
+    createAppRouter,
+    mainWindow,
+    monitorWindow,
+    processMonitor,
+    syslogModule,
+    syslogMonitor
+} from '../router/shared';
 import { consumeBootstrap, signalReadyAfterPaint, signalStartupError } from '../platform/windows';
 import { bgpModule, bmpModule, bmpMonitors } from '../router/routing';
+import { toolsModule } from '../router/tools';
+import { ftpModule, tftpModule } from '../router/transfer';
 import { createSession } from './session';
 
 async function mountApp() {
     const code = consumeBootstrap();
     initializeTheme();
     const router = createAppRouter([
-        { ...monitorWindow, children: [syslogMonitor, ...bmpMonitors] },
+        { ...monitorWindow, children: [processMonitor, syslogMonitor, ...bmpMonitors] },
         {
             ...mainWindow,
             children: [
                 { path: '/', redirect: '/syslog' },
+                toolsModule,
                 syslogModule,
+                ftpModule,
+                tftpModule,
                 bgpModule,
                 {
                     ...bmpModule,

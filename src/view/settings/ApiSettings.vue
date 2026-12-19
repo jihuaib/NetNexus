@@ -90,7 +90,7 @@
         <nn-settings-section title="运行状态" description="查看当前 HTTP API 与 Telnet CLI 的监听状态。">
             <div class="api-status-panel">
                 <nn-alert
-                    :type="apiStatus.running ? 'success' : 'info'"
+                    :type="apiStatus.error ? 'error' : apiStatus.running ? 'success' : 'info'"
                     :message="apiStatusMessage"
                     :description="apiStatusDescription"
                     show-icon
@@ -123,7 +123,9 @@
 
         <div class="settings-page-actions">
             <nn-space wrap>
-                <nn-button type="primary" @click="saveSettings">保存并应用</nn-button>
+                <nn-button type="primary" :loading="saving" :disabled="!loaded" @click="saveSettings">
+                    保存并应用
+                </nn-button>
                 <nn-button @click="refreshStatus">刷新状态</nn-button>
             </nn-space>
         </div>
@@ -134,6 +136,11 @@
     import { computed, ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { API_ACCESS_MODE, DEFAULT_API_SETTINGS } from '../../const/apiConst';
+    import { useExternalAccessPlatform } from '../../platform/externalAccess';
+
+    const commonApi = useExternalAccessPlatform();
+    const saving = ref(false);
+    const loaded = ref(false);
 
     const settingsForm = ref({
         ...DEFAULT_API_SETTINGS
@@ -210,18 +217,24 @@
         return `${modeLabel(apiStatus.value.mode)} 正在运行`;
     });
 
-    const apiStatusDescription = computed(() =>
-        apiStatus.value.running ? '当前对外接入服务已启动。' : 'HTTP API 与 Telnet CLI 当前均未监听。'
-    );
+    const apiStatusDescription = computed(() => {
+        const status = apiStatus.value;
+        if (status.error) return status.error;
+        if (status.cli.running) return `当前会话 ${status.cli.sessions} / ${status.cli.maxSessions}`;
+        return status.running ? '当前对外接入服务已启动。' : 'HTTP API 与 Telnet CLI 当前均未监听。';
+    });
 
     const getSettings = async () => {
         try {
-            const settings = await window.commonApi.getApiSettings();
+            const settings = await commonApi.getApiSettings();
             if (settings.status === 'success' && settings.data) {
                 settingsForm.value = {
                     ...DEFAULT_API_SETTINGS,
                     ...settings.data
                 };
+                loaded.value = true;
+            } else {
+                notify.error(settings.msg || '获取接入设置失败');
             }
         } catch (error) {
             console.error('获取API设置失败', error);
@@ -255,6 +268,7 @@
         return {
             running: Boolean(data.running || http.running || cli.running),
             mode,
+            error: data.error,
             http,
             cli
         };
@@ -262,9 +276,11 @@
 
     const refreshStatus = async () => {
         try {
-            const result = await window.commonApi.getApiServerStatus();
+            const result = await commonApi.getApiServerStatus();
             if (result.status === 'success' && result.data) {
                 apiStatus.value = normalizeStatus(result.data);
+            } else {
+                notify.error(result.msg || '获取接入运行状态失败');
             }
         } catch (error) {
             console.error('获取接入运行状态失败', error);
@@ -272,16 +288,17 @@
     };
 
     const saveSettings = async () => {
-        if (!validateSettings()) {
+        if (saving.value || !loaded.value || !validateSettings()) {
             return;
         }
 
+        saving.value = true;
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
             payload.enabled = payload.mode !== API_ACCESS_MODE.NONE;
             payload.host = DEFAULT_API_SETTINGS.host;
             payload.cliHost = DEFAULT_API_SETTINGS.cliHost;
-            const result = await window.commonApi.saveApiSettings(payload);
+            const result = await commonApi.saveApiSettings(payload);
             if (result.status === 'success') {
                 notify.success('设置已保存');
                 await refreshStatus();
@@ -291,6 +308,8 @@
         } catch (error) {
             console.error('保存API设置失败', error);
             notify.error('保存设置失败');
+        } finally {
+            saving.value = false;
         }
     };
 

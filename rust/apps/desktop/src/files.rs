@@ -14,6 +14,15 @@ use crate::{confirm, Desktop};
 
 const MAX_CONFIG_SIZE: u64 = 64 * 1024;
 
+pub fn select_directory(app: &AppHandle) -> Result<Option<PathBuf>> {
+    app.dialog()
+        .file()
+        .set_title("选择文件传输根目录")
+        .blocking_pick_folder()
+        .map(|path| path.into_path().context("请选择本地目录"))
+        .transpose()
+}
+
 // Called on a blocking worker after taking a snapshot of the RIB. Waiting for
 // the native selector must not hold a database or protocol lifecycle lock.
 pub fn save_mrt(app: &AppHandle, name: &str, encoded: &str) -> Result<Option<String>> {

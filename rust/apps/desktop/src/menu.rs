@@ -33,6 +33,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let window = SubmenuBuilder::new(app, "窗口")
         .text("show", "显示主窗口")
         .text("monitor", "Syslog 消息监控")
+        .text("processes", "进程资源管理器")
         .separator()
         .minimize_with_text("最小化")
         .text("tray", "最小化到托盘")
@@ -47,6 +48,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let tray_menu = MenuBuilder::new(app)
         .text("show", "显示 NetNexus")
         .text("monitor", "Syslog 消息监控")
+        .text("processes", "进程资源管理器")
         .separator()
         .text("exit", "退出 NetNexus")
         .build()?;
@@ -87,6 +89,7 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         "monitor" => windows::show_monitor(app),
+        "processes" => windows::show_process_monitor(app),
         "settings" => {
             windows::focus_main(app);
             if let Some(main) = app.get_webview_window("main") {

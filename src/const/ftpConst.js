@@ -5,7 +5,8 @@ export const FTP_EVT_TYPES = {
 
 // 子事件类型
 export const FTP_SUB_EVT_TYPES = {
-    FTP_SUB_EVT_CONNCET: 1 // 客户断连接子事件
+    FTP_SUB_EVT_CONNCET: 1, // 客户端连接子事件
+    SERVER_STATUS: 2
 };
 
 // FTP服务器相关常量

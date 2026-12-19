@@ -2,6 +2,9 @@
     <div class="nn-container port-monitor-page">
         <!-- 配置面板 -->
         <nn-card title="端口监听配置" class="port-config-card">
+            <template v-if="session?.status.value.mode === 'server'" #extra>
+                <nn-tag>查看和关闭服务主机上的进程</nn-tag>
+            </template>
             <nn-form :label-col="labelCol" :wrapper-col="wrapperCol">
                 <nn-form-item label="刷新间隔">
                     <nn-space>
@@ -98,10 +101,13 @@
 </template>
 
 <script setup>
-    import { ref, computed, onActivated, onDeactivated } from 'vue';
+    import { useToolsPlatform } from '../../platform/tools';
+    import { ref, computed, onActivated, onDeactivated, onUnmounted, watch } from 'vue';
     import { dialog } from '../../utils/dialog';
     import { notify } from '../../utils/notify';
     import { ReloadOutlined } from 'netnexus-ui/icons';
+    const { nativeApi, session } = useToolsPlatform();
+
     defineOptions({
         name: 'PortMonitor'
     });
@@ -218,13 +224,16 @@
         }
     });
 
-    onDeactivated(() => {
-        stopAutoRefresh();
+    onDeactivated(stopAutoRefresh);
+    onUnmounted(stopAutoRefresh);
+    watch(refreshInterval, () => {
+        if (refreshTimer) startAutoRefresh();
     });
 
     // 加载端口信息
     async function loadPorts() {
-        if (!window.nativeApi) {
+        if (isLoading.value) return;
+        if (!nativeApi) {
             notify.error('端口监听API不可用');
             return;
         }
@@ -232,7 +241,7 @@
         isLoading.value = true;
 
         try {
-            const response = await window.nativeApi.getListeningPorts();
+            const response = await nativeApi.getListeningPorts();
 
             if (response.status === 'success') {
                 // 为每个端口添加唯一key
@@ -305,18 +314,18 @@
         // 确认对话框
         dialog.confirm({
             title: isCritical ? '⚠️ 关闭关键进程' : '确认关闭进程',
-            content: content,
+            content: session?.status.value.mode === 'server' ? '此操作将影响服务主机。' + content : content,
             okText: '确定',
             okType: 'danger',
             cancelText: '取消',
             async onOk() {
-                if (!window.nativeApi) {
+                if (!nativeApi) {
                     notify.error('进程管理API不可用');
                     return;
                 }
 
                 try {
-                    const response = await window.nativeApi.killProcess(pid);
+                    const response = await nativeApi.killProcess(pid);
 
                     if (response.status === 'success') {
                         notify.success(response.msg || `成功关闭进程 ${pid}`);

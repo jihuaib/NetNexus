@@ -1,3 +1,4 @@
+import { viewApi as adaptApi } from './viewApi';
 import EventBus from '../utils/eventBus';
 import { mrtFiles } from './mrt';
 import { openBmpMonitor } from './windows';
@@ -13,20 +14,7 @@ const messages = {
     importRouteViewsData: 'MRT 导入完成',
     sendRawPacket: '报文已发送'
 };
-function viewApi(api) {
-    const bindings = {};
-    for (const [name, operation] of Object.entries(api)) {
-        bindings[name] = async (...args) => {
-            try {
-                const data = await operation(...args);
-                return { status: 'success', msg: messages[name] || '', data };
-            } catch (error) {
-                return { status: 'error', msg: error.message, data: null };
-            }
-        };
-    }
-    return Object.freeze(bindings);
-}
+const viewApi = api => adaptApi(api, messages);
 
 export function installRoutingViews(bgp, bmp, status) {
     const subscriptions = new Set();

@@ -1,6 +1,8 @@
 # BMP SQLite 数据库说明
 
-本文档说明 NetNexus BMP 按 client 独立存储的 SQLite schema v14、固定路由分区、库内共享路由对象、整数代理键、持久候选驱动的对象回收、scope 计数，以及启动、写入、查询、清理和崩溃恢复行为。
+本文档说明 NetNexus Electron 版 BMP 按 client 独立存储的 SQLite schema v14、固定路由分区、库内共享路由对象、整数代理键、持久候选驱动的对象回收、scope 计数，以及启动、写入、查询、清理和崩溃恢复行为。
+
+Rust 桌面端和无界面服务沿用相同的线程数、接入上限和按来源分库规则，使用独立的数据目录与表结构。详见 [Rust BMP 运行说明](./RUST_M1.md#bmp)。
 
 ## 按 client 隔离的存储布局
 

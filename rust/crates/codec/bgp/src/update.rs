@@ -51,19 +51,35 @@ fn read_list(
     Ok(())
 }
 
-pub(crate) fn decode(mut input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpUpdate> {
+/// The three bounded regions of an UPDATE body. Packet inspection needs the
+/// original section lengths and attribute order, even for non-routable records.
+pub struct UpdateSections<'a> {
+    pub withdrawn: &'a [u8],
+    pub attributes: &'a [u8],
+    pub announced: &'a [u8],
+}
+
+impl<'a> UpdateSections<'a> {
+    pub fn read(mut input: &'a [u8]) -> Result<Self> {
+        let len = word(&mut input)?;
+        let withdrawn = take(&mut input, len)?;
+        let len = word(&mut input)?;
+        let attributes = take(&mut input, len)?;
+        Ok(Self {
+            withdrawn,
+            attributes,
+            announced: input,
+        })
+    }
+}
+
+pub(crate) fn decode(input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpUpdate> {
     let mut update = BgpUpdate::default();
     let ipv4 = AddressFamily::IPV4_UNICAST;
-    let len = word(&mut input)?;
-    read_list(
-        take(&mut input, len)?,
-        ipv4,
-        ctx,
-        mode,
-        &mut update.withdrawn,
-    )?;
-    let len = word(&mut input)?;
-    let decoded = attributes::decode(take(&mut input, len)?, ctx)?;
+    let sections = UpdateSections::read(input)?;
+    read_list(sections.withdrawn, ipv4, ctx, mode, &mut update.withdrawn)?;
+    let input = sections.announced;
+    let decoded = attributes::decode(sections.attributes, ctx)?;
     if mode == Mode::PlainIpv4 {
         ensure!(
             (1..=u8::MAX).all(|code| matches!(code, 1 | 2 | 3 | 5) || !decoded.has(code))
@@ -73,7 +89,7 @@ pub(crate) fn decode(mut input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpU
     }
     let has_path = decoded.has(2);
     update.attributes = decoded.attrs;
-    if len == 0 && input.is_empty() && update.withdrawn.is_empty() {
+    if sections.attributes.is_empty() && input.is_empty() && update.withdrawn.is_empty() {
         update.eor = Some(ipv4);
     }
     if !input.is_empty() {

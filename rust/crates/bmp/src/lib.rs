@@ -1,14 +1,22 @@
 //! Native BMP collector shared by the desktop and headless service.
 mod analysis;
+mod catalog;
+mod external;
+mod files;
 mod ingest;
 mod refresh;
 mod routes;
 mod runtime;
+mod settings;
 mod store;
 mod topology;
+mod write;
 
 use anyhow::{anyhow, ensure, Result};
+pub use external::BmpQuery;
+pub use files::database_files;
 use serde_json::{json, Value};
+pub use settings::BmpSettings;
 use std::{path::Path, sync::Arc};
 use tokio::sync::Mutex;
 
@@ -47,18 +55,11 @@ impl Bmp {
     pub async fn start_authenticated(&self, config: Value, auth: Value) -> Result<Value> {
         let mut guard = self.server.lock().await;
         ensure!(guard.is_none(), "BMP 服务已启动");
-        let config = self
-            .db
-            .with(move |s| {
-                let normalized = if config.is_null() {
-                    s.config.clone()
-                } else {
-                    normalize(&config)?
-                };
-                s.open()?;
-                Ok(normalized)
-            })
-            .await?;
+        let config = if config.is_null() {
+            self.db.settings.get()
+        } else {
+            normalize(&config)?
+        };
         ensure!(config["authType"] == auth["authType"], "BMP 认证方式不匹配");
         netnexus_tcp_auth::validate(&auth)?;
         *guard = Some(runtime::Server::start(
@@ -73,6 +74,8 @@ impl Bmp {
 
     pub async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value> {
         let first = args.first().cloned().unwrap_or(Value::Null);
+        let db = self.db.clone();
+        let emit = self.emit.clone();
         match method {
             "startBmp" => {
                 self.start_authenticated(first, json!({"authType":"none"}))
@@ -82,30 +85,52 @@ impl Bmp {
                 self.shutdown().await;
                 Ok(Value::Null)
             }
-            "getRouteLens" | "getRouteAssurance" => {
-                self.db.analyze(method == "getRouteLens", args).await
-            }
             "saveBmpConfig" | "deletePersistenceDatabase" => {
                 let guard = self.server.lock().await;
                 ensure!(guard.is_none(), "请先停止 BMP 服务");
                 let delete = method == "deletePersistenceDatabase";
-                self.db
-                    .with(move |s| {
-                        if delete {
-                            s.delete()
-                        } else {
-                            s.save(normalize(&first)?)
-                        }
+                tokio::task::spawn_blocking(move || {
+                    if delete {
+                        db.delete()
+                    } else {
+                        db.settings.save(&first)
+                    }
+                })
+                .await?
+            }
+            "deleteClientData" | "purgeStaleBgpRoutes" | "purgeStaleBgpInstanceRoutes" => {
+                let guard = self.server.lock().await;
+                let method = method.to_owned();
+                if let Some(server) = guard.as_ref() {
+                    server.mutate(method, args).await
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        let src = db.mutation_source(&first)?;
+                        db.mutate(None, &src, &method, &args, &emit)
                     })
+                    .await?
+                }
+            }
+            "getPersistenceStatus" => {
+                let guard = self.server.lock().await;
+                db.status(guard.is_some(), guard.as_ref().map(runtime::Server::status))
+            }
+            "getExternalQuery" => {
+                let kind = serde_json::from_value(first)?;
+                let input = args.into_iter().nth(1).unwrap_or_default();
+                let threads = self
+                    .server
+                    .lock()
                     .await
+                    .as_ref()
+                    .map(runtime::Server::status);
+                tokio::task::spawn_blocking(move || db.external(kind, &input, threads)).await?
             }
             _ => {
                 let running = self.running().await;
                 let method = method.to_owned();
-                let emit = self.emit.clone();
-                self.db
-                    .with(move |s| s.query(&method, &args, running, &emit))
-                    .await
+                tokio::task::spawn_blocking(move || db.query(&method, &args, running, &emit))
+                    .await?
             }
         }
     }

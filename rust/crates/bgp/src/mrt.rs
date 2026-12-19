@@ -163,8 +163,8 @@ fn read_record(
             let attrs = decode_attributes(raw, &ctx)?;
             let mut route = Route::imported(nlri, attrs);
             if target.safi == 4 {
-                route.body["mpNextHop"] = json!(route.attributes.next_hop);
-                route.body["nlriEncoding"] = json!("mpReach");
+                route.overrides["mpNextHop"] = json!(route.attributes.next_hop);
+                route.overrides["nlriEncoding"] = json!("mpReach");
             }
             routes.push(route);
             if routes.len() >= max {

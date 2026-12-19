@@ -193,6 +193,17 @@ fn peer_up(mut input: &[u8], version: u8, peer: &mut Peer) -> Result<Body> {
 }
 
 pub fn decode_message(bytes: &[u8]) -> Result<Message> {
+    decode(bytes, false)
+}
+
+/// Keep individual v4 BGP Message TLVs intact for packet inspection. One
+/// TLV can contain a batch or a damaged frame. It must never consume bytes
+/// from the following TLV. Collectors retain their stricter validation.
+pub fn inspect_message(bytes: &[u8]) -> Result<Message> {
+    decode(bytes, true)
+}
+
+fn decode(bytes: &[u8], inspect: bool) -> Result<Message> {
     ensure!(
         frame_length(bytes)? == bytes.len(),
         "BMP message length mismatch"
@@ -206,6 +217,20 @@ pub fn decode_message(bytes: &[u8]) -> Result<Message> {
         0..=3 | 6 => {
             let mut header = Peer::decode(&mut input)?;
             let body = match kind {
+                0 | 6 if inspect && version == 4 => {
+                    let records = decode_tlvs(input, true)?;
+                    if records.iter().any(|t| t.standard(7)) {
+                        header.extended_flags(&records);
+                    }
+                    if kind == 0 {
+                        Body::RouteMonitoring {
+                            messages: vec![],
+                            tlvs: records,
+                        }
+                    } else {
+                        Body::RouteMirroring(records)
+                    }
+                }
                 0 => route_monitoring(input, version, &mut header)?,
                 1 => {
                     let records = tlv::statistics(input, version, &mut tlvs)?;
@@ -260,9 +285,7 @@ pub fn decode_marked_update(
     tlvs: &[Tlv],
     marking: u16,
 ) -> Result<BgpUpdate> {
-    let add_path = tlvs
-        .iter()
-        .any(|t| t.kind == marking && t.value.get(3).is_some_and(|v| v & 0x80 != 0));
+    let add_path = marked_add_path(tlvs, marking);
     bgp::decode_monitored_update(bytes, ctx, add_path).or_else(|original| {
         let fallback = Context {
             four_octet_asns: !ctx.four_octet_asns,
@@ -270,4 +293,9 @@ pub fn decode_marked_update(
         };
         bgp::decode_monitored_update(bytes, &fallback, add_path).map_err(|_| original)
     })
+}
+
+pub fn marked_add_path(tlvs: &[Tlv], marking: u16) -> bool {
+    tlvs.iter()
+        .any(|t| t.kind == marking && t.value.get(3).is_some_and(|v| v & 0x80 != 0))
 }

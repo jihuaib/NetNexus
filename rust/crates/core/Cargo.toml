@@ -5,14 +5,22 @@ edition = "2021"
 publish = false
 
 [dependencies]
+netnexus-transfer-fs = { path = "../transfer-fs" }
+netnexus-ftp = { path = "../ftp" }
+netnexus-tftp = { path = "../tftp" }
 anyhow = "1"
 netnexus-tcp-auth = { path = "../tcp-auth" }
 netnexus-bgp = { path = "../bgp" }
 netnexus-bmp = { path = "../bmp" }
 netnexus-bmp-sample = { path = "../bmp-sample" }
+netnexus-codec-packet = { path = "../codec/packet" }
+netnexus-network-tools = { path = "../network-tools" }
+netnexus-socket-tools = { path = "../socket-tools" }
+netnexus-tools = { path = "../tools" }
 netnexus-storage = { path = "../storage" }
 netnexus-syslog = { path = "../syslog" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
+async-trait = "0.1"

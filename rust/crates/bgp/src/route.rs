@@ -16,7 +16,9 @@ pub type Wire = (Nlri, Attributes, bool, bool);
 pub struct Route {
     pub nlri: Nlri,
     pub attributes: Attributes,
-    pub body: Value,
+    /// Only fields supplied by generation rules or the importer.
+    /// The common display fields are reconstructed on read.
+    pub overrides: Value,
     pub mp_reach: bool,
     pub prepend: bool,
 }
@@ -220,11 +222,10 @@ impl Route {
     }
 
     pub fn imported(nlri: Nlri, attributes: Attributes) -> Self {
-        let body = Self::describe(&nlri, &attributes);
         Self {
             nlri,
             attributes,
-            body,
+            overrides: json!({}),
             mp_reach: false,
             prepend: true,
         }
@@ -509,18 +510,14 @@ fn build(id: u8, c: &Value, index: u32) -> Result<Route> {
     }
     let len = encode_nlri(&n, &ctx)?.len() + encode_attributes(&a, &ctx)?.len();
     ensure!(len <= 4000, "路由超出 BGP 报文长度限制");
-    let mut body = Route::describe(&n, &a);
-    body.as_object_mut()
-        .unwrap()
-        .append(fields.as_object_mut().unwrap());
     let mp_reach = c["nlriEncoding"] == "mpReach";
     if id == 1 {
-        body["nlriEncoding"] = json!(if mp_reach { "mpReach" } else { "auto" });
+        fields["nlriEncoding"] = json!(if mp_reach { "mpReach" } else { "auto" });
     }
     Ok(Route {
         nlri: n,
         attributes: a,
-        body,
+        overrides: fields,
         mp_reach,
         prepend,
     })

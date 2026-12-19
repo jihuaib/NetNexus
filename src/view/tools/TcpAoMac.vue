@@ -12,7 +12,7 @@
                                         <nn-tooltip :title="validationErrors.key" :open="!!validationErrors.key">
                                             <nn-input
                                                 v-model:value="formState.key"
-                                                placeholder="如: mypassword"
+                                                :placeholder="session ? '密钥仅用于本次计算，不保存' : '如: mypassword'"
                                                 :status="validationErrors.key ? 'error' : ''"
                                             />
                                         </nn-tooltip>
@@ -195,10 +195,13 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { InfoCircleOutlined } from 'netnexus-ui/icons';
     import { ref, computed, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { FormValidator, createTcpAoMacValidationRules } from '../../utils/validationCommon';
+
+    const { toolsApi, session } = useToolsPlatform();
 
     defineOptions({
         name: 'TcpAoMac'
@@ -244,18 +247,20 @@
             : '源IP(4) + 目的IP(4) + 00(1) + 协议(1) + TCP段长度(2)'
     );
 
-    const saveState = () => {
-        window.toolsApi.saveTcpAoMacState({
+    const saveState = async () => {
+        const saved = await toolsApi.saveTcpAoMacState({
             formState: { ...formState.value },
             algorithm: algorithm.value,
             skipKdf: skipKdf.value,
             includeOtherOptions: includeOtherOptions.value,
             includePseudoHeader: includePseudoHeader.value
         });
+        if (saved?.status === 'error') notify.warning(saved.msg || '未能保存计算器状态');
     };
 
     onMounted(async () => {
-        const resp = await window.toolsApi.getTcpAoMacState();
+        const resp = await toolsApi.getTcpAoMacState();
+        if (resp.status === 'error') notify.warning(resp.msg || '未能加载计算器状态');
         if (resp.status === 'success' && resp.data) {
             const s = resp.data;
             if (s.formState) formState.value = s.formState;
@@ -273,7 +278,7 @@
         }
 
         try {
-            const resp = await window.toolsApi.calculateTcpAoMac({
+            const resp = await toolsApi.calculateTcpAoMac({
                 key: formState.value.key,
                 sne: formState.value.sne,
                 ipPacket: formState.value.ipPacket,
@@ -288,7 +293,7 @@
             if (resp.status === 'success') {
                 result.value = resp.data;
                 showResultModal.value = true;
-                saveState();
+                await saveState();
             } else {
                 notify.error(resp.msg || '计算失败');
                 result.value = null;

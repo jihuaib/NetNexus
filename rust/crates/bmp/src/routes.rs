@@ -1,6 +1,7 @@
 use crate::{
+    catalog::SourceFile,
     number,
-    store::{invalidate, now},
+    store::invalidate,
     topology::{self as topo, hex},
     Emit,
 };
@@ -100,13 +101,7 @@ fn applies(tlv: &Tlv, items: &[Tlv], index: usize) -> bool {
     })
 }
 
-pub(crate) fn record(
-    nlri: &Nlri,
-    attrs: &Value,
-    tlvs: &[Tlv],
-    index: usize,
-    marking: u16,
-) -> Value {
+fn record(nlri: &Nlri, attrs: &Value, seen: &str) -> Value {
     let af = nlri.family;
     let mut route = attrs.clone();
     let raw = (!nlri.raw.is_empty()).then(|| hex(&nlri.raw));
@@ -129,13 +124,24 @@ pub(crate) fn record(
         "routeKey":key(nlri),"pathId":nlri.path_id.unwrap_or(0),"labels":nlri.labels,"displayPrefix":display,
         "ip":network.map(|(ip,_)|ip),"mask":network.map(|(_,mask)|mask),
         "rd":nlri.rd.as_ref().map(topo::rd).as_deref().unwrap_or("0:0"),"rdRaw":nlri.rd.map(|v|format!("raw:{}",hex(&v))),
-        "rawNlri":raw,"routeType":nlri.route_type(),"nlriDetail":detail,"parseStatus":0,"lastSeenAt":now()
+        "rawNlri":raw,"routeType":nlri.route_type(),"nlriDetail":detail,"parseStatus":0,"lastSeenAt":seen
     }).as_object().unwrap().clone());
     for key in ["rd", "rdRaw", "ip", "mask", "dqpn", "dqpnBits", "routeType"] {
         if !detail[key].is_null() {
             route[key] = detail[key].clone();
         }
     }
+    route
+}
+
+// Opaque NLRIs can override IP, mask and RD in their decoded policy detail.
+// Use exactly the same projection for filtering as for the public response.
+pub(crate) fn opaque_fields(nlri: &Nlri) -> Value {
+    record(nlri, &json!({}), "")
+}
+
+pub(crate) fn annotations(tlvs: &[Tlv], index: usize, marking: u16) -> Value {
+    let mut route = json!({});
     let mut vrfs = Vec::new();
     let mut status = None;
     let mut reason = None;
@@ -285,7 +291,10 @@ pub(crate) fn request(
         });
     };
     if method.starts_with("purge") {
-        let deleted = crate::refresh::purge(db, &scope)?;
+        let tx = db.unchecked_transaction()?;
+        let deleted = crate::refresh::purge(&tx, &scope)?;
+        crate::refresh::collect(&tx)?;
+        tx.commit()?;
         topo::changed(db, emit, client, &scope, 0, deleted)?;
         invalidate(emit);
         return Ok(json!({"deleted":deleted}));
@@ -320,19 +329,28 @@ pub(crate) fn state(query: &Value) -> Result<&str> {
     Ok(state)
 }
 
-struct Filter {
-    sql: String,
+struct Filter<'a> {
+    scope_sql: String,
+    route_sql: String,
+    scope_params: usize,
+    state: &'a str,
     values: Vec<String>,
 }
 
-impl Filter {
-    fn new(query: &Value) -> Result<Self> {
-        let mut sql = String::from(
-            " FROM routes r JOIN scopes s ON s.id=r.scope
-              JOIN epochs e ON e.scope=s.id JOIN clients c ON c.src=s.src
-              JOIN owners o ON o.src=s.src AND o.owner=s.owner WHERE 1",
-        );
+impl<'a> Filter<'a> {
+    fn new(query: &'a Value) -> Result<Self> {
+        let mut scope_sql = String::new();
         let mut values = Vec::new();
+        let value = |name: &str| {
+            let v = &query[name];
+            if v.is_null() || v == "" {
+                None
+            } else if v == "loc-rib" && name == "ribType" {
+                Some("0".to_owned())
+            } else {
+                Some(v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            }
+        };
         for (name, column) in [
             ("sourceId", "s.src"),
             ("scopeId", "s.id"),
@@ -340,54 +358,42 @@ impl Filter {
             ("ownerKey", "s.owner"),
             ("afi", "s.afi"),
             ("safi", "s.safi"),
-            ("routeId", "r.id"),
-            ("routeKey", "r.key"),
-            ("legacyRouteKey", "r.key"),
             ("ribType", "s.rib"),
-            ("prefixLength", "json_extract(r.data,'$.mask')"),
-            ("rd", "json_extract(r.data,'$.rd')"),
-            ("prefixExact", "json_extract(r.data,'$.ip')"),
             ("connectionId", "json_extract(c.data,'$.connectionId')"),
         ] {
-            let value = &query[name];
-            if value.is_null() || value == "" {
-                continue;
+            if let Some(v) = value(name) {
+                scope_sql.push_str(&format!(" AND {column}=?"));
+                values.push(v);
             }
-            let value = if value == "loc-rib" && name == "ribType" {
-                "0".to_owned()
-            } else if let Some(s) = value.as_str() {
-                s.to_owned()
-            } else {
-                value.to_string()
-            };
-            sql.push_str(&format!(
-                " AND {column}={}",
-                if name == "prefixLength" {
-                    "CAST(? AS INTEGER)"
-                } else {
-                    "?"
-                }
-            ));
-            values.push(value);
         }
         if let Some(kind) = query["scopeKind"].as_str() {
-            sql.push_str(if kind == "loc-rib" {
+            scope_sql.push_str(if kind == "loc-rib" {
                 " AND s.rib=0"
             } else {
                 " AND s.rib<>0"
             });
         }
-        match state(query)? {
-            "active" => sql.push_str(" AND r.staleAt IS NULL"),
-            "stale" => sql.push_str(" AND r.staleAt IS NOT NULL"),
-            _ => {}
+        let scope_params = values.len();
+        let mut sql = String::new();
+        for (name, column) in [
+            ("routeId", "r.id"),
+            ("routeKey", "r.key"),
+            ("legacyRouteKey", "r.key"),
+            ("prefixLength", "r.mask"),
+            ("rd", "r.rd"),
+            ("prefixExact", "r.ip"),
+        ] {
+            if let Some(v) = value(name) {
+                sql.push_str(&format!(" AND {column}=?"));
+                values.push(v);
+            }
         }
         let prefix = query["prefixFilter"].as_str().unwrap_or("").trim();
         if let Ok(net) = prefix.parse::<IpNet>() {
             sql.push_str(" AND r.prefix=?");
             values.push(net.trunc().to_string());
         } else if let Ok(ip) = prefix.parse::<IpAddr>() {
-            sql.push_str(" AND json_extract(r.data,'$.ip')=?");
+            sql.push_str(" AND r.ip=?");
             values.push(ip.to_string());
         } else if !prefix.is_empty() {
             sql.push_str(" AND instr(lower(r.prefix||' '||r.key),lower(?))>0");
@@ -403,115 +409,474 @@ impl Filter {
             values.push(json!(cidrs).to_string());
         }
         if let Some(text) = query["routeIdentityText"].as_str() {
-            sql.push_str(" AND instr(lower(r.prefix||' '||r.key||' '||json_extract(r.data,'$.rd')),lower(?))>0");
+            sql.push_str(
+                " AND instr(lower(r.prefix||' '||r.key||' '||coalesce(r.rd,'')),lower(?))>0",
+            );
             values.push(text.to_owned());
         }
-        Ok(Self { sql, values })
+        let state = state(query)?;
+        Ok(Self {
+            scope_sql,
+            route_sql: sql,
+            scope_params,
+            state,
+            values,
+        })
+    }
+
+    fn generation(&self, current: &str) -> String {
+        match self.state {
+            "active" => format!(" AND r.generation={current}"),
+            "stale" => format!(" AND r.generation<{current}"),
+            _ => String::new(),
+        }
+    }
+
+    // Resolve scope predicates before paging. A single RIB can use the
+    // covering (scope,generation,id) or (scope,id) index without any joins.
+    fn candidates(
+        &self,
+        db: &Connection,
+        include_total: bool,
+    ) -> Result<(String, &[String], Option<u64>)> {
+        let count = match self.state {
+            "active" => "s.active",
+            "stale" => "s.stale",
+            _ => "s.active+s.stale",
+        };
+        let (first, last, generation, sum): (Option<i64>, Option<i64>, Option<i64>, u64) = db
+            .query_row(
+                &format!(
+                    "SELECT min(s.seq),max(s.seq),max(s.generation),coalesce(sum({count}),0)
+                      FROM scopes s {SCOPE_JOINS} WHERE 1{}",
+                    self.scope_sql
+                ),
+                params_from_iter(&self.values[..self.scope_params]),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        if sum == 0 {
+            return Ok((
+                " FROM routes r WHERE 0".into(),
+                &[],
+                include_total.then_some(0),
+            ));
+        }
+        let (sql, values) = if first == last {
+            let seq = first.context("缺少路由范围")?;
+            let current = generation.context("缺少路由代次")?;
+            // A single historical generation is common after a disconnect.
+            // Equality keeps ID order in routes_scope and avoids sorting the RIB.
+            let historical: Option<i64> = if self.state == "stale" {
+                db.query_row(
+                    "SELECT generation FROM history WHERE scope=? AND generation<? AND remaining=?",
+                    params![seq, current, sum],
+                    |r| r.get(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let generation = match historical {
+                Some(previous) => format!(" AND r.generation={previous}"),
+                None => self.generation(&current.to_string()),
+            };
+            (
+                format!(
+                    " FROM routes r WHERE r.scope={seq}{generation}{}",
+                    self.route_sql
+                ),
+                &self.values[self.scope_params..],
+            )
+        } else {
+            let joins = if self.scope_sql.is_empty() {
+                if self.state == "all" {
+                    String::new()
+                } else {
+                    " JOIN scopes s ON s.seq=r.scope".to_owned()
+                }
+            } else {
+                format!(" JOIN scopes s ON s.seq=r.scope {SCOPE_JOINS}")
+            };
+            (
+                format!(
+                    " FROM routes r{joins} WHERE 1{}{}{}",
+                    self.scope_sql,
+                    self.generation("s.generation"),
+                    self.route_sql
+                ),
+                self.values.as_slice(),
+            )
+        };
+        let total = if !include_total {
+            None
+        } else if self.route_sql.is_empty() {
+            Some(sum)
+        } else {
+            Some(db.query_row(
+                &format!("SELECT count(*){sql}"),
+                params_from_iter(values),
+                |r| r.get(0),
+            )?)
+        };
+        Ok((sql, values, total))
     }
 }
 
-fn row_data(row: &Row<'_>) -> Result<Value> {
-    let mut data: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
-    let stale: Option<String> = row.get(1)?;
-    let id = row.get::<_, i64>(3)?.to_string();
-    let src: String = row.get(4)?;
-    let owner: String = row.get(5)?;
-    let scope: String = row.get(6)?;
-    let rib: u8 = row.get(7)?;
-    let epoch: u64 = row.get(8)?;
-    data["currentEpoch"] = json!(epoch);
-    data["ribEpoch"] = json!(epoch);
-    data["eorEpoch"] = json!(row.get::<_, Option<u64>>(9)?);
-    data["scopeState"] = json!(row.get::<_, String>(10)?);
-    data["scopeStaleReason"] = json!(row.get::<_, Option<String>>(11)?);
-    if stale.is_some() {
-        data["staleEpoch"] = json!(epoch);
+struct Decoder<'a> {
+    attributes: netnexus_route_storage::Reader<'a, Attributes>,
+    annotations: netnexus_route_storage::Reader<'a, Value>,
+    projected: Option<(i64, Value)>,
+}
+
+impl<'a> Decoder<'a> {
+    fn new(db: &'a Connection) -> Result<Self> {
+        use netnexus_route_storage::{Dictionary, Reader};
+        Ok(Self {
+            attributes: Reader::new(db, Dictionary::Attributes)?,
+            annotations: Reader::new(db, Dictionary::Annotations)?,
+            projected: None,
+        })
     }
-    data.as_object_mut().context("路由数据无效")?.extend(json!({
-        "routeState":if stale.is_some(){"stale"}else{"active"},"staleAt":stale,"staleReason":row.get::<_,Option<String>>(2)?,
+
+    fn row_data(&mut self, row: &Row<'_>) -> Result<Value> {
+        let family = netnexus_bgp_codec::AddressFamily {
+            afi: row.get(12)?,
+            safi: row.get(13)?,
+        };
+        let flags: u8 = row.get(14)?;
+        let nlri =
+            netnexus_route_storage::decode(row.get_ref(0)?.as_blob()?, family, flags & 1 != 0)?;
+        let seen = chrono::DateTime::from_timestamp_millis(row.get(15)?)
+            .context("无效的路由时间")?
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let attr = row.get(16)?;
+        if self
+            .projected
+            .as_ref()
+            .is_none_or(|(previous, _)| *previous != attr)
+        {
+            self.projected = Some((attr, attributes(self.attributes.get(attr)?)));
+        }
+        let mut data = record(
+            &nlri,
+            &self.projected.as_ref().context("路由属性缺失")?.1,
+            &seen,
+        );
+        let meta = self
+            .annotations
+            .get(row.get(17)?)?
+            .as_object()
+            .context("无效的路由注解")?;
+        data.as_object_mut()
+            .context("路由数据无效")?
+            .extend(meta.clone());
+        if flags & 2 != 0 {
+            data["parseStatus"] = json!(1);
+            data["parseWarnings"] = json!(["Add-Path inferred from Path Marking"]);
+        }
+        let stale: Option<String> = row.get(1)?;
+        let is_stale: bool = row.get(18)?;
+        ensure!(is_stale == stale.is_some(), "路由代次与陈旧记录不一致");
+        let id = row.get::<_, i64>(3)?.to_string();
+        let src: String = row.get(4)?;
+        let owner: String = row.get(5)?;
+        let scope: String = row.get(6)?;
+        let rib: u8 = row.get(7)?;
+        let epoch: u64 = row.get(8)?;
+        data["currentEpoch"] = json!(epoch);
+        data["ribEpoch"] = json!(epoch);
+        data["eorEpoch"] = json!(row.get::<_, Option<u64>>(9)?);
+        data["scopeState"] = json!(row.get::<_, String>(10)?);
+        data["scopeStaleReason"] = json!(row.get::<_, Option<String>>(11)?);
+        if is_stale {
+            data["staleEpoch"] = json!(epoch);
+        }
+        data.as_object_mut().context("路由数据无效")?.extend(json!({
+        "routeState":if is_stale{"stale"}else{"active"},"staleAt":stale,"staleReason":row.get::<_,Option<String>>(2)?,
         "routeId":id,"persistentRouteId":id,"sourceId":src,"persistentSourceId":src,"ownerKey":owner,"persistentOwnerKey":owner,
         "scopeId":scope,"persistentScopeId":scope,"ribType":topo::rib_value(rib),"scopeKind":if rib==0{"loc-rib"}else{"peer"}
     }).as_object().unwrap().clone());
-    Ok(data)
+        Ok(data)
+    }
 }
 
-const SELECT: &str =
-    "SELECT r.data,r.staleAt,r.reason,r.id,s.src,s.owner,s.id,s.rib,e.epoch,e.eor,e.state,e.reason";
+const SELECT: &str = "SELECT r.nlri,h.staleAt,h.reason,r.id,s.src,s.owner,s.id,s.rib,
+    e.epoch,e.eor,e.state,e.reason,s.afi,s.safi,r.flags,r.seen,r.attr,r.meta,r.generation<s.generation";
+const SCOPE_JOINS: &str = "JOIN epochs e ON e.scope=s.id JOIN clients c ON c.src=s.src";
+const DETAIL_JOINS: &str = "JOIN owners o ON o.src=s.src AND o.owner=s.owner
+    LEFT JOIN history h ON h.scope=r.scope AND h.generation=r.generation";
+
+#[derive(Clone, Copy)]
+pub(crate) enum View {
+    Management,
+    Live,
+    Detail,
+    Persisted,
+}
 
 pub(crate) fn page(db: &Connection, query: &Value) -> Result<Value> {
-    let p = number(&query["page"]).unwrap_or(1).clamp(1, 1_000_000_000);
-    let size = number(&query["pageSize"]).unwrap_or(25).clamp(1, 2000);
-    let filter = Filter::new(query)?;
-    let total: u64 = db.query_row(
-        &format!("SELECT count(*){}", filter.sql),
-        params_from_iter(&filter.values),
-        |r| r.get(0),
-    )?;
-    let mut stmt = db.prepare(&format!(
-        "{SELECT}{} ORDER BY r.id LIMIT {size} OFFSET {}",
-        filter.sql,
-        (p - 1) * size
-    ))?;
-    let mut rows = stmt.query(params_from_iter(&filter.values))?;
-    let mut list = Vec::new();
-    while let Some(row) = rows.next()? {
-        list.push(row_data(row)?);
-    }
-    Ok(json!({"list":list,"total":total,"page":p,"pageSize":size,"hasMore":total>p*size}))
+    read_page(db, query, View::Management)
 }
 
-// Ordered streaming keeps the assurance engine bounded to a single NLRI group.
-pub(crate) fn scan(
-    db: &Connection,
+const PUBLIC_METADATA: &str = ",
+    json_object('localIp',json_extract(c.data,'$.localIp'),'localPort',json_extract(c.data,'$.localPort'),
+                'remoteIp',json_extract(c.data,'$.remoteIp'),'remotePort',json_extract(c.data,'$.remotePort'),
+                'sysName',json_extract(c.data,'$.sysName'),'sysDesc',json_extract(c.data,'$.sysDesc'),
+                'bgpInstanceName',json_extract(c.data,'$.bgpInstanceName')) AS public_source,
+    json_object('type',coalesce(json_extract(o.data,'$.sessionType'),json_extract(o.data,'$.instanceType')),
+                'rd',coalesce(json_extract(o.data,'$.sessionRd'),json_extract(o.data,'$.instanceRd')),
+                'rdRaw',coalesce(json_extract(o.data,'$.sessionRdRaw'),json_extract(o.data,'$.instanceRdRaw')),
+                'ip',coalesce(json_extract(o.data,'$.sessionIp'),json_extract(o.data,'$.instanceIp')),
+                'as',coalesce(json_extract(o.data,'$.sessionAs'),json_extract(o.data,'$.instanceAs')),
+                'vrf',json_extract(o.data,'$.vrfTableNames[0]')) AS public_peer,
+    json_extract(c.data,'$.connectionId') AS public_connection";
+
+pub(crate) fn page_many(dbs: &[SourceFile], query: &Value) -> Result<Value> {
+    read_page_many(dbs, query, View::Management)
+}
+
+pub(crate) fn read_page(db: &Connection, query: &Value, view: View) -> Result<Value> {
+    read_pages(std::iter::once(Ok(db)), query, view)
+}
+
+// The caller orders source files by disjoint route ID ranges.
+// A global page can therefore be assembled in one pass, decoding only its rows.
+pub(crate) fn read_page_many(dbs: &[SourceFile], query: &Value, view: View) -> Result<Value> {
+    read_pages(dbs.iter().map(SourceFile::snapshot), query, view)
+}
+
+fn read_pages<C: std::borrow::Borrow<Connection>>(
+    dbs: impl ExactSizeIterator<Item = Result<C>>,
     query: &Value,
-    ordered: bool,
-    mut visit: impl FnMut(Value, Value, Value) -> Result<bool>,
+    view: View,
+) -> Result<Value> {
+    let p = number(&query["page"]).unwrap_or(1).clamp(1, 1_000_000_000);
+    let size = if matches!(view, View::Management) {
+        number(&query["pageSize"]).unwrap_or(25).clamp(1, 2000)
+    } else {
+        number(&query["pageSize"]).unwrap_or(20).clamp(1, 10_000)
+    };
+    let mut filter = Filter::new(query)?;
+    let persisted = matches!(view, View::Persisted);
+    if persisted {
+        for (field, op) in [("fromMs", ">="), ("toMs", "<=")] {
+            if let Some(time) = number(&query[field]) {
+                filter
+                    .route_sql
+                    .push_str(&format!(" AND r.seen{op}CAST(? AS INTEGER)"));
+                filter.values.push(time.to_string());
+            }
+        }
+    }
+    let cursor_enabled = persisted || matches!(view, View::Management);
+    let cursor = if cursor_enabled {
+        query["cursor"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.strip_prefix("routes-v1:")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    .context("无效的 BMP 路由游标")
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let want_total = !cursor_enabled || query["includeTotal"] != false;
+    let mut total = want_total.then_some(0u64);
+    let mut offset = if cursor.is_some() { 0 } else { (p - 1) * size };
+    let mut list = Vec::new();
+    let mut more = false;
+    let multiple = dbs.len() > 1;
+    for snapshot in dbs {
+        if more && !want_total {
+            break;
+        }
+        let snapshot = snapshot?;
+        let db = snapshot.borrow();
+        // Count before applying a cursor. For offset-only requests, regions
+        // preceding a deep page still need counts to locate its first row.
+        let need_count = want_total || (offset > 0 && multiple);
+        let (mut candidates, values, count) = filter.candidates(db, need_count)?;
+        if let Some(n) = count {
+            if let Some(sum) = &mut total {
+                *sum += n;
+            }
+            if more || offset >= n {
+                offset = offset.saturating_sub(n);
+                continue;
+            }
+            // If the last row filled the page exactly, the first nonempty
+            // source after it proves there is another page.
+            if list.len() as u64 == size {
+                more = true;
+                continue;
+            }
+        }
+        if let Some(id) = cursor {
+            candidates.push_str(&format!(" AND r.id>{id}"));
+        }
+        let available = size - list.len() as u64;
+        // Seek from the nearer end for a deep local page. The pre-cursor
+        // count cannot be used to seek backwards when returning a suffix.
+        let (order, limit) = if let Some(n) = count.filter(|n| cursor.is_none() && offset > n / 2) {
+            let take = available.min(n - offset);
+            offset = n - offset - take;
+            more = offset > 0;
+            ("DESC", take)
+        } else {
+            ("ASC", available + 1)
+        };
+        let metadata = match view {
+            View::Detail | View::Persisted => PUBLIC_METADATA,
+            _ => "",
+        };
+        let mut stmt = db.prepare(&format!(
+            "WITH page AS MATERIALIZED (
+                SELECT r.id{candidates} ORDER BY r.id {order} LIMIT {limit} OFFSET {offset}
+             )
+             {SELECT}{metadata} FROM page CROSS JOIN routes r ON r.id=page.id
+             JOIN scopes s ON s.seq=r.scope {SCOPE_JOINS} {DETAIL_JOINS}
+             ORDER BY r.id"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut decoder = Decoder::new(db)?;
+        while let Some(row) = rows.next()? {
+            if list.len() as u64 == size {
+                more = true;
+                break;
+            }
+            let mut data = decoder.row_data(row)?;
+            if !matches!(view, View::Management) {
+                crate::external::project(&mut data, view, row)?;
+            }
+            list.push(data);
+        }
+        offset = 0;
+    }
+    let mut page = json!({"total":total,"page":p,"pageSize":size,"hasMore":more});
+    if cursor_enabled {
+        page["nextCursor"] = match list.last().filter(|_| more) {
+            Some(last) => format!(
+                "routes-v1:{}",
+                last["routeId"].as_str().context("缺少路由标识")?
+            )
+            .into(),
+            None => Value::Null,
+        };
+    }
+    page["list"] = Value::Array(list);
+    Ok(page)
+}
+
+const OBSERVATION: &str = ",c.data AS client_data,o.data AS owner_data FROM routes r
+    JOIN scopes s ON s.seq=r.scope";
+
+fn observation(decoder: &mut Decoder<'_>, row: &Row<'_>) -> Result<(Value, Value, Value)> {
+    let route = decoder.row_data(row)?;
+    let mut client: Value = serde_json::from_str(row.get_ref("client_data")?.as_str()?)?;
+    let mut peer: Value = serde_json::from_str(row.get_ref("owner_data")?.as_str()?)?;
+    client
+        .as_object_mut()
+        .context("无效的客户端数据")?
+        .retain(|k, _| !matches!(k.as_str(), "rawTlvs" | "terminationTlvs"));
+    peer.as_object_mut()
+        .context("无效的监控对等体")?
+        .retain(|k, _| {
+            matches!(
+                k.as_str(),
+                "sessionIp"
+                    | "sessionAs"
+                    | "sessionRd"
+                    | "sessionRdRaw"
+                    | "sessionType"
+                    | "sessionRouterId"
+                    | "instanceIp"
+                    | "instanceAs"
+                    | "instanceRd"
+                    | "instanceRdRaw"
+                    | "instanceType"
+                    | "instanceRouterId"
+                    | "vrfTableNames"
+            )
+        });
+    if route["vrfTableNames"].is_array() {
+        peer["vrfTableNames"] = route["vrfTableNames"].clone();
+    }
+
+    Ok((route, client, peer))
+}
+
+// Keep at most the requested number of observations, in global mask/ID
+// order. Materialize winners while their source snapshot is still pinned.
+pub(crate) fn scan_lens(
+    dbs: &[SourceFile],
+    query: &Value,
+    limit: usize,
+    mut visit: impl FnMut(Value, Value, Value) -> Result<()>,
+) -> Result<bool> {
+    use std::{cmp::Reverse, collections::BTreeMap};
+    let filter = Filter::new(query)?;
+    let mut selected = BTreeMap::new();
+    let mut truncated = false;
+    let sql = format!("{SELECT}{OBSERVATION} {SCOPE_JOINS} {DETAIL_JOINS} WHERE r.id=?");
+    for file in dbs {
+        let db = file.snapshot()?;
+        let (candidates, values, _) = filter.candidates(&db, false)?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT r.mask,r.id{candidates} ORDER BY r.mask DESC,r.id LIMIT {}",
+            limit + 1
+        ))?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        let mut decoder = Decoder::new(&db)?;
+        let mut detail = db.prepare(&sql)?;
+        while let Some(row) = rows.next()? {
+            let key = (Reverse(row.get::<_, Option<u8>>(0)?), row.get::<_, i64>(1)?);
+            if selected.len() == limit {
+                truncated = true;
+                if selected.keys().next_back().is_some_and(|last| key >= *last) {
+                    break;
+                }
+                selected.pop_last();
+            }
+            let mut data = detail.query([key.1])?;
+            let row = data.next()?.context("路由快照缺少已选记录")?;
+            selected.insert(key, observation(&mut decoder, row)?);
+        }
+    }
+    for (route, client, peer) in selected.into_values() {
+        visit(route, client, peer)?;
+    }
+    Ok(truncated)
+}
+
+// Source ID is the leading SQL sort key. With one source per database it
+// suffices to sort the connections and stream each complete NLRI group once.
+pub(crate) fn scan_assurance(
+    dbs: &[SourceFile],
+    query: &Value,
+    mut visit: impl FnMut(Value, Value, Value) -> Result<()>,
 ) -> Result<()> {
     let filter = Filter::new(query)?;
-    let order = if ordered {
-        "s.src,s.afi,s.safi,r.prefix,substr(r.key,instr(r.key,'|')+1),
-         COALESCE(json_extract(r.data,'$.vrfTableNames'), json_extract(o.data,'$.vrfTableNames')),r.id"
-    } else {
-        "json_extract(r.data,'$.mask') DESC,r.id"
-    };
-    let mut stmt = db.prepare(&format!(
-        "{SELECT},c.data,o.data{} ORDER BY {order}",
-        filter.sql
-    ))?;
-    let mut rows = stmt.query(params_from_iter(&filter.values))?;
-    while let Some(row) = rows.next()? {
-        let route = row_data(row)?;
-        let mut client: Value = serde_json::from_str(&row.get::<_, String>(12)?)?;
-        let mut peer: Value = serde_json::from_str(&row.get::<_, String>(13)?)?;
-        client
-            .as_object_mut()
-            .context("无效的客户端数据")?
-            .retain(|k, _| !matches!(k.as_str(), "rawTlvs" | "terminationTlvs"));
-        peer.as_object_mut()
-            .context("无效的监控对等体")?
-            .retain(|k, _| {
-                matches!(
-                    k.as_str(),
-                    "sessionIp"
-                        | "sessionAs"
-                        | "sessionRd"
-                        | "sessionRdRaw"
-                        | "sessionType"
-                        | "sessionRouterId"
-                        | "instanceIp"
-                        | "instanceAs"
-                        | "instanceRd"
-                        | "instanceRdRaw"
-                        | "instanceType"
-                        | "instanceRouterId"
-                        | "vrfTableNames"
-                )
-            });
-        if route["vrfTableNames"].is_array() {
-            peer["vrfTableNames"] = route["vrfTableNames"].clone();
-        }
-        if !visit(route, client, peer)? {
-            break;
+    let mut ordered = dbs.iter().collect::<Vec<_>>();
+    ordered.sort_unstable_by_key(|file| &file.src);
+    let sql = format!(
+        "{SELECT}{OBSERVATION} {SCOPE_JOINS} {DETAIL_JOINS}
+         JOIN annotations a ON a.id=r.meta WHERE 1{}{}{}
+         ORDER BY s.src,s.afi,s.safi,r.prefix,substr(r.key,instr(r.key,'|')+1),
+         COALESCE(json_extract(a.data,'$.vrfTableNames'), json_extract(o.data,'$.vrfTableNames')),r.id",
+        filter.scope_sql,filter.generation("s.generation"),filter.route_sql
+    );
+    for file in ordered {
+        let db = file.snapshot()?;
+        let db = &db;
+        let mut stmt = db.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(&filter.values))?;
+        let mut decoder = Decoder::new(db)?;
+        while let Some(row) = rows.next()? {
+            let (route, client, peer) = observation(&mut decoder, row)?;
+            visit(route, client, peer)?;
         }
     }
     Ok(())

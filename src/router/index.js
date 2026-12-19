@@ -1,22 +1,13 @@
+import { ftpModule, tftpModule } from './transfer';
 import { bgpModule, bmpModule, bmpMonitors } from './routing';
-import { createAppRouter, mainWindow, monitorWindow, syslogModule, syslogMonitor } from './shared';
+import { createAppRouter, mainWindow, monitorWindow, processMonitor, syslogModule, syslogMonitor } from './shared';
+import { toolsModule } from './tools';
 
-const ToolMain = () => import('../view/tools/ToolMain.vue');
-const StringGenerator = () => import('../view/tools/StringGenerator.vue');
-const PacketParser = () => import('../view/tools/PacketParser.vue');
-const PortMonitor = () => import('../view/tools/PortMonitor.vue');
-const NetworkInfo = () => import('../view/tools/NetworkInfo.vue');
-const TcpAoMac = () => import('../view/tools/TcpAoMac.vue');
-const HttpApiTester = () => import('../view/tools/HttpApiTester.vue');
-const TcpTool = () => import('../view/tools/TcpTool.vue');
-const UdpTool = () => import('../view/tools/UdpTool.vue');
 const RpkiMain = () => import('../view/rpki/RpkiMain.vue');
 const RpkiConfig = () => import('../view/rpki/RpkiConfig.vue');
 const RpkiRoaConfig = () => import('../view/rpki/RpkiRoaConfig.vue');
 const RpkiRouterKeyConfig = () => import('../view/rpki/RpkiRouterKeyConfig.vue');
 const RpkiAspaConfig = () => import('../view/rpki/RpkiAspaConfig.vue');
-const FtpMain = () => import('../view/ftp/FtpMain.vue');
-const FtpConfig = () => import('../view/ftp/FtpConfig.vue');
 const SnmpMain = () => import('../view/snmp/SnmpMain.vue');
 const SnmpConfig = () => import('../view/snmp/SnmpConfig.vue');
 const SnmpMibCompiler = () => import('../view/snmp/SnmpMib.vue');
@@ -42,30 +33,16 @@ const HwtacacsMain = () => import('../view/hwtacacs/HwtacacsMain.vue');
 const HwtacacsConfig = () => import('../view/hwtacacs/HwtacacsConfig.vue');
 const HwtacacsRequestLog = () => import('../view/hwtacacs/HwtacacsRequestLog.vue');
 const HwtacacsSession = () => import('../view/hwtacacs/HwtacacsSession.vue');
-const TftpMain = () => import('../view/tftp/TftpMain.vue');
-const TftpConfig = () => import('../view/tftp/TftpConfig.vue');
-const TftpTransferLog = () => import('../view/tftp/TftpTransferLog.vue');
 const GrpcMain = () => import('../view/grpc/GrpcMain.vue');
 const GrpcProto = () => import('../view/grpc/GrpcProto.vue');
 const GrpcWorkspace = () => import('../view/grpc/GrpcWorkspace.vue');
 const GrpcMessageLog = () => import('../view/grpc/GrpcMessageLog.vue');
-const ProcessResourceManager = () => import('../view/system/ProcessResourceManager.vue');
 
 const routes = [
     {
         ...monitorWindow,
         children: [
-            {
-                path: 'process-resource-manager',
-                name: 'ProcessResourceManagerMonitor',
-                component: ProcessResourceManager,
-                meta: {
-                    monitorWindow: true,
-                    windowTitle: '进程资源管理器 - NetNexus',
-                    monitorCompactTop: true,
-                    monitorTestId: 'process-resource-manager-shell'
-                }
-            },
+            processMonitor,
             syslogMonitor,
             {
                 path: 'grpc-message-log',
@@ -116,63 +93,7 @@ const routes = [
         ...mainWindow,
         children: [
             { path: '/', redirect: '/tools' },
-            {
-                path: '/tools',
-                component: ToolMain,
-                name: 'ToolMain',
-                meta: { keepAlive: true },
-                redirect: '/tools/string-generator',
-                children: [
-                    {
-                        path: 'string-generator',
-                        name: 'StringGenerator',
-                        component: StringGenerator,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'packet-parser',
-                        name: 'PacketParser',
-                        component: PacketParser,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'port-monitor',
-                        name: 'PortMonitor',
-                        component: PortMonitor,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'network-info',
-                        name: 'NetworkInfo',
-                        component: NetworkInfo,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'tcp-ao-mac',
-                        name: 'TcpAoMac',
-                        component: TcpAoMac,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'http-api-tester',
-                        name: 'HttpApiTester',
-                        component: HttpApiTester,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'tcp-tool',
-                        name: 'TcpTool',
-                        component: TcpTool,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'udp-tool',
-                        name: 'UdpTool',
-                        component: UdpTool,
-                        meta: { keepAlive: true }
-                    }
-                ]
-            },
+            toolsModule,
             bgpModule,
             bmpModule,
             {
@@ -208,21 +129,7 @@ const routes = [
                     }
                 ]
             },
-            {
-                path: '/ftp',
-                name: 'FtpMain',
-                component: FtpMain,
-                meta: { keepAlive: true },
-                redirect: '/ftp/ftp-config',
-                children: [
-                    {
-                        path: 'ftp-config',
-                        name: 'FtpConfig',
-                        component: FtpConfig,
-                        meta: { keepAlive: true }
-                    }
-                ]
-            },
+            ftpModule,
             {
                 path: '/snmp',
                 name: 'SnmpMain',
@@ -382,27 +289,7 @@ const routes = [
                     }
                 ]
             },
-            {
-                path: '/tftp',
-                name: 'TftpMain',
-                component: TftpMain,
-                meta: { keepAlive: true },
-                redirect: '/tftp/tftp-config',
-                children: [
-                    {
-                        path: 'tftp-config',
-                        name: 'TftpConfig',
-                        component: TftpConfig,
-                        meta: { keepAlive: true }
-                    },
-                    {
-                        path: 'tftp-transfer-log',
-                        name: 'TftpTransferLog',
-                        component: TftpTransferLog,
-                        meta: { keepAlive: true }
-                    }
-                ]
-            },
+            tftpModule,
             syslogModule,
             {
                 path: '/grpc',

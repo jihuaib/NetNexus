@@ -1,7 +1,7 @@
 //! Exclusive instance directory and atomic file replacement.
 mod secrets;
 use anyhow::{Context, Result};
-pub use secrets::Secrets;
+pub use secrets::{Secrets, ToolFile};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
     fs::{self, File},
@@ -42,8 +42,16 @@ impl Store {
     }
 
     pub fn load<T: Default + DeserializeOwned>(&self) -> Result<T> {
-        match fs::read(self.directory.join("settings.json")) {
-            Ok(data) => serde_json::from_slice(&data).context("无法读取 settings.json"),
+        self.read_settings("settings.json")
+    }
+
+    pub fn load_external_access<T: Default + DeserializeOwned>(&self) -> Result<T> {
+        self.read_settings("external-access.json")
+    }
+
+    fn read_settings<T: Default + DeserializeOwned>(&self, file: &str) -> Result<T> {
+        match fs::read(self.directory.join(file)) {
+            Ok(data) => serde_json::from_slice(&data).with_context(|| format!("无法读取 {file}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
             Err(e) => Err(e.into()),
         }
@@ -60,6 +68,13 @@ impl Store {
     pub fn save(&self, settings: &impl Serialize) -> Result<()> {
         self.write(
             &self.directory.join("settings.json"),
+            &serde_json::to_vec_pretty(settings)?,
+        )
+    }
+
+    pub fn save_external_access(&self, settings: &impl Serialize) -> Result<()> {
+        self.write(
+            &self.directory.join("external-access.json"),
             &serde_json::to_vec_pretty(settings)?,
         )
     }

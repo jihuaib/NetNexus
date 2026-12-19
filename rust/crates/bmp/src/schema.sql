@@ -1,6 +1,7 @@
 PRAGMA foreign_keys=ON;
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA wal_autocheckpoint=2000;
 
 CREATE TABLE IF NOT EXISTS clients (
     src TEXT PRIMARY KEY,
@@ -16,30 +17,73 @@ CREATE TABLE IF NOT EXISTS owners (
     PRIMARY KEY(src,owner)
 );
 CREATE TABLE IF NOT EXISTS scopes (
-    id TEXT PRIMARY KEY,
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
     src TEXT NOT NULL,
     owner TEXT NOT NULL,
     afi INTEGER NOT NULL,
     safi INTEGER NOT NULL,
     af INTEGER NOT NULL,
     rib INTEGER NOT NULL,
-    active INTEGER NOT NULL DEFAULT 0,
-    stale INTEGER NOT NULL DEFAULT 0,
+    generation INTEGER NOT NULL DEFAULT 1,
+    active INTEGER NOT NULL DEFAULT 0 CHECK(active>=0),
+    stale INTEGER NOT NULL DEFAULT 0 CHECK(stale>=0),
     FOREIGN KEY(src,owner) REFERENCES owners(src,owner) ON DELETE CASCADE,
     UNIQUE(src,owner,afi,safi,rib)
 );
-CREATE TABLE IF NOT EXISTS routes (
+-- A scope partitions routes by source, owner, AFI/SAFI and RIB. The public
+-- text identity stays on the scope. A single row ID orders cross-scope pages.
+CREATE TABLE IF NOT EXISTS attributes (
     id INTEGER PRIMARY KEY,
-    scope TEXT NOT NULL REFERENCES scopes(id) ON DELETE CASCADE,
+    data TEXT NOT NULL UNIQUE,
+    refs INTEGER NOT NULL DEFAULT 0 CHECK(refs>=0)
+);
+CREATE INDEX IF NOT EXISTS unused_attributes ON attributes(refs) WHERE refs=0;
+CREATE TABLE IF NOT EXISTS annotations (
+    id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL UNIQUE,
+    refs INTEGER NOT NULL DEFAULT 0 CHECK(refs>=0)
+);
+CREATE INDEX IF NOT EXISTS unused_annotations ON annotations(refs) WHERE refs=0;
+-- The catalog reserves a non-overlapping range of positive integer IDs
+-- per source. Inserts and EOR never coordinate with other source writers.
+CREATE TABLE IF NOT EXISTS identity (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    src TEXT NOT NULL,
+    ordinal INTEGER NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS routes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id BETWEEN __FIRST__ AND __LAST__),
+    scope INTEGER NOT NULL REFERENCES scopes(seq) ON DELETE CASCADE,
     key TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    seen INTEGER NOT NULL,
+    attr INTEGER NOT NULL REFERENCES attributes(id),
+    meta INTEGER NOT NULL REFERENCES annotations(id),
+    nlri BLOB NOT NULL,
+    flags INTEGER NOT NULL,
     prefix TEXT NOT NULL,
-    data TEXT NOT NULL,
-    staleAt TEXT,
-    reason TEXT,
+    ip TEXT,
+    mask INTEGER,
+    rd TEXT,
     UNIQUE(scope,key)
 );
-CREATE INDEX IF NOT EXISTS routes_scope ON routes(scope,id);
+CREATE INDEX IF NOT EXISTS routes_scope ON routes(scope,generation,id);
+CREATE INDEX IF NOT EXISTS routes_order ON routes(scope,id);
 CREATE INDEX IF NOT EXISTS routes_prefix ON routes(prefix);
+CREATE INDEX IF NOT EXISTS routes_attr ON routes(attr);
+CREATE INDEX IF NOT EXISTS routes_meta ON routes(meta);
+
+-- Only active records belong to the current generation. A disconnect moves
+-- that generation into history in O(scopes), keeping exact per-row reasons.
+CREATE TABLE IF NOT EXISTS history (
+    scope INTEGER NOT NULL REFERENCES scopes(seq) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    staleAt TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    remaining INTEGER NOT NULL CHECK(remaining>=0),
+    PRIMARY KEY(scope,generation)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS statistics (
     src TEXT NOT NULL REFERENCES clients(src) ON DELETE CASCADE,
     owner TEXT NOT NULL,
@@ -48,19 +92,31 @@ CREATE TABLE IF NOT EXISTS statistics (
     PRIMARY KEY(src,owner,rib)
 );
 
--- Keep summaries transactionally consistent without rescanning each RIB on a monitor refresh.
-CREATE TRIGGER IF NOT EXISTS route_add AFTER INSERT ON routes BEGIN
-    UPDATE scopes SET active=active+1 WHERE id=new.scope;
+-- Newly inserted rows are credited once per batch. Replacement and
+-- withdrawal must debit the previous values, even on cascading deletes.
+CREATE TRIGGER IF NOT EXISTS route_attribute AFTER UPDATE OF attr ON routes
+WHEN old.attr<>new.attr BEGIN
+    UPDATE attributes SET refs=refs-1 WHERE id=old.attr;
+    UPDATE attributes SET refs=refs+1 WHERE id=new.attr;
 END;
-CREATE TRIGGER IF NOT EXISTS route_change AFTER UPDATE OF staleAt ON routes
-WHEN (new.staleAt IS NULL) <> (old.staleAt IS NULL) BEGIN
-    UPDATE scopes SET active=active+(new.staleAt IS NULL)-(old.staleAt IS NULL),
-                      stale=stale+(new.staleAt IS NOT NULL)-(old.staleAt IS NOT NULL)
-      WHERE id=new.scope;
+CREATE TRIGGER IF NOT EXISTS route_annotation AFTER UPDATE OF meta ON routes
+WHEN old.meta<>new.meta BEGIN
+    UPDATE annotations SET refs=refs-1 WHERE id=old.meta;
+    UPDATE annotations SET refs=refs+1 WHERE id=new.meta;
+END;
+CREATE TRIGGER IF NOT EXISTS route_refresh AFTER UPDATE OF generation ON routes
+WHEN old.generation<>new.generation BEGIN
+    UPDATE scopes SET active=active+1, stale=stale-1 WHERE seq=new.scope;
+    UPDATE history SET remaining=remaining-1 WHERE scope=old.scope AND generation=old.generation;
+    DELETE FROM history WHERE scope=old.scope AND generation=old.generation AND remaining=0;
 END;
 CREATE TRIGGER IF NOT EXISTS route_drop AFTER DELETE ON routes BEGIN
-    UPDATE scopes SET active=active-(old.staleAt IS NULL), stale=stale-(old.staleAt IS NOT NULL)
-      WHERE id=old.scope;
+    UPDATE attributes SET refs=refs-1 WHERE id=old.attr;
+    UPDATE annotations SET refs=refs-1 WHERE id=old.meta;
+    UPDATE scopes SET active=active-(generation=old.generation),
+                      stale=stale-(generation<>old.generation) WHERE seq=old.scope;
+    UPDATE history SET remaining=remaining-1 WHERE scope=old.scope AND generation=old.generation;
+    DELETE FROM history WHERE scope=old.scope AND generation=old.generation AND remaining=0;
 END;
 
 -- The deadline belongs to a specific source's refresh of a specific RIB.

@@ -2,15 +2,15 @@
 
 NetNexus 外部 API 是本机只读 HTTP 服务。当前只注册 BMP 查询接口。
 
-外部 API 不负责启动 BMP。BMP 仍由 BMP 页面启动，API 只查询当前 worker 内存中的实时数据。
+请在 BMP 页面启动采集。Rust 桌面版和无界面服务由 BMP 子进程处理实时和持久化查询，停止采集后需重新启动 BMP 才能读取已有路由。Electron 版支持停服后查询持久化数据。
 
 ## 服务配置
 
-在设置窗口进入「API」。
+在设置窗口进入「API」，或在 Rust 浏览器版的设置页找到「接入配置」。选择「HTTP API」并点击「保存并应用」。这些接口使用独立的本机端口，与 `/api/v2` 管理端口分开。
 
 | 配置项 | 默认值 | 范围/格式 | 说明 |
 | --- | --- | --- | --- |
-| 启用API服务 | `false` | `true` / `false` | 保存后立即启动或停止外部 API 服务 |
+| 服务模式 | 关闭 | 关闭、HTTP API、Telnet CLI | 只有 HTTP API 模式会提供下列接口 |
 | 监听地址 | `127.0.0.1` | 固定值 | 仅允许本机访问，不支持 `0.0.0.0` 等全局监听 |
 | 监听端口 | `18080` | 整数 `1..65535` | API HTTP 服务端口 |
 | 分页最大条数 | `1000` | 整数 `1..10000` | 限制路由分页接口的 `pageSize` 最大值 |
@@ -42,9 +42,9 @@ mock 脚本发送 BMPv4 draft-20 TLV 格式。BMP 页面里的 `v4 TLV格式` �
 | 数据格式 | JSON |
 | GET 请求体 | 忽略 |
 | POST 请求头 | 建议 `Content-Type: application/json` |
-| 请求体大小 | 最大 64KB |
+| 请求体大小 | 常规接口最大 64 KiB，两种路由详情和持久化路由查询最大 512 KiB，`routeKey` 最长 262144 个字符 |
 | 字符串处理 | 会 `trim`；控制字符会被拒绝 |
-| 未启动 BMP | BMP 查询接口返回 HTTP `409`，错误码 `BMP_NOT_RUNNING` |
+| 未启动 BMP | 服务状态仍可查询。实时查询和 Rust 版的持久化查询返回 HTTP `409`，错误码 `BMP_NOT_RUNNING` |
 
 ## 响应格式
 
@@ -94,7 +94,7 @@ mock 脚本发送 BMPv4 draft-20 TLV 格式。BMP 页面里的 `v4 TLV格式` �
 | `404` | `ROUTE_NOT_FOUND` | 接口不存在 |
 | `405` | `METHOD_NOT_ALLOWED` | 请求方法不支持 |
 | `409` | `BMP_NOT_RUNNING` | BMP 未启动 |
-| `413` | `REQUEST_TOO_LARGE` | 请求体超过 64KB |
+| `413` | `REQUEST_TOO_LARGE` | 请求体超过对应接口的大小限制 |
 | `500` | `INTERNAL_ERROR` | 服务内部错误 |
 
 ## 通用对象
@@ -671,6 +671,22 @@ curl http://127.0.0.1:18080/api/v1/bmp/clients
 | `instanceTimestamp` | integer | timestamp 秒 |
 | `instanceTimestampMs` | integer | timestamp 微秒 |
 | `vrfTableNames` | string[] | VRF table name |
+
+### GET `/api/v1/bmp/persistence/status`
+
+返回 BMP 持久化状态。可通过 `data.running` 判断是否正在采集，通过 `data.ready` 判断数据库是否就绪。Rust 版在 BMP 未启动时返回 HTTP `409`。
+
+### POST `/api/v1/bmp/persistence/routes`
+
+读取持久化路由。可使用 `sourceId`、`scopeId`、`routeId`、`routeKey`、`scopeKind`、`ribType`、`afi`、`safi`、`prefix` 及毫秒时间范围 `fromMs`、`toMs` 筛选。使用 `routeState: "all"` 可同时查看有效和陈旧路由。
+
+```bash
+curl -H 'Content-Type: application/json' \
+  -d '{"routeState":"all","pageSize":20,"includeTotal":true}' \
+  http://127.0.0.1:18080/api/v1/bmp/persistence/routes
+```
+
+结果在 `data.list` 中。使用 `page` 和 `pageSize` 翻页，或在 `hasMore` 为真时把 `nextCursor` 作为下一次请求的 `cursor`，保持筛选条件不变。若无需总条数，可将 `includeTotal` 设为 `false`。Rust 版单次子进程查询响应上限为 32 MiB，含大量扩展属性时请减小 `pageSize`。
 
 ## 推荐调用顺序
 

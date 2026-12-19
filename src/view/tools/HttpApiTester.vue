@@ -230,6 +230,7 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { computed, h, ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { dialog } from '../../utils/dialog';
@@ -242,6 +243,8 @@
         SaveOutlined,
         SendOutlined
     } from 'netnexus-ui/icons';
+
+    const { toolsApi, session } = useToolsPlatform();
 
     defineOptions({
         name: 'HttpApiTester'
@@ -315,14 +318,14 @@
     }
 
     async function loadApiConnections() {
-        if (!window.toolsApi) {
+        if (!toolsApi) {
             notify.error('工具API不可用');
             return;
         }
 
         pageLoading.value = true;
         try {
-            const resp = await window.toolsApi.getHttpApiConnections();
+            const resp = await toolsApi.getHttpApiConnections();
             if (resp.status !== 'success') {
                 notify.error(resp.msg || '获取API连接信息失败');
                 return;
@@ -416,9 +419,20 @@
         saveLoading.value = true;
         try {
             const payload = apiItems.value.map(serializeApiItem);
-            const resp = await window.toolsApi.saveHttpApiConnections(payload);
+            const resp = await toolsApi.saveHttpApiConnections(payload);
             if (resp.status === 'success') {
-                notify.success('API连接信息已保存');
+                const hasCredentials =
+                    session &&
+                    payload.some(item =>
+                        item.headers.some(
+                            row =>
+                                row.value &&
+                                /^(authorization|proxy-authorization|cookie|x-api-key)$/i.test(row.key.trim())
+                        )
+                    );
+                notify.success(
+                    hasCredentials ? 'API 连接信息已保存，认证请求头的值仅在当前页面保留' : 'API连接信息已保存'
+                );
             } else {
                 notify.error(resp.msg || '保存API连接信息失败');
             }
@@ -438,7 +452,7 @@
             async onOk() {
                 pageLoading.value = true;
                 try {
-                    const resp = await window.toolsApi.resetHttpApiConnections();
+                    const resp = await toolsApi.resetHttpApiConnections();
                     if (resp.status !== 'success') {
                         notify.error(resp.msg || '恢复BMP默认API失败');
                         return;
@@ -501,7 +515,7 @@
         api.responseError = '';
 
         try {
-            const resp = await window.toolsApi.sendHttpApiRequest(serializeApiItem(api));
+            const resp = await toolsApi.sendHttpApiRequest(serializeApiItem(api));
             if (resp.status !== 'success') {
                 api.responseError = resp.msg || '请求失败';
                 return;

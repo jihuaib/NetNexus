@@ -13,6 +13,7 @@ use crate::Desktop;
 
 pub const MONITOR: &str = "syslog-monitor";
 const MONITOR_ROUTE: &str = "/monitor/syslog-message-log";
+const PROCESS_ROUTE: &str = "/monitor/process-resource-manager";
 
 // These navigation attempts are intercepted before any network request. The
 // loopback app never receives a Tauri capability, including for this signal.
@@ -25,6 +26,7 @@ const READY_SCRIPT: &str = r#"
 pub enum Page {
     Main,
     Monitor,
+    Process,
     Bmp(String),
 }
 
@@ -33,6 +35,7 @@ impl Page {
         match self {
             Self::Main => "main".into(),
             Self::Monitor => MONITOR.into(),
+            Self::Process => "process-resource-manager".into(),
             Self::Bmp(key) => format!("bmp-{}", key.trim_start_matches("source:")),
         }
     }
@@ -41,6 +44,7 @@ impl Page {
         match self {
             Self::Main => "/".into(),
             Self::Monitor => MONITOR_ROUTE.into(),
+            Self::Process => PROCESS_ROUTE.into(),
             Self::Bmp(key) => format!("/monitor/bmp-client?clientKey={key}"),
         }
     }
@@ -80,6 +84,10 @@ fn monitor_request(url: &Url, origin: &str) -> bool {
 
 pub fn show_monitor(app: &AppHandle) {
     show_page(app, Page::Monitor);
+}
+
+pub fn show_process_monitor(app: &AppHandle) {
+    show_page(app, Page::Process);
 }
 
 fn show_page(app: &AppHandle, page: Page) {
@@ -144,7 +152,13 @@ pub async fn prepare(
     let title = match page {
         Page::Main => "NetNexus",
         Page::Monitor => "Syslog 消息监控 - NetNexus",
+        Page::Process => "进程资源管理器 - NetNexus",
         Page::Bmp(_) => "BMP Client 监控 - NetNexus",
+    };
+    let (width, height) = if page == Page::Process {
+        (1180.0, 760.0)
+    } else {
+        (1280.0, 820.0)
     };
     let is_main = page == Page::Main;
     let origin = service.origin();
@@ -158,7 +172,7 @@ pub async fn prepare(
     let sender = Mutex::new(Some(tx));
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title(title)
-        .inner_size(1280.0, 820.0)
+        .inner_size(width, height)
         .min_inner_size(900.0, 600.0)
         .prevent_overflow()
         .center()
@@ -190,7 +204,9 @@ pub async fn prepare(
                 && url.path() == "/"
                 && url.query().is_none()
             {
-                if let Some(key) = url.fragment().and_then(bmp_monitor_key) {
+                if url.fragment() == Some(PROCESS_ROUTE) {
+                    show_process_monitor(&handle);
+                } else if let Some(key) = url.fragment().and_then(bmp_monitor_key) {
                     show_page(&handle, Page::Bmp(key));
                 }
             } else if is_main && url.as_str() == "https://archive.routeviews.org/" {
@@ -199,9 +215,20 @@ pub async fn prepare(
             NewWindowResponse::Deny
         })
         .build()
-        .map_err(|_| format!("无法创建 {title} 窗口。"))?;
+        .map_err(|_| {
+            if page == Page::Process {
+                service.close_process_monitor();
+            }
+            format!("无法创建 {title} 窗口。")
+        })?;
 
-    if let Page::Bmp(key) = page {
+    if page == Page::Process {
+        window.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                service.close_process_monitor();
+            }
+        });
+    } else if let Page::Bmp(key) = page {
         window.on_window_event(move |event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 service.close_bmp_monitor(key.clone());

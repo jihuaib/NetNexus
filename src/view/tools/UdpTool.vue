@@ -10,7 +10,7 @@
                     <nn-input
                         v-model:value="socketForm.host"
                         placeholder="127.0.0.1"
-                        :disabled="isActive"
+                        :disabled="isOpen"
                         style="width: 160px"
                         @press-enter="open"
                     />
@@ -20,7 +20,7 @@
                         v-model:value="socketForm.port"
                         :min="1"
                         :max="65535"
-                        :disabled="isActive"
+                        :disabled="isOpen"
                         placeholder="9000"
                         style="width: 110px"
                     />
@@ -30,13 +30,13 @@
                         v-model:value="socketForm.localPort"
                         :min="0"
                         :max="65535"
-                        :disabled="isActive"
+                        :disabled="isOpen"
                         placeholder="0=随机"
                         style="width: 120px"
                     />
                 </nn-form-item>
                 <nn-form-item>
-                    <nn-button v-if="!isActive" type="primary" :loading="opening" @click="open">打开</nn-button>
+                    <nn-button v-if="!isOpen" type="primary" :loading="opening" @click="open">打开</nn-button>
                     <nn-button v-else danger @click="closeSocket">关闭</nn-button>
                 </nn-form-item>
             </nn-form>
@@ -95,7 +95,8 @@
 </template>
 
 <script setup>
-    import { ref, reactive, computed, nextTick, onActivated, onDeactivated } from 'vue';
+    import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue';
+    import { useToolsPlatform } from '../../platform/tools';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
     import { UDP_TOOL_STATE, UDP_TOOL_STATE_NAME, UDP_TOOL_EVT_TYPES, UDP_TOOL_ENCODING } from '../../const/toolsConst';
@@ -104,6 +105,7 @@
         name: 'UdpTool'
     });
 
+    const { session, toolsApi } = useToolsPlatform();
     const PAGE_ID = 'tools-udp-tool';
 
     const socketForm = reactive({
@@ -127,6 +129,7 @@
 
     const isActive = computed(() => conn.value && conn.value.state === UDP_TOOL_STATE.LISTENING);
 
+    const isOpen = computed(() => isActive.value || conn.value?.state === UDP_TOOL_STATE.OPENING);
     const stateName = computed(() => (conn.value ? UDP_TOOL_STATE_NAME[conn.value.state] : '未打开'));
 
     const stateColor = computed(() => {
@@ -168,21 +171,23 @@
         });
     };
 
+    let logSize = 0;
     const addLog = (type, tag, text) => {
         logs.value.push({ type, tag, text, time: nowTime() });
-        if (logs.value.length > 1000) {
-            logs.value.splice(0, logs.value.length - 1000);
+        logSize += text.length;
+        while (logs.value.length > 1000 || (logs.value.length > 1 && logSize > 4 * 1024 * 1024)) {
+            logSize -= logs.value.shift().text.length;
         }
         scrollToBottom();
     };
 
     const open = async () => {
-        if (isActive.value) {
+        if (isOpen.value || opening.value) {
             return;
         }
         opening.value = true;
         try {
-            const result = await window.toolsApi.udpOpen({
+            const result = await toolsApi.udpOpen({
                 host: socketForm.host,
                 port: socketForm.port,
                 localPort: socketForm.localPort
@@ -191,6 +196,8 @@
                 notify.error(result.msg || '打开失败');
                 return;
             }
+            // Rust publishes a sequenced initial state even when WS delivery precedes this response.
+            if (session) return;
             const { id, host, port } = result.data;
             conn.value = {
                 id,
@@ -216,7 +223,7 @@
         }
         sending.value = true;
         try {
-            const result = await window.toolsApi.udpSend({
+            const result = await toolsApi.udpSend({
                 id: conn.value.id,
                 data: sendForm.data,
                 encoding: sendForm.encoding
@@ -225,7 +232,8 @@
                 notify.error(result.msg || '发送失败');
                 return;
             }
-            conn.value.bytesSent += result.data.length;
+            if (conn.value?.id !== result.data.id) return;
+            conn.value.bytesSent = Math.max(conn.value.bytesSent, result.data.bytesSent);
             addLog('send', '发送', formatSent(result.data.length));
         } catch (error) {
             notify.error('发送失败: ' + error.message);
@@ -247,27 +255,37 @@
             return;
         }
         try {
-            await window.toolsApi.udpClose({ id: conn.value.id });
+            const result = await toolsApi.udpClose({ id: conn.value.id });
+            if (result.status !== 'success') notify.error(result.msg || '关闭失败');
         } catch (error) {
             notify.error('关闭失败: ' + error.message);
         }
     };
 
     const clearLogs = () => {
+        logSize = 0;
         logs.value = [];
     };
 
     const handleStateChange = data => {
-        if (!conn.value || data.id !== conn.value.id) {
+        if (!data) {
+            conn.value = null;
             return;
         }
-        conn.value.state = data.state;
-        conn.value.localPort = data.localPort;
-        conn.value.bytesSent = data.bytesSent;
-        conn.value.bytesReceived = data.bytesReceived;
+        const previous = conn.value?.id === data.id ? conn.value.state : null;
+        if (!previous) {
+            if (!session) return;
+            socketForm.host = data.host;
+            socketForm.port = data.port;
+            socketForm.localPort = data.requestedLocalPort;
+            addLog('info', '打开', `目标 ${data.host}:${data.port}`);
+        }
+        conn.value = { ...data };
+        if (previous === data.state) return;
         if (data.state === UDP_TOOL_STATE.ERROR) {
             addLog('error', '错误', data.message || 'socket 错误');
         } else if (data.state === UDP_TOOL_STATE.CLOSED) {
+            if (data.lastError && previous !== UDP_TOOL_STATE.ERROR) addLog('error', '错误', data.lastError);
             addLog('info', '关闭', 'socket 已关闭');
         } else if (data.state === UDP_TOOL_STATE.LISTENING) {
             addLog('info', '就绪', `本地 ${data.localAddress || ''}:${data.localPort || ''}`);
@@ -278,18 +296,19 @@
         if (!conn.value || data.id !== conn.value.id) {
             return;
         }
-        conn.value.bytesReceived = data.totalReceived;
+        conn.value.bytesReceived = Math.max(conn.value.bytesReceived, data.totalReceived);
         const source = `${data.sourceAddress}:${data.sourcePort}`;
         const body = showText.value ? `${data.dataHex}  |  ${data.dataText}` : data.dataHex;
         addLog('recv', '接收', `${data.length} 字节 <- ${source}: ${body}`);
     };
 
-    onActivated(() => {
+    onMounted(() => {
+        if (session) handleStateChange(session.sockets.current.udp);
         EventBus.on(UDP_TOOL_EVT_TYPES.STATE_CHANGE, PAGE_ID, handleStateChange);
         EventBus.on(UDP_TOOL_EVT_TYPES.DATA, PAGE_ID, handleData);
     });
 
-    onDeactivated(() => {
+    onUnmounted(() => {
         EventBus.off(UDP_TOOL_EVT_TYPES.STATE_CHANGE, PAGE_ID);
         EventBus.off(UDP_TOOL_EVT_TYPES.DATA, PAGE_ID);
     });

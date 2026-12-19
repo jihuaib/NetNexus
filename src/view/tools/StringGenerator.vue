@@ -138,9 +138,12 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { ref, toRaw } from 'vue';
     import { notify } from '../../utils/notify';
     import { FormValidator, createStringGeneratorValidationRules } from '../../utils/validationCommon';
+
+    const { toolsApi } = useToolsPlatform();
 
     defineOptions({
         name: 'StringGenerator'
@@ -189,7 +192,7 @@
             }
 
             const payload = JSON.parse(JSON.stringify(toRaw(formState.value)));
-            const resp = await window.toolsApi.generateString(payload);
+            const resp = await toolsApi.generateString(payload);
 
             if (resp.status === 'success') {
                 result.value = resp.data.join('\r\n');
@@ -203,7 +206,7 @@
     };
 
     // 历史记录相关状态
-    const generateHistory = ref(false);
+    const generateHistory = ref([]);
     const generateHistoryModalVisible = ref(false);
     const historyColumns = [
         {
@@ -234,7 +237,7 @@
 
     const showGenerateHistory = async () => {
         try {
-            const resp = await window.toolsApi.getGenerateStringHistory();
+            const resp = await toolsApi.getGenerateStringHistory();
             if (resp.status === 'success') {
                 generateHistory.value = resp.data || [];
                 generateHistoryModalVisible.value = true;
@@ -254,9 +257,11 @@
 
     // 清空历史记录
     const clearHistory = async () => {
-        const resp = await window.toolsApi.clearGenerateStringHistory();
+        const resp = await toolsApi.clearGenerateStringHistory();
         if (resp.status === 'success') {
             generateHistory.value = [];
+        } else {
+            notify.error(resp.msg || '清空历史记录失败');
         }
     };
 

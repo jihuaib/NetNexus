@@ -50,7 +50,9 @@
                 <div class="summary-tile" data-testid="process-resource-process-count">
                     <span class="summary-label">应用进程</span>
                     <strong class="summary-value">{{ snapshot.summary.processCount }}</strong>
-                    <span class="summary-detail">主进程、协议、渲染与辅助进程</span>
+                    <span class="summary-detail">
+                        {{ session ? '当前实例的主进程与子进程' : '主进程、协议、渲染与辅助进程' }}
+                    </span>
                 </div>
                 <div class="summary-tile" data-testid="process-resource-total-cpu">
                     <span class="summary-label">CPU 合计</span>
@@ -164,7 +166,12 @@
         </nn-card>
 
         <div class="resource-footnote">
-            工作集合计包含进程间共享页，因此是近似值；协议服务以独立进程显示，其内部辅助线程计入所属进程。
+            <template v-if="session">
+                统计范围不含浏览器和系统 WebView。进程间共享的内存可能会重复计入工作集合计。
+            </template>
+            <template v-else>
+                工作集合计包含进程间共享页，因此是近似值；协议服务以独立进程显示，其内部辅助线程计入所属进程。
+            </template>
         </div>
     </div>
 </template>
@@ -172,9 +179,11 @@
 <script setup>
     import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
     import { ReloadOutlined } from 'netnexus-ui/icons';
+    import { useProcessPlatform } from '../../platform/processes';
 
     defineOptions({ name: 'ProcessResourceManager' });
 
+    const { session, processResourceApi } = useProcessPlatform();
     const EMPTY_SNAPSHOT = Object.freeze({
         sampledAt: 0,
         warmingUp: true,
@@ -237,11 +246,14 @@
         processes: Array.isArray(value?.processes) ? value.processes : []
     });
 
-    const columns = computed(() => [
-        ...COMMON_COLUMNS,
-        snapshot.value.runtime.platform === 'win32' ? PRIVATE_MEMORY_COLUMN : WAKEUPS_COLUMN,
-        CREATED_AT_COLUMN
-    ]);
+    const columns = computed(() => {
+        const { platform } = snapshot.value.runtime;
+        const result = [...COMMON_COLUMNS];
+        if (platform === 'win32') result.push(PRIVATE_MEMORY_COLUMN);
+        else if (!session || platform === 'darwin') result.push(WAKEUPS_COLUMN);
+        result.push(CREATED_AT_COLUMN);
+        return result;
+    });
     const tableMinimumWidth = computed(() =>
         columns.value.reduce((total, column) => total + Number(column.width || 0), 0)
     );
@@ -251,6 +263,7 @@
         if (snapshot.value.app.version) parts.push(`NetNexus ${snapshot.value.app.version}`);
         const platform = [snapshot.value.runtime.platform, snapshot.value.runtime.arch].filter(Boolean).join(' / ');
         if (platform) parts.push(platform);
+        if (session) parts.push(session.status.value?.mode === 'desktop' ? 'Tauri 2 桌面版' : 'Rust 服务端');
         if (snapshot.value.runtime.electronVersion) parts.push(`Electron ${snapshot.value.runtime.electronVersion}`);
         return parts.join(' · ') || '实时查看 NetNexus 关联的应用进程';
     });
@@ -342,7 +355,7 @@
             }
             return;
         }
-        if (typeof window.processResourceApi?.getSnapshot !== 'function') {
+        if (typeof processResourceApi?.getSnapshot !== 'function') {
             initialLoading.value = false;
             manualRefreshing.value = false;
             autoRefresh.value = false;
@@ -354,7 +367,7 @@
         requestInFlight = true;
         if (manual) manualRefreshing.value = true;
         try {
-            const result = await window.processResourceApi.getSnapshot();
+            const result = await processResourceApi.getSnapshot();
             if (disposed || generation !== requestGeneration) return;
             if (result?.status !== 'success' || !result.data) {
                 loadError.value = result?.msg || '进程资源指标获取失败';

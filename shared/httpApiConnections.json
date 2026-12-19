@@ -1,0 +1,207 @@
+[
+    {
+        "id": "api-status",
+        "name": "API服务状态",
+        "method": "GET",
+        "url": "http://127.0.0.1:18080/api/v1/status",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            }
+        ],
+        "body": "",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-status",
+        "name": "BMP状态",
+        "method": "GET",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/status",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            }
+        ],
+        "body": "",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-clients",
+        "name": "BMP客户端列表",
+        "method": "GET",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/clients",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            }
+        ],
+        "body": "",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-sessions",
+        "name": "BMP会话列表",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/sessions",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    }\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-instances",
+        "name": "BMP实例列表",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/instances",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    }\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-routes",
+        "name": "BMP路由列表",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/routes",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    },\n    \"session\": {\n        \"sessionType\": 0,\n        \"sessionRd\": \"0:0\",\n        \"sessionIp\": \"192.0.2.1\",\n        \"sessionAs\": 65001\n    },\n    \"af\": 1,\n    \"ribType\": 2,\n    \"page\": 1,\n    \"pageSize\": 20,\n    \"routeState\": \"all\",\n    \"prefixFilter\": \"\"\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-route-detail",
+        "name": "BMP路由详情",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/routes/detail",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    },\n    \"session\": {\n        \"sessionType\": 0,\n        \"sessionRd\": \"0:0\",\n        \"sessionIp\": \"192.0.2.1\",\n        \"sessionAs\": 65001\n    },\n    \"af\": 1,\n    \"ribType\": 2,\n    \"page\": 1,\n    \"pageSize\": 20,\n    \"routeState\": \"all\",\n    \"prefixFilter\": \"\",\n    \"routeKey\": \"请替换为路由列表接口返回的routeKey\"\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-instance-routes",
+        "name": "BMP实例路由列表",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/instances/routes",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    },\n    \"instance\": {\n        \"instanceType\": 3,\n        \"instanceRd\": \"0:0\",\n        \"addrFamilyType\": 1\n    },\n    \"page\": 1,\n    \"pageSize\": 20,\n    \"routeState\": \"all\",\n    \"prefixFilter\": \"\"\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-instance-route-detail",
+        "name": "BMP实例路由详情",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/instances/routes/detail",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    },\n    \"instance\": {\n        \"instanceType\": 3,\n        \"instanceRd\": \"0:0\",\n        \"addrFamilyType\": 1\n    },\n    \"routeKey\": \"请替换为路由列表接口返回的routeKey\"\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-statistics-session",
+        "name": "BMP会话统计",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/statistics/session",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    }\n}",
+        "timeout": 15000
+    },
+    {
+        "id": "bmp-statistics-instance",
+        "name": "BMP实例统计",
+        "method": "POST",
+        "url": "http://127.0.0.1:18080/api/v1/bmp/statistics/instance",
+        "headers": [
+            {
+                "enabled": true,
+                "key": "Accept",
+                "value": "application/json"
+            },
+            {
+                "enabled": true,
+                "key": "Content-Type",
+                "value": "application/json"
+            }
+        ],
+        "body": "{\n    \"client\": {\n        \"localIp\": \"127.0.0.1\",\n        \"localPort\": 11019,\n        \"remoteIp\": \"127.0.0.1\",\n        \"remotePort\": 50000\n    }\n}",
+        "timeout": 15000
+    }
+]

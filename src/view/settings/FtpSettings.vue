@@ -21,11 +21,13 @@
 </template>
 
 <script setup>
-    import { ref, onMounted } from 'vue';
+    import { ref, onMounted, onBeforeUnmount } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_FTP_SETTINGS } from '../../const/ftpConst';
+    import { useTransferPlatform } from '../../platform/transfer';
+    import EventBus from '../../utils/eventBus';
 
-    // 工具设置组件
+    const { session, commonApi } = useTransferPlatform();
     const settingsForm = ref({
         maxFtpUser: DEFAULT_FTP_SETTINGS.maxFtpUser
     });
@@ -33,11 +35,11 @@
     // 获取设置
     const getSettings = async () => {
         try {
-            const settings = await window.commonApi.getFtpSettings();
+            const settings = await commonApi.getFtpSettings();
             if (settings.status === 'success' && settings.data) {
-                if (settings.data) {
-                    settingsForm.value.maxFtpUser = settings.data.maxFtpUser;
-                }
+                settingsForm.value.maxFtpUser = settings.data.maxFtpUser;
+            } else if (settings.status === 'error') {
+                notify.error(settings.msg || '获取FTP设置失败');
             }
         } catch (error) {
             console.error('获取工具设置失败', error);
@@ -48,13 +50,19 @@
     const saveSettings = async () => {
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
-            await window.commonApi.saveFtpSettings(payload);
+            const result = await commonApi.saveFtpSettings(payload);
+            if (result?.status === 'error') return notify.error(result.msg || '保存设置失败');
             notify.success('设置已保存');
         } catch (error) {
             console.error('保存设置失败', error);
             notify.error('保存设置失败');
         }
     };
+
+    if (session) {
+        EventBus.on('ftp:settings-conflict', 'ftp-settings', getSettings);
+        onBeforeUnmount(() => EventBus.off('ftp:settings-conflict', 'ftp-settings'));
+    }
 
     onMounted(() => {
         getSettings();

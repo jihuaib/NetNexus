@@ -1,0 +1,141 @@
+{
+    "commit": "f9418a4008758c6f8b95c8912ba0fab6d847c294",
+    "startedAt": "2026-12-19T16:49:09.083Z",
+    "modifiedSources": true,
+    "sourceSHA256": {
+        "scripts/benchmarks/bgp_write_benchmark.js": "9d01a83d529640953cd0d3946647ad787d75ac0132ff25aac5e4e31f8fa4b298",
+        "scripts/benchmarks/bgp_route_scale_benchmark.js": "5332a840f772bdd60112b8de94c325aedf6c143699bc9c58f880831f709eeb7f",
+        "electron/worker/bgp/bgpRouteSqliteStore.js": "396fa6dff7bfc5db74975c7c4a273aa5eda801c362af88c3879ca0a4e8b02119",
+        "electron/worker/bgp/bgpRoute.js": "2664dd90c59190d67319d492ffa431b5c958485898649e7ab5ac2d3aacf3ae1e",
+        "rust/crates/bgp/examples/bgp_write.rs": "b8320c78af207f576a8dffa7c1fc986fe03d18bd8786f20b161b7944b9d02a10",
+        "rust/Cargo.lock": "57ad3ade32fb1bd33e09774482e5f6b2e88abb54efd1f9d16067d621cd2849ce",
+        "rust/crates/bgp/Cargo.toml": "a8ed418542dc49f01bfac3f9bcee5baa12a7293d80cfc5c3478aeca957e2b641",
+        "rust/crates/bgp/src/config.rs": "a21e5753f59dab8995a57ba0c2fb141041d016446b21b8d55133b6b55b92f7b3",
+        "rust/crates/bgp/src/lib.rs": "21e470957ee4da678ba57db69cdc4ca5ca48e468e51aeb9bf85aa329a8d0a4fd",
+        "rust/crates/bgp/src/link_state.rs": "1194dfe338ad258d640089902c812321e974d7762a1d29b71e7d4968b23022d7",
+        "rust/crates/bgp/src/mrt.rs": "b05ff9c9d39a7d800d6adcfb24b6bcafe191939eb81c5d69adab873aa5526a2a",
+        "rust/crates/bgp/src/outbound.rs": "b4217540e9945915663a0ad5c4e3eb4a62db77e0a85f61c5d1661593c351d67b",
+        "rust/crates/bgp/src/rib/family.sql": "1c443c9262610410f164c44fb2c2dc2b9e9b6e0359b8e273102c37cd1238d84d",
+        "rust/crates/bgp/src/rib/local.sql": "234a1aec420de00ae23a4ec12f479e9550b4a7543a1efd209d9051707874dfd2",
+        "rust/crates/bgp/src/rib/read.rs": "ba1ddd9a00810eff4b7238452bdf7bb4c1dc1f0684ce7f1f60d6caca79301f0b",
+        "rust/crates/bgp/src/rib/received.sql": "48b928e16626b66706879cc7ac22b405d460861d42908ffa9bfb44856f1a0401",
+        "rust/crates/bgp/src/rib/record.rs": "1cd4590c52a88c778cd967bb14ffb6c65547c1eac1377f613b39148f2bf56057",
+        "rust/crates/bgp/src/rib/schema.rs": "49335fbeb5477734ee6061e7f95a9ed9563723559b08f18a614b60d6cf45308f",
+        "rust/crates/bgp/src/rib.rs": "060825053833a3925ab679119a9fbe3daa890749d21c17552dfd0a3d4c5b9c11",
+        "rust/crates/bgp/src/route.rs": "6e79f8ea9128580d3e90fe0cbadfc55f13b67b4ead70afc3438325372abf7b1d",
+        "rust/crates/bgp/src/rules.rs": "bbe6ba473f587746c898afc56cfd595111b233e4da281129e0f728e9383131f0",
+        "rust/crates/bgp/src/session.rs": "33bde7e17bd455a3136c3cfcf0cb304f3ad40d50ee0a748a09512e6211b3cb40",
+        "rust/crates/bgp/src/special.rs": "f199b840cc26f25ab6ca29f8818ac40520123101e2bd70fdca5b280c17ae370e",
+        "rust/crates/codec/bgp/src/attributes.rs": "4413e30259c67bfdfa8e5b00227f2c6680aa731bc46eab6f8da4cd970c5c44b5",
+        "rust/crates/codec/bgp/src/community.rs": "72420d4b71afb81b4a704e9988c68ae2eff918f972f35317299a0fa126a70f38",
+        "rust/crates/codec/bgp/src/detail.rs": "b30291d577d3ad3fa041ad71c3ddd0cc3179cd0997d46b9ee0ad3c932f40336a",
+        "rust/crates/codec/bgp/src/family.rs": "399decde04d061ac157a4dbd981d79cb26bd78a7bfed7f516e4e6d3723ffacae",
+        "rust/crates/codec/bgp/src/lib.rs": "99d90702cfce79adf5f4d5c0e9ba11c917263ca9cfcf33a712d4236737bbac05",
+        "rust/crates/codec/bgp/src/nlri.rs": "ddf38a7480f7d308369a0af4e1549ce16d3e80b38e04f424edc76807e3e00d91",
+        "rust/crates/codec/bgp/src/open.rs": "d785da99321124df468277a1321dbb281bf9c638bd0d378b3daa4d3a1224a0a4",
+        "rust/crates/codec/bgp/src/special.rs": "5c83946fb2d0a88dc060c3931d2ac9132868b13d6e49d7e03e2a312295a3bf2f",
+        "rust/crates/codec/bgp/src/subset.rs": "f3e6c67e47d7daaa0dac875413b22eed927c5ba29175745a1e610a32f81c9485",
+        "rust/crates/codec/bgp/src/tunnel.rs": "943758b5d6450a9a84f409670f00bcf3f93237a596440baabae41afd0b46338b",
+        "rust/crates/codec/bgp/src/update.rs": "a77f532efe350840870c36b45db4bbc9a33d05cd2986d404edf19be29d58dbce",
+        "rust/crates/codec/wire/src/lib.rs": "110f79cd359711b86c69de4050d1721a4d9ef4f3881bd21207b536235d749521"
+    },
+    "host": {
+        "cpu": "Apple M4 Pro",
+        "memoryBytes": 51539607552,
+        "macOS": "27.3",
+        "arch": "arm64",
+        "node": "v16.20.2",
+        "electron": "22.3.27",
+        "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+    },
+    "fixture": {
+        "routes": 1000000,
+        "start": "10.0.0.0",
+        "end": "10.15.66.63",
+        "prefixLength": 32,
+        "rd": "0:0",
+        "pathId": 0,
+        "origin": "IGP",
+        "asPath": "65000 65001",
+        "localPref": 100,
+        "med": 0,
+        "nextHop": "192.0.2.1",
+        "attributeSets": 1
+    },
+    "profile": "release",
+    "batch": 5000,
+    "transactions": 200,
+    "pageSize": 25,
+    "provenance": {
+        "measuredFromWorkingTree": true,
+        "measurementSHA256": "acad2432d26b6a97572e3449653d4993a225328fcdfec2c0f23a3e04ac22a963",
+        "description": "The commit is the checkout HEAD at measurement time. Source fingerprints identify the actual measured files. Three new empty databases per runtime, 200 transactions each."
+    },
+    "results": {
+        "electron": {
+            "batch": 5000,
+            "transactions": 200,
+            "upsertMs": [8645.58, 8608.74, 8373.72],
+            "medianMs": 8608.74,
+            "routesPerSecond": 116161,
+            "fileBytes": [235859968, 235859968, 235859968],
+            "medianMiB": 224.93359375
+        },
+        "rust": {
+            "batch": 5000,
+            "transactions": 200,
+            "upsertMs": [2914.6454999999996, 2912.959166, 2909.838],
+            "medianMs": 2912.959166,
+            "routesPerSecond": 343294,
+            "fileBytes": [112816128, 112816128, 112816128],
+            "medianMiB": 107.58984375
+        }
+    },
+    "diagnostics": {
+        "electron": {
+            "firstMs": [0.71, 0.71, 0.73],
+            "middleMs": [27.88, 30.68, 28.22],
+            "lastMs": [55.61, 57.58, 57.44],
+            "detailMs": [0.11, 0.12, 0.1],
+            "reopenCountMs": [1.74, 1.71, 1.69]
+        },
+        "rust": {
+            "firstMs": [0.132875, 0.127125, 0.14179199999999997],
+            "middleMs": [7.24225, 6.335458, 6.371291],
+            "lastMs": [13.116292, 13.700208, 12.431708],
+            "detailMs": [0.053291000000000005, 0.047333, 0.050832999999999996],
+            "reopenCountMs": [0.7234999999999999, 0.854084, 0.801125]
+        }
+    },
+    "verification": [
+        {
+            "round": 1,
+            "checkedKeysAndNlri": 1000000,
+            "integrity": "ok",
+            "foreignKeyErrors": 0,
+            "attributeSets": 1,
+            "refs": 1000000
+        },
+        {
+            "round": 2,
+            "checkedKeysAndNlri": 1000000,
+            "integrity": "ok",
+            "foreignKeyErrors": 0,
+            "attributeSets": 1,
+            "refs": 1000000
+        },
+        {
+            "round": 3,
+            "checkedKeysAndNlri": 1000000,
+            "integrity": "ok",
+            "foreignKeyErrors": 0,
+            "attributeSets": 1,
+            "refs": 1000000
+        }
+    ],
+    "order": [
+        ["electron", "rust"],
+        ["rust", "electron"],
+        ["electron", "rust"]
+    ]
+}

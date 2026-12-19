@@ -1,0 +1,65 @@
+{
+    "provenance": {
+        "report": "release/benchmarks/bgp-write-20261220-f9418a4/BGP_WRITE_BASELINE.json",
+        "reportSHA256": "20ec726f668e65181d42e09930dcd2b87e3bbd219d8d5ccb8ca6d24ef7dd8443",
+        "rustHarnessSHA256": "5046bcaa291b5256b0b5f56c36e99992437aa826f621e6bfe58616f5e1582075",
+        "selection": "Only results.electron and results.current (original Rust) from the three production runs are retained. Experimental variants are excluded.",
+        "previousReport": "release/benchmarks/1m-20261220-f9418a4/REPORT.md",
+        "previousReportSHA256": "a1a959481c7f044c85a4399a668698af853fbbf3527ae5ac739a37ddcbd4cec0",
+        "previousMeasurement": "The earlier same-host run (Electron 8.395 s, Rust 9.430 s) remains separate and is not pooled into this baseline."
+    },
+    "commit": "f9418a4008758c6f8b95c8912ba0fab6d847c294",
+    "sourceSHA256": {
+        "scripts/benchmarks/bgp_route_scale_benchmark.js": "5332a840f772bdd60112b8de94c325aedf6c143699bc9c58f880831f709eeb7f",
+        "electron/worker/bgp/bgpRouteSqliteStore.js": "396fa6dff7bfc5db74975c7c4a273aa5eda801c362af88c3879ca0a4e8b02119",
+        "electron/worker/bgp/bgpRoute.js": "2664dd90c59190d67319d492ffa431b5c958485898649e7ab5ac2d3aacf3ae1e",
+        "rust/crates/bgp/src/rib.rs": "d3da468ddbca1f4ed99df4cc9f96f26880c9b5688521221553952a3cb55d1d1d",
+        "rust/crates/bgp/src/route.rs": "089679fd5ffebf5c25e25c6d03a5e9789f359882a7924d356d7ffddcec1c5a7b",
+        "rust/crates/bgp/src/rules.rs": "bbe6ba473f587746c898afc56cfd595111b233e4da281129e0f728e9383131f0"
+    },
+    "profile": "Apple Silicon macOS release, local originated IPv4 unicast, no BGP session or UI",
+    "host": {
+        "cpu": "Apple M4 Pro",
+        "memoryBytes": 51539607552,
+        "macOS": "27.3",
+        "arch": "arm64",
+        "node": "v16.20.2",
+        "electron": "22.3.27",
+        "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+    },
+    "method": "Each round uses a new process and empty SQLite file. Time route generation through final batch commit. Excludes setup and post-write checks. Closed main file bytes. Three rounds, median. Different application paths, same input.",
+    "fixture": {
+        "routes": 1000000,
+        "start": "10.0.0.0",
+        "end": "10.15.66.63",
+        "prefixLength": 32,
+        "rd": "0:0",
+        "pathId": 0,
+        "origin": "IGP",
+        "asPath": "65000 65001",
+        "localPref": 100,
+        "med": 0,
+        "nextHop": "192.0.2.1",
+        "attributeSets": 1
+    },
+    "results": {
+        "electron": {
+            "batch": 5000,
+            "transactions": 200,
+            "upsertMs": [8504.11, 8535.45, 8440.62],
+            "medianMs": 8504.11,
+            "routesPerSecond": 117590,
+            "fileBytes": [235859968, 235859968, 235859968],
+            "medianMiB": 224.93359375
+        },
+        "rust": {
+            "batch": 5000,
+            "transactions": 200,
+            "upsertMs": [9643.682458000001, 9484.199625000001, 9664.415584],
+            "medianMs": 9643.682458000001,
+            "routesPerSecond": 103695,
+            "fileBytes": [862531584, 862531584, 862531584],
+            "medianMiB": 822.57421875
+        }
+    }
+}

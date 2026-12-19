@@ -1,3 +1,4 @@
+export const processMonitorPath = '/monitor/process-resource-manager';
 export const monitorPath = '/monitor/syslog-message-log';
 export const bmpMonitorPath = '/monitor/bmp-client';
 
@@ -16,7 +17,7 @@ export function consumeBootstrap() {
     const params = new URLSearchParams(location.hash.slice(1));
     if (!params.has('bootstrap')) return null;
     const target = params.get('route') || '';
-    let route = target === monitorPath ? monitorPath : '/';
+    let route = [monitorPath, processMonitorPath].includes(target) ? target : '/';
     if (target.startsWith(bmpMonitorPath + '?')) {
         route = bmpRoute(new URLSearchParams(target.slice(bmpMonitorPath.length + 1)).get('clientKey'));
     }
@@ -24,9 +25,18 @@ export function consumeBootstrap() {
     return params.get('bootstrap');
 }
 
+export function openProcessMonitor(session) {
+    if (session) return openMonitor(session.status.value.mode, processMonitorPath);
+    return window.windowApi?.openMonitor?.('process-resource-manager');
+}
+
 export function openSyslogMonitor(mode) {
+    return openMonitor(mode, monitorPath);
+}
+
+function openMonitor(mode, path) {
     // Browser tabs inherit the same-origin session. Tauri intercepts the request for a managed WebView.
-    const opened = window.open('/#' + monitorPath, '_blank');
+    const opened = window.open('/#' + path, '_blank');
     if (!opened && mode !== 'desktop') throw new Error('请允许此站点打开监控窗口');
     return { status: 'success', data: null };
 }

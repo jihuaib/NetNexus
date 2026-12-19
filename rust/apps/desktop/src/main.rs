@@ -135,9 +135,12 @@ async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), Str
             existing.clone()
         } else {
             let handle = app.clone();
-            let service = Service::desktop_with_mrt_writer(directory, move |name, data| {
-                files::save_mrt(&handle, name, data)
-            })
+            let picker = app.clone();
+            let service = Service::desktop_with_dialogs(
+                directory,
+                move |name, data| files::save_mrt(&handle, name, data),
+                move || files::select_directory(&picker),
+            )
             .await
             .map_err(|e| format!("本地服务启动失败。{e}"))?;
             *slot = Some(service.clone());
@@ -266,6 +269,7 @@ async fn smoke_test(app: AppHandle) {
 }
 
 fn main() {
+    netnexus_api::init_process_host();
     let smoke = std::env::args_os().any(|arg| arg == "--smoke-test");
     let probe = std::env::args_os().find_map(|arg| {
         arg.to_str()?

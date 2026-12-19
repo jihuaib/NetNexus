@@ -129,10 +129,13 @@
 </template>
 
 <script setup>
+    import { useToolsPlatform } from '../../platform/tools';
     import { computed, onActivated, reactive, ref, watch } from 'vue';
     import { PlusOutlined, ReloadOutlined } from 'netnexus-ui/icons';
     import { notify } from '../../utils/notify';
     import { isValidIpv4, isValidIpv4Mask, isValidIpv6, isValidIpv6Mask } from '../../utils/validationCommon';
+
+    const { nativeApi } = useToolsPlatform();
 
     const props = defineProps({ active: Boolean });
     const emit = defineEmits(['changed']);
@@ -168,8 +171,8 @@
         loading.value = true;
         loadError.value = '';
         try {
-            if (!window.nativeApi?.getVlanInterfaces) throw new Error('请在 NetNexus 桌面应用中管理 VLAN 子接口。');
-            const response = await window.nativeApi.getVlanInterfaces();
+            if (!nativeApi?.getVlanInterfaces) throw new Error('请在 NetNexus 桌面应用中管理 VLAN 子接口。');
+            const response = await nativeApi.getVlanInterfaces();
             if (response.status !== 'success') throw new Error(response.msg);
             platform.value = response.data.platform;
             parents.value = response.data.parents;
@@ -236,7 +239,7 @@
         creating.value = true;
         try {
             const { parent, vlanId, ipv4, ipv6 } = form;
-            const response = await window.nativeApi.createVlanInterface({
+            const response = await nativeApi.createVlanInterface({
                 parent,
                 vlanId,
                 ipv4: ipv4.trim(),
@@ -259,7 +262,7 @@
         if (busy.value) return;
         deleting.value = name;
         try {
-            const response = await window.nativeApi.deleteVlanInterface({ name, parent, vlanId });
+            const response = await nativeApi.deleteVlanInterface({ name, parent, vlanId });
             if (response.status !== 'success') throw new Error(response.msg);
             notify.success(`已删除子接口 ${name}`);
             emit('changed');

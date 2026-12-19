@@ -70,7 +70,7 @@ pub struct Reporter {
     pub timestamp: Option<String>,
 }
 
-fn distinguisher(data: &mut &[u8]) -> Result<(String, String)> {
+pub fn distinguisher(data: &mut &[u8]) -> Result<(String, String)> {
     let bytes = number(data)?;
     let [a, b, c, d, e, f, g, h] = bytes;
     let local = u16::from_be_bytes([g, h]);
@@ -248,7 +248,7 @@ impl Qp {
     }
 }
 
-fn tlv<'a>(data: &mut &'a [u8]) -> Result<(u8, &'a [u8])> {
+pub fn tlv<'a>(data: &mut &'a [u8]) -> Result<(u8, &'a [u8])> {
     let [kind] = number(data)?;
     let len = word(data)?;
     Ok((kind, take(data, len)?))

@@ -1,12 +1,20 @@
-use crate::{analysis, normalize, routes, topology, Emit};
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use crate::{
+    analysis,
+    catalog::{Catalog, SourceFile},
+    external,
+    ingest::Batch,
+    routes, topology, BmpQuery, BmpSettings, Emit,
+};
+use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex,
+    },
 };
 
 pub(crate) fn now() -> String {
@@ -17,239 +25,273 @@ pub(crate) fn id(s: &str) -> String {
     topology::hex(&Sha256::digest(s.as_bytes()))
 }
 
-#[derive(Clone)]
-pub(crate) struct Database(Arc<Mutex<Store>>);
+#[derive(Default)]
+struct Counters {
+    invalid_frames: u64,
+    dropped_updates: u64,
+    write_failures: u64,
+    diagnostics: std::collections::VecDeque<Value>,
+}
 
-pub(crate) struct Store {
-    path: PathBuf,
-    pub config: Value,
-    db: Option<Connection>,
-    assurance: bool,
-    pub invalid_frames: u64,
-    pub dropped_updates: u64,
-    pub write_failures: u64,
-    pub diagnostics: std::collections::VecDeque<Value>,
+#[derive(Clone)]
+pub(crate) struct Database {
+    pub settings: BmpSettings,
+    pub catalog: Arc<Catalog>,
+    counters: Arc<Mutex<Counters>>,
+    assurance: Arc<AtomicBool>,
+    initialized: Arc<AtomicBool>,
 }
 
 impl Database {
     pub fn new(root: &Path) -> Result<Self> {
-        let path = root.join("bmp");
-        fs::create_dir_all(&path)?;
-        let config_path = path.join("config.json");
-        let config = if config_path.try_exists()? {
-            normalize(&serde_json::from_slice(&fs::read(config_path)?)?)?
+        let settings = BmpSettings::new(root)?;
+        let catalog = Catalog::discover(&settings.directory)?;
+        Ok(Self {
+            settings,
+            initialized: Arc::new(AtomicBool::new(catalog.count()? > 0)),
+            assurance: Arc::default(),
+            catalog: Arc::new(catalog),
+            counters: Arc::default(),
+        })
+    }
+    pub fn start(&self) {
+        *self.counters.lock().unwrap_or_else(|e| e.into_inner()) = Counters::default();
+        self.initialized.store(true, Relaxed);
+    }
+    pub fn delete(&self) -> Result<Value> {
+        let result = self.catalog.remove(None)?;
+        self.assurance.store(false, Relaxed);
+        self.initialized.store(false, Relaxed);
+        *self.counters.lock().unwrap_or_else(|e| e.into_inner()) = Counters::default();
+        Ok(result)
+    }
+    pub fn record(&self, batch: &mut Batch) {
+        if batch.invalid_frames == 0 && batch.dropped_updates == 0 && batch.diagnostics.is_empty() {
+            return;
+        }
+        let mut stats = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+        stats.invalid_frames += batch.invalid_frames;
+        stats.dropped_updates += batch.dropped_updates;
+        stats.diagnostics.append(&mut batch.diagnostics);
+        let excess = stats.diagnostics.len().saturating_sub(32);
+        stats.diagnostics.drain(..excess);
+    }
+
+    pub fn failure(&self, write: bool) {
+        let mut stats = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+        if write {
+            stats.write_failures += 1;
         } else {
-            normalize(&json!({}))?
+            stats.invalid_frames += 1;
+        }
+    }
+
+    pub fn status(&self, running: bool, threads: Option<Value>) -> Result<Value> {
+        let count = self.catalog.count()?;
+        let stats = self.counters.lock().unwrap_or_else(|e| e.into_inner());
+        let ready = self.initialized.load(Relaxed);
+        let mut status = json!({"ready":ready && stats.write_failures==0,"enabled":true,"running":running,
+            "recentDiagnostics":stats.diagnostics,"invalidFrames":stats.invalid_frames,
+            "droppedUpdates":stats.dropped_updates,"writeFailures":stats.write_failures,
+            "journalMode":ready.then_some("wal"),"clientDatabaseCount":count,
+            "writerWorkerCount":0,"ingestWorkerCount":0,"activeClientCount":0,"clientThreads":[],
+            "ingestThreadIds":[],"writerThreadIds":[],"acceptingClients":false});
+        if let Some(Value::Object(fields)) = threads {
+            status.as_object_mut().unwrap().extend(fields);
+            let healthy = status["clientLimit"] == status["writerWorkerCount"]
+                && status["clientLimit"] == status["ingestWorkerCount"];
+            status["ready"] = json!(ready && healthy && stats.write_failures == 0);
+            status["watermark"]["failed"] = json!(!healthy || stats.write_failures > 0);
+        }
+        Ok(status)
+    }
+
+    pub fn external(&self, kind: BmpQuery, input: &Value, threads: Option<Value>) -> Result<Value> {
+        let running = threads.is_some();
+        if matches!(kind, BmpQuery::PersistenceStatus) {
+            let mut status = self.status(running, threads)?;
+            status.as_object_mut().unwrap().retain(|key, _| {
+                !matches!(
+                    key.as_str(),
+                    "recentDiagnostics" | "clientThreads" | "ingestThreadIds" | "writerThreadIds"
+                )
+            });
+            return self.catalog.snapshots(None, |dbs| {
+                let mut totals = [0u64; 3];
+                for file in dbs {
+                    let db = file.snapshot()?;
+                    let row: [u64; 3] = db.query_row(
+                        "SELECT (SELECT count(*) FROM clients),count(*),
+                         coalesce(sum(active+stale),0) FROM scopes",
+                        [],
+                        |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+                    )?;
+                    for (total, n) in totals.iter_mut().zip(row) {
+                        *total += n;
+                    }
+                }
+                status["countsExact"] = true.into();
+                status["sources"] = totals[0].into();
+                status["scopes"] = totals[1].into();
+                status["currentRoutes"] = totals[2].into();
+                Ok(status)
+            });
+        }
+        ensure!(
+            running || matches!(kind, BmpQuery::PersistedRoutes),
+            "BMP未启动"
+        );
+        let source = if matches!(kind, BmpQuery::PersistedRoutes) {
+            input["sourceId"].as_str().filter(|s| !s.is_empty())
+        } else {
+            None
         };
-        let mut store = Store {
-            path,
-            config,
-            db: None,
-            assurance: false,
-            invalid_frames: 0,
-            dropped_updates: 0,
-            write_failures: 0,
-            diagnostics: Default::default(),
-        };
-        if store.file().try_exists()? {
-            store.open()?
-        }
-        Ok(Self(Arc::new(Mutex::new(store))))
+        self.catalog
+            .snapshots(source, |dbs| external::query(dbs, kind, input))
     }
 
-    /// Run potentially long analysis against a separate WAL read snapshot.
-    /// Ingestion continues while the caller walks the full table.
-    pub async fn analyze(&self, lens: bool, args: Vec<Value>) -> Result<Value> {
-        let (file, enabled) = self
-            .with(|s| {
-                s.conn()?;
-                Ok((s.file(), s.assurance))
-            })
-            .await?;
-        tokio::task::spawn_blocking(move || {
-            let reader =
-                Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let input = args.first().unwrap_or(&Value::Null);
-            if lens {
-                analysis::lens(&reader, input, args.get(1))
-            } else {
-                analysis::assurance(&reader, input, enabled)
-            }
-        })
-        .await?
-    }
-
-    pub async fn with<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let store = self.0.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut db = store.lock().map_err(|_| anyhow!("BMP 数据库不可用"))?;
-            f(&mut db)
-        })
-        .await?
-    }
-}
-
-impl Store {
-    fn file(&self) -> PathBuf {
-        self.path.join("routes.sqlite3")
-    }
-
-    pub fn conn(&self) -> Result<&Connection> {
-        self.db.as_ref().context("BMP 持久化未启动")
-    }
-
-    pub fn open(&mut self) -> Result<()> {
-        self.invalid_frames = 0;
-        self.dropped_updates = 0;
-        self.write_failures = 0;
-        self.diagnostics.clear();
-        if self.db.is_none() {
-            let mut db = Connection::open(self.file())?;
-            db.execute_batch(include_str!("schema.sql"))?;
-            let tx = db.transaction()?;
-            // Any live flag at process startup belongs to an interrupted connection.
-            tx.execute("UPDATE epochs SET started=NULL,state='down',reason='collector-restart'
-                        WHERE scope IN (SELECT id FROM scopes JOIN clients USING(src) WHERE online=1)",[])?;
-            tx.execute(
-                "UPDATE routes SET staleAt=?1,reason='collector-restart' WHERE staleAt IS NULL AND scope IN
-                (SELECT id FROM scopes JOIN clients USING(src) WHERE online=1)",
-                [now()],
-            )?;
-            tx.execute(
-                "UPDATE owners SET data=json_set(data,'$.isOnline',json('false'))
-                WHERE src IN (SELECT src FROM clients WHERE online=1)",
-                [],
-            )?;
-            tx.execute("UPDATE clients SET online=0,data=json_set(data,'$.isOnline',json('false'),'$.connectionState','closed') WHERE online=1",[])?;
-            tx.commit()?;
-            self.db = Some(db);
-        }
-        Ok(())
-    }
-
-    pub fn save(&mut self, config: Value) -> Result<Value> {
-        let tmp = self.path.join("config.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&config)?)?;
-        fs::rename(&tmp, self.path.join("config.json"))?;
-        self.config = config;
-        Ok(self.config.clone())
-    }
-
-    fn files(&self) -> [PathBuf; 3] {
-        ["routes.sqlite3", "routes.sqlite3-wal", "routes.sqlite3-shm"]
-            .map(|name| self.path.join(name))
-    }
-
-    pub fn delete(&mut self) -> Result<Value> {
-        if let Some(db) = self.db.take() {
-            db.close().map_err(|(_, e)| e)?;
-        }
-        let mut count = 0;
-        for f in self.files() {
-            if f.try_exists()? {
-                fs::remove_file(f)?;
-                count += 1;
-            }
-        }
-        self.assurance = false;
-        self.diagnostics.clear();
-        Ok(json!({"deleted":count}))
-    }
-
-    fn info(&self, running: bool) -> Result<Value> {
-        let mut size = 0;
-        let mut count = 0;
-        for f in self.files() {
-            if f.try_exists()? {
-                size += f.metadata()?.len();
-                count += 1;
-            }
-        }
-        Ok(
-            json!({"running":running,"busy":running,"starting":false,"deleting":false,
-            "exists":count>0,"fileCount":count,"totalSize":size,"storageDirectory":self.path,"dbPath":self.file(),
-            "clientDatabaseCount":0}),
-        )
-    }
-
-    pub fn query(
-        &mut self,
-        method: &str,
-        args: &[Value],
-        running: bool,
-        emit: &Emit,
-    ) -> Result<Value> {
+    pub fn query(&self, method: &str, args: &[Value], running: bool, emit: &Emit) -> Result<Value> {
         let first = args.first().unwrap_or(&Value::Null);
         match method {
-            "getRuntimeState" => return Ok(json!({"running":running,"config":self.config})),
-            "loadBmpConfig" => return Ok(self.config.clone()),
-            "getPersistenceStatus" => {
-                return Ok(
-                    json!({"ready":self.db.is_some() && self.write_failures==0,"enabled":true,"running":running,
-                "recentDiagnostics":self.diagnostics, "invalidFrames":self.invalid_frames,"droppedUpdates":self.dropped_updates,"writeFailures":self.write_failures,
-                "journalMode":if self.db.is_some(){Some("wal")}else{None},"writerWorkerCount":1}),
+            "getRuntimeState" => {
+                return Ok(json!({"running":running,"config":self.settings.get()}))
+            }
+            "loadBmpConfig" => return Ok(self.settings.get()),
+            "getPersistenceDatabaseInfo" => return self.catalog.info(running),
+            "setRouteAssuranceEnabled" => {
+                let flag = first.as_bool().context("无效的路由保障状态")?;
+                self.assurance.store(flag, Relaxed);
+                return Ok(json!({"enabled":flag}));
+            }
+            "getClientList" => {
+                return self.catalog.snapshots(None, |dbs| {
+                    let mut rows = Vec::new();
+                    for file in dbs {
+                        if let Value::Array(mut group) = clients(&file.snapshot()?)? {
+                            rows.append(&mut group);
+                        }
+                    }
+                    rows.sort_by_key(|v| v["isOnline"] != true);
+                    Ok(Value::Array(rows))
+                })
+            }
+            "getPersistedRoutes" => {
+                return self.catalog.snapshots(
+                    first["sourceId"].as_str().filter(|s| !s.is_empty()),
+                    |dbs| routes::page_many(dbs, first),
                 )
             }
-            "getPersistenceDatabaseInfo" => return self.info(running),
-            "getClientList" if self.db.is_none() => return Ok(json!([])),
-            "getClient" if self.db.is_none() => return Ok(Value::Null),
-            "setRouteAssuranceEnabled" => {
-                self.assurance = first.as_bool().context("无效的路由保障状态")?;
-                return Ok(json!({"enabled":self.assurance}));
+            "getRouteLens" => {
+                return self
+                    .catalog
+                    .snapshots(None, |dbs| analysis::lens(dbs, first, args.get(1)))
+            }
+            "getRouteAssurance" => {
+                return self.catalog.snapshots(None, |dbs| {
+                    analysis::assurance(dbs, first, self.assurance.load(Relaxed))
+                })
             }
             _ => {}
         }
-        let db = self.conn()?;
-        match method {
-            "getClientList" => list(
-                db,
-                "SELECT data FROM clients ORDER BY online DESC,rowid",
-                [],
-            ),
-            "getClient" => Ok(client(db, first)?.unwrap_or(Value::Null)),
-            "deleteClientData" => {
-                let src = first["sourceId"].as_str().context("缺少客户源标识")?;
-                let deleted=db.execute("DELETE FROM clients WHERE src=?1 AND online=0 AND json_extract(data,'$.remoteIp')=?2",params![src, first["remoteIp"].as_str()])?;
-                ensure!(deleted == 1, "客户端在线或标识不匹配");
-                self.diagnostics.retain(|d| d["sourceId"] != src);
-                invalidate(emit);
-                Ok(json!({"deleted":deleted,"sourceId":src}))
+        self.catalog.snapshots(selector_source(first), |dbs| {
+            let found = resolve(dbs, first)?;
+            if method == "getClient" {
+                return Ok(found.map(|(_, c)| c).unwrap_or(Value::Null));
             }
-            "getPersistedRoutes" => routes::page(db, first),
-            _ => {
-                let client = client(db, first)?.context("找不到 BMP 客户端")?;
-                let src = client["sourceId"].as_str().context("缺少客户源标识")?;
-                match method {
-                    "getBgpSessions" | "getBgpInstances" => {
-                        topology::owners(db, &client, method == "getBgpInstances")
-                    }
-                    "getBgpStatisticsReports" | "getBgpInstanceStatisticsReports" => {
-                        let mut reports = list(
-                            db,
-                            "SELECT data FROM statistics WHERE src=? AND (rib=0)=?",
-                            params![src, method == "getBgpInstanceStatisticsReports"],
-                        )?;
-                        for report in reports.as_array_mut().unwrap() {
-                            report["client"] = client.clone();
-                        }
-                        Ok(reports)
-                    }
-                    "getBgpRoutes"
-                    | "getBgpInstanceRoutes"
-                    | "getBgpRouteDetail"
-                    | "getBgpInstanceRouteDetail"
-                    | "purgeStaleBgpRoutes"
-                    | "purgeStaleBgpInstanceRoutes" => {
-                        routes::request(db, &client, method, args, emit)
-                    }
-                    _ => bail!("未知 BMP 方法"),
+            let (db, client) = found.context("找不到 BMP 客户端")?;
+            let db = &db;
+            match method {
+                "getBgpSessions" | "getBgpInstances" => {
+                    topology::owners(db, &client, method == "getBgpInstances")
                 }
+                "getBgpStatisticsReports" | "getBgpInstanceStatisticsReports" => {
+                    statistics(db, &client, method == "getBgpInstanceStatisticsReports")
+                }
+                "getBgpRoutes"
+                | "getBgpInstanceRoutes"
+                | "getBgpRouteDetail"
+                | "getBgpInstanceRouteDetail" => routes::request(db, &client, method, args, emit),
+                _ => bail!("未知 BMP 方法"),
             }
+        })
+    }
+
+    pub fn mutation_source(&self, selector: &Value) -> Result<String> {
+        if let Some(src) = selector_source(selector) {
+            return Ok(src.to_owned());
+        }
+        self.catalog.snapshots(None, |dbs| {
+            let (_, client) = resolve(dbs, selector)?.context("找不到 BMP 客户端")?;
+            Ok(client["sourceId"]
+                .as_str()
+                .context("缺少客户源标识")?
+                .to_owned())
+        })
+    }
+
+    // While running these operations must go through the same writer as
+    // the source's monitor frames, reconnect, EOR and close.
+    pub fn mutate(
+        &self,
+        live: Option<&Connection>,
+        source: &str,
+        method: &str,
+        args: &[Value],
+        emit: &Emit,
+    ) -> Result<Value> {
+        let first = args.first().context("缺少客户源标识")?;
+        if method == "deleteClientData" {
+            ensure!(
+                live.is_none() && first["sourceId"] == source,
+                "客户端在线或标识不匹配"
+            );
+            let remote = first["remoteIp"].as_str().context("缺少远端地址")?;
+            let result = self.catalog.remove(Some((source, remote)))?;
+            self.counters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .diagnostics
+                .retain(|d| d["sourceId"] != source);
+            invalidate(emit);
+            return Ok(result);
+        }
+        let offline;
+        let db = if let Some(db) = live {
+            db
+        } else {
+            offline = self.catalog.open(source, false)?;
+            &offline
+        };
+        let client = client(db, first)?.context("找不到 BMP 客户端")?;
+        routes::request(db, &client, method, args, emit)
+    }
+}
+
+fn selector_source(selector: &Value) -> Option<&str> {
+    let key = selector
+        .as_str()
+        .or_else(|| selector["clientKey"].as_str())
+        .unwrap_or("");
+    if key.starts_with("connection:") {
+        return None;
+    }
+    key.strip_prefix("source:")
+        .or_else(|| selector["persistentSourceId"].as_str())
+        .or_else(|| selector["sourceId"].as_str())
+}
+
+fn resolve(dbs: &[SourceFile], selector: &Value) -> Result<Option<(Connection, Value)>> {
+    let mut offline = None;
+    for file in dbs {
+        let db = file.snapshot()?;
+        if let Some(c) = client(&db, selector)? {
+            if c["isOnline"] == true {
+                return Ok(Some((db, c)));
+            }
+            offline = Some((db, c));
         }
     }
+    Ok(offline)
 }
 
 pub(crate) fn invalidate(emit: &Emit) {
@@ -268,7 +310,28 @@ fn list(db: &Connection, sql: &str, params: impl Params) -> Result<Value> {
     Ok(Value::Array(data))
 }
 
-fn client(db: &Connection, selector: &Value) -> Result<Option<Value>> {
+pub(crate) fn clients(db: &Connection) -> Result<Value> {
+    list(
+        db,
+        "SELECT data FROM clients ORDER BY online DESC,rowid",
+        [],
+    )
+}
+
+pub(crate) fn statistics(db: &Connection, client: &Value, instance: bool) -> Result<Value> {
+    let src = client["sourceId"].as_str().context("缺少客户源标识")?;
+    let mut reports = list(
+        db,
+        "SELECT data FROM statistics WHERE src=? AND (rib=0)=?",
+        params![src, instance],
+    )?;
+    for report in reports.as_array_mut().unwrap() {
+        report["client"] = client.clone();
+    }
+    Ok(reports)
+}
+
+pub(crate) fn client(db: &Connection, selector: &Value) -> Result<Option<Value>> {
     let key = selector
         .as_str()
         .or_else(|| selector["clientKey"].as_str())

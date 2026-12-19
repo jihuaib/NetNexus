@@ -42,6 +42,17 @@
                         <component :is="moduleNavigationIcons.bmp" />
                         <span v-if="!isCollapsed">BMP 样例</span>
                     </router-link>
+                    <router-link
+                        :to="processMonitorPath"
+                        target="_blank"
+                        rel="opener"
+                        aria-label="进程资源管理器"
+                        title="进程资源管理器"
+                        data-testid="open-process-resource-manager"
+                    >
+                        <ClusterOutlined />
+                        <span v-if="!isCollapsed">进程资源管理器</span>
+                    </router-link>
                     <router-link to="/settings" aria-label="设置" title="设置">
                         <SettingOutlined />
                         <span v-if="!isCollapsed">设置</span>
@@ -65,7 +76,6 @@
                                 </nn-space>
                             </nn-menu-item>
                             <nn-menu-item
-                                v-if="!session"
                                 key="process-resource-manager"
                                 data-testid="open-process-resource-manager"
                                 @click="handleBottomMenuClick('process-resource-manager')"
@@ -133,7 +143,7 @@
         ToolOutlined
     } from 'netnexus-ui/icons';
     import { moduleNavigationIcons } from '../const/navigationIcons';
-    import { onOpenSettings } from '../platform/windows';
+    import { onOpenSettings, openProcessMonitor, processMonitorPath } from '../platform/windows';
 
     import SettingsDialog from '../components/SettingsDialog.vue';
     import ChangelogDialog from '../components/ChangelogDialog.vue';
@@ -314,14 +324,9 @@
     // 底部菜单点击事件
     const openProcessResourceManager = async () => {
         if (processResourceOpening.value) return;
-        if (typeof window.windowApi?.openMonitor !== 'function') {
-            notify.error('进程资源管理器仅支持桌面版');
-            return;
-        }
-
         processResourceOpening.value = true;
         try {
-            const result = await window.windowApi.openMonitor('process-resource-manager');
+            const result = await openProcessMonitor(session);
             if (result?.status !== 'success') {
                 notify.error(result?.msg || '打开进程资源管理器失败');
             }

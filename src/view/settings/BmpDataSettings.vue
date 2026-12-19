@@ -66,7 +66,7 @@
 </template>
 
 <script setup>
-    import { computed, onActivated, ref } from 'vue';
+    import { computed, onActivated, onMounted, ref } from 'vue';
     import { DeleteOutlined, ReloadOutlined } from 'netnexus-ui/icons';
     import { dialog } from '../../utils/dialog';
     import { notify } from '../../utils/notify';
@@ -157,6 +157,7 @@
     });
 
     const refreshDatabaseInfo = async () => {
+        if (refreshing.value) return;
         refreshing.value = true;
         loadError.value = '';
         try {
@@ -208,6 +209,8 @@
         });
     };
 
+    // The standalone settings page is mounted without a KeepAlive wrapper.
+    onMounted(refreshDatabaseInfo);
     onActivated(refreshDatabaseInfo);
 </script>
 

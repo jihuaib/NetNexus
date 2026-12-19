@@ -1,6 +1,7 @@
 //! BGP simulator service. One runtime owns the listeners and neighbor tasks,
 //! independently of the number of attached clients and monitor windows.
 mod config;
+mod database;
 mod link_state;
 mod mrt;
 mod outbound;
@@ -8,18 +9,19 @@ mod rib;
 mod route;
 mod rules;
 mod session;
+mod settings;
 mod special;
 
 use anyhow::{ensure, Context as _, Result};
 use config::{config_key, family, num_or, number, route_family, string, Config, PeerConfig};
+pub use database::database_files;
 use netnexus_bgp_codec::{encode_message, Context, Message};
-use netnexus_storage::Store;
 use rib::Rib;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use session::{Inbound, Peer};
+pub use settings::BgpSettings;
 use std::{
     collections::BTreeMap,
-    fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -36,8 +38,7 @@ type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 pub struct Bgp(Arc<Mutex<Service>>);
 
 struct Service {
-    store: Store,
-    settings: Map<String, Value>,
+    settings: BgpSettings,
     file: PathBuf,
     runtime: Option<Runtime>,
     emit: Emit,
@@ -60,15 +61,19 @@ impl Drop for Runtime {
     }
 }
 
+// Use an independent file so opening the new RIB never overwrites a pre-partition database.
+const RIB_FILE: &str = "routes-v2.sqlite";
+
+pub fn default_mrt_files() -> Result<Value> {
+    Ok(mrt::samples())
+}
+
 impl Bgp {
     pub fn new(directory: &Path, emit: Emit) -> Result<Self> {
-        let directory = directory.join("bgp");
-        let store = Store::open(directory.clone())?;
-        let settings = store.load()?;
+        let settings = BgpSettings::new(directory)?;
         Ok(Self(Arc::new(Mutex::new(Service {
-            store,
+            file: settings.directory().join(RIB_FILE),
             settings,
-            file: directory.join("routes.sqlite"),
             runtime: None,
             emit,
         }))))
@@ -166,72 +171,13 @@ impl Service {
         }
     }
 
-    fn save(&mut self, key: &str, value: &Value) -> Result<Value> {
-        ensure!(value.is_object(), "配置必须为对象");
-        if key == "BgpConfig" {
-            Config::parse(value)?;
-        }
-        let mut next = self.settings.clone();
-        let mut config = value.clone();
-        if config.get("routeWorkspace").is_none() {
-            if let Some(workspace) = next.get(key).and_then(|v| v.get("routeWorkspace")) {
-                config["routeWorkspace"] = workspace.clone();
-            }
-        }
-        next.insert(key.to_string(), config);
-        self.store.save(&next)?;
-        self.settings = next;
-        Ok(Value::Null)
-    }
-
-    fn database(&self, delete: bool) -> Result<Value> {
-        let running = self.runtime.is_some();
-        let mut total = 0;
-        let mut artifacts = vec![];
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = self.file.with_file_name(format!("routes.sqlite{suffix}"));
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(e.into()),
-            };
-            ensure!(meta.is_file(), "拒绝访问非普通 BGP 数据库文件");
-            total += meta.len();
-            artifacts.push(path);
-        }
-        let mut result = json!({
-            "dbPath": "bgp/routes.sqlite",
-            "exists": !artifacts.is_empty(),
-            "running": running,
-            "starting": false,
-            "stopping": false,
-            "deleting": false,
-            "exporting": false,
-            "busy": running,
-            "totalSize": total,
-            "fileCount": artifacts.len(),
-            "canDelete": !running && !artifacts.is_empty()
-        });
-        if delete {
-            ensure!(!running, "删除数据库前请先停止 BGP");
-            for p in &artifacts {
-                fs::remove_file(p)?;
-            }
-            result = self.database(false)?;
-            result["deleted"] = json!(!artifacts.is_empty());
-            result["deletedFileCount"] = json!(artifacts.len());
-            result["reclaimedBytes"] = json!(total);
-        }
-        Ok(result)
-    }
-
     async fn call(&mut self, method: &str, args: Vec<Value>) -> Result<Value> {
         let arg = args.first().unwrap_or(&Value::Null);
         if let Some(key) = method.strip_prefix("save").filter(|k| config_key(k)) {
-            return self.save(key, arg);
+            return self.settings.save(key, arg);
         }
         if let Some(key) = method.strip_prefix("load").filter(|k| config_key(k)) {
-            return Ok(self.settings.get(key).cloned().unwrap_or_default());
+            return Ok(self.settings.get(key));
         }
         match method {
             "startBgp" => {
@@ -271,19 +217,20 @@ impl Service {
                 return Ok(self.runtime.as_ref().map_or(json!({}), Runtime::peer_info))
             }
             "getRouteDatabaseInfo" | "deleteRouteDatabase" => {
-                return self.database(method.starts_with("delete"))
+                return database::for_service(
+                    &self.settings,
+                    self.runtime.is_some(),
+                    method.starts_with("delete"),
+                )
             }
-            "getDefaultMrtFiles" => return Ok(mrt::samples()),
+            "getDefaultMrtFiles" => return default_mrt_files(),
             "exportMrt" => {
                 let f = number(&arg["addressFamily"])?.try_into()?;
                 let c = arg.clone();
                 let (db, cfg) = if let Some(rt) = &self.runtime {
                     (rt.db.clone(), rt.config.clone())
                 } else {
-                    (
-                        Rib::open(&self.file)?,
-                        Config::parse(self.settings.get("BgpConfig").context("请先配置 BGP")?)?,
-                    )
+                    (Rib::open(&self.file)?, self.settings.speaker_config()?)
                 };
                 return db.run(move |conn| mrt::export(conn, &cfg, f, &c)).await;
             }
@@ -403,7 +350,7 @@ impl Service {
                         12 => "Ipv4Label",
                         _ => stem,
                     };
-                    self.save(&format!("{name}RouteConfig"), arg)?;
+                    self.settings.save(&format!("{name}RouteConfig"), arg)?;
                 }
                 return Ok(stats);
             }

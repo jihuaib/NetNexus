@@ -1,25 +1,18 @@
-use crate::Attribute;
+use crate::{Attribute, ExtendedCommunity, TargetKind};
 use anyhow::{ensure, Result};
 use netnexus_wire::{number, take, word};
 use serde::Serialize;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::Ipv6Addr;
 
 pub fn route_target(raw: &[u8; 8]) -> Option<String> {
-    let [kind, subtype, a, b, c, d, e, f] = *raw;
-    if subtype != 2 {
-        return None;
+    match ExtendedCommunity::from(*raw) {
+        ExtendedCommunity::Target {
+            kind: TargetKind::RouteTarget,
+            administrator,
+            local,
+        } => Some(format!("RT {administrator}:{local}")),
+        _ => None,
     }
-    let local = u16::from_be_bytes([e, f]);
-    Some(match kind {
-        0 => format!(
-            "RT {}:{}",
-            u16::from_be_bytes([a, b]),
-            u32::from_be_bytes([c, d, e, f])
-        ),
-        1 => format!("RT {}:{local}", Ipv4Addr::from([a, b, c, d])),
-        2 => format!("RT {}:{local}", u32::from_be_bytes([a, b, c, d])),
-        _ => return None,
-    })
 }
 
 #[derive(Debug, Clone, Serialize)]

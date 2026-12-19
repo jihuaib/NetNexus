@@ -41,7 +41,7 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated } from 'vue';
+    import { ref } from 'vue';
     import { notify } from '../../utils/notify';
     import {
         TFTP_SUB_EVT_TYPES,
@@ -49,13 +49,12 @@
         TFTP_TRANSFER_STATUS,
         TFTP_TRANSFER_TYPE
     } from '../../const/tftpConst';
-    import EventBus from '../../utils/eventBus';
+    import { useTransferPlatform, useTransferList } from '../../platform/transfer';
 
     defineOptions({ name: 'TftpTransferLog' });
 
-    const loading = ref(false);
+    const { session, tftpApi } = useTransferPlatform();
     const clearLoading = ref(false);
-    const transferList = ref([]);
 
     const columns = [
         { title: 'ID', dataIndex: 'id', key: 'id', width: 70 },
@@ -99,28 +98,13 @@
         }
     };
 
-    const loadTransferList = async () => {
-        try {
-            loading.value = true;
-            const result = await window.tftpApi.getTransferList();
-            if (result.status === 'success') {
-                transferList.value = result.data || [];
-            } else {
-                notify.error(result.msg || '获取TFTP传输日志失败');
-            }
-        } catch (error) {
-            notify.error('获取TFTP传输日志失败: ' + error.message);
-        } finally {
-            loading.value = false;
-        }
-    };
-
     const clearHistory = async () => {
         try {
             clearLoading.value = true;
-            const result = await window.tftpApi.clearTransferHistory();
+            const result = await tftpApi.clearTransferHistory();
             if (result.status === 'success') {
                 transferList.value = [];
+                if (session) await loadTransferList();
                 notify.success(result.msg || 'TFTP传输日志已清空');
             } else {
                 notify.error(result.msg || '清空TFTP传输日志失败');
@@ -140,7 +124,8 @@
         const payload = respData.data;
         if (payload.type === TFTP_SUB_EVT_TYPES.TRANSFER_UPDATE) {
             const others = transferList.value.filter(item => item.id !== payload.data.id);
-            transferList.value = [payload.data, ...others].sort((a, b) => b.id - a.id);
+            const rows = [payload.data, ...others].sort((a, b) => b.id - a.id);
+            transferList.value = rows.slice(0, payload.stats?.transferCount ?? rows.length);
         } else if (payload.type === TFTP_SUB_EVT_TYPES.HISTORY_CLEARED) {
             transferList.value = [];
         } else if (payload.type === TFTP_SUB_EVT_TYPES.SERVER_STATUS && payload.data.status === 'stopped') {
@@ -148,14 +133,17 @@
         }
     };
 
-    onActivated(async () => {
-        EventBus.on('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_TRANSFER_LOG, handleTftpEvent);
-        await loadTransferList();
-    });
-
-    onDeactivated(() => {
-        EventBus.off('tftp:event', TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_TRANSFER_LOG);
-    });
+    const {
+        rows: transferList,
+        loading,
+        refresh: loadTransferList
+    } = useTransferList(
+        'tftp',
+        TFTP_EVENT_PAGE_ID.PAGE_ID_TFTP_TRANSFER_LOG,
+        tftpApi.getTransferList,
+        handleTftpEvent,
+        '获取TFTP传输日志失败'
+    );
 </script>
 
 <style scoped>
