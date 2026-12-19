@@ -27,7 +27,7 @@ pub enum Page {
     Monitor,
 }
 
-fn focus(window: WebviewWindow) {
+pub(super) fn focus(window: WebviewWindow) {
     // A macOS application can be hidden independently of its windows (Cmd+H).
     #[cfg(target_os = "macos")]
     let _ = window.app_handle().show();
@@ -72,10 +72,14 @@ pub fn show_monitor(app: &AppHandle) {
         } else {
             let service = state.service.lock().await.clone();
             if let Some(service) = service {
-                if let Err(message) = open(&app, service, Page::Monitor).await {
-                    app.dialog().message(message).title("监控窗口").show(|_| {});
-                } else {
-                    state.monitor_ready.notify_one();
+                match prepare(&app, service, Page::Monitor).await {
+                    Ok(window) => {
+                        focus(window);
+                        state.monitor_ready.notify_one();
+                    }
+                    Err(message) => {
+                        app.dialog().message(message).title("监控窗口").show(|_| {});
+                    }
                 }
             }
         }
@@ -83,7 +87,12 @@ pub fn show_monitor(app: &AppHandle) {
     });
 }
 
-pub async fn open(app: &AppHandle, service: Service, page: Page) -> Result<(), String> {
+// Keep the window hidden until the caller is ready to present the painted page.
+pub async fn prepare(
+    app: &AppHandle,
+    service: Service,
+    page: Page,
+) -> Result<WebviewWindow, String> {
     let (label, title, route) = match page {
         Page::Main => ("main", "NetNexus", "/"),
         Page::Monitor => (MONITOR, "Syslog 消息监控 - NetNexus", MONITOR_ROUTE),
@@ -103,6 +112,7 @@ pub async fn open(app: &AppHandle, service: Service, page: Page) -> Result<(), S
         .min_inner_size(900.0, 600.0)
         .prevent_overflow()
         .center()
+        .maximized(page == Page::Main)
         .visible(false)
         .initialization_script(READY_SCRIPT)
         .on_navigation(move |url| {
@@ -140,8 +150,7 @@ pub async fn open(app: &AppHandle, service: Service, page: Page) -> Result<(), S
         let _ = window.destroy();
         return Err(format!("{title} 启动失败。{reason}"));
     }
-    focus(window);
-    Ok(())
+    Ok(window)
 }
 
 #[cfg(test)]

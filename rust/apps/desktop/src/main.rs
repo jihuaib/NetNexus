@@ -9,17 +9,61 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use netnexus_api::Service;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    webview::{Color, PageLoadEvent},
+    AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tokio::sync::{oneshot, Mutex, Notify};
+use tokio::sync::{oneshot, watch, Mutex, Notify};
 
 #[derive(Default)]
 struct Desktop {
     service: Mutex<Option<Service>>,
+    splash_ready: watch::Sender<bool>,
     closing: AtomicBool,
     updating: AtomicBool,
     opening_monitor: AtomicBool,
     monitor_ready: Notify,
+}
+
+fn create_splash(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("splash.html".into()))
+        .title("NetNexus")
+        .inner_size(600.0, 500.0)
+        .background_color(Color(244, 246, 248, 255))
+        .decorations(false)
+        .shadow(false)
+        .visible(cfg!(windows))
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .center()
+        .on_web_resource_request(|request, response| {
+            // Tauri flattens a frontendDist file list. Adapt only the image
+            // reference and leave the shared page's script and CSP intact.
+            if request.uri().path() == "/splash.html" {
+                let html = String::from_utf8_lossy(response.body()).replacen(
+                    "./assets/logo.png",
+                    "./logo.png",
+                    1,
+                );
+                *response.body_mut() = html.into_bytes().into();
+            }
+        })
+        .on_page_load(|window, page| {
+            if page.event() == PageLoadEvent::Finished {
+                window.state::<Desktop>().splash_ready.send_replace(true);
+            }
+        })
+        .build()?;
+    Ok(())
+}
+
+fn progress(app: &AppHandle, value: u8, message: &str) {
+    if let Some(splash) = app.get_webview_window("splash") {
+        let text = serde_json::json!(message);
+        let _ = splash.eval(format!("window.updateProgress?.({value}, {text})"));
+    }
 }
 
 async fn confirm(app: &AppHandle, message: &str, yes: &str, no: &str) -> bool {
@@ -72,6 +116,16 @@ fn request_exit(app: &AppHandle) {
 
 async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), String> {
     let state = app.state::<Desktop>();
+    let mut ready = state.splash_ready.subscribe();
+    // A slow splash must not block access to the application.
+    let _ = tokio::time::timeout(Duration::from_secs(2), ready.wait_for(|v| *v)).await;
+    if let Some(splash) = app.get_webview_window("splash") {
+        let _ = splash.show();
+        let _ = splash.set_focus();
+    }
+    let minimum = tokio::time::Instant::now() + Duration::from_millis(900);
+    progress(app, 5, "启动界面已显示");
+    progress(app, 34, "正在注册主进程服务...");
     let service = {
         let mut slot = state.service.lock().await;
         if state.closing.load(Ordering::SeqCst) {
@@ -88,11 +142,14 @@ async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), Str
         }
     };
 
-    if let Some(splash) = app.get_webview_window("splash") {
-        let _ =
-            splash.eval("document.querySelector('[role=status]').textContent='正在同步服务状态…'");
-    }
-    windows::open(app, service, windows::Page::Main).await?;
+    progress(app, 40, "主进程服务注册完成");
+    progress(app, 74, "HTTP API 已启动");
+    progress(app, 84, "正在加载主窗口资源...");
+    let main = windows::prepare(app, service, windows::Page::Main).await?;
+    progress(app, 98, "页面渲染完成");
+    progress(app, 100, "启动完成");
+    tokio::time::sleep_until(minimum).await;
+    windows::focus(main);
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.destroy();
     }
@@ -106,6 +163,11 @@ async fn launch(app: AppHandle) {
             Err(e) => Err(format!("无法打开应用数据目录。{e}")),
         };
         let Err(error) = result else { return };
+        progress(&app, 0, &format!("启动失败。{error}"));
+        if let Some(splash) = app.get_webview_window("splash") {
+            // Do not obscure the native retry dialog.
+            let _ = splash.set_always_on_top(false);
+        }
         if !confirm(&app, &error, "重试", "退出").await {
             request_exit(&app);
             return;
@@ -231,13 +293,7 @@ fn main() {
                 handle.exit(2);
                 return Ok(());
             }
-            WebviewWindowBuilder::new(handle, "splash", WebviewUrl::App("index.html".into()))
-                .title("NetNexus")
-                .inner_size(440.0, 210.0)
-                .decorations(false)
-                .resizable(false)
-                .center()
-                .build()?;
+            create_splash(handle)?;
             menu::install(handle)?;
             if smoke {
                 tauri::async_runtime::spawn(smoke_test(handle.clone()));

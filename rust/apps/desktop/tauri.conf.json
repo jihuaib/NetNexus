@@ -3,7 +3,7 @@
     "productName": "NetNexus",
     "identifier": "io.github.jihuaib.netnexus.desktop",
     "build": {
-        "frontendDist": "splash"
+        "frontendDist": ["../../../electron/splash.html", "../../../electron/assets/logo.png"]
     },
     "app": {
         "windows": [],
@@ -27,6 +27,10 @@
         "windows": {
             "webviewInstallMode": { "type": "offlineInstaller" }
         },
-        "icon": ["splash/logo.png", "../../../electron/assets/icon.icns", "../../../electron/assets/icon.ico"]
+        "icon": [
+            "../../../electron/assets/logo.png",
+            "../../../electron/assets/icon.icns",
+            "../../../electron/assets/icon.ico"
+        ]
     }
 }
