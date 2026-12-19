@@ -145,7 +145,7 @@
 </template>
 
 <script setup>
-    import { computed, ref, inject, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
+    import { computed, ref, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import {
         SYSLOG_SUB_EVT_TYPES,
@@ -154,11 +154,11 @@
         SYSLOG_SEVERITY
     } from '../../const/syslogConst';
     import EventBus from '../../utils/eventBus';
+    import { useSyslogPlatform } from '../../platform/syslog';
 
     defineOptions({ name: 'SyslogMessageLog' });
 
-    const session = inject('rustSession', null);
-    const syslogApi = session?.api || window.syslogApi;
+    const { session, syslogApi } = useSyslogPlatform();
     let listRequest = 0;
     let pendingEvents = [];
     const loading = ref(false);

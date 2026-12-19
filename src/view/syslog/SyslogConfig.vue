@@ -122,17 +122,17 @@
 </template>
 
 <script setup>
-    import { ref, computed, inject, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
+    import { ref, computed, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
     import { notify } from '../../utils/notify';
     import { ExternalLinkOutlined } from 'netnexus-ui/icons';
     import { DEFAULT_VALUES, SYSLOG_SUB_EVT_TYPES, SYSLOG_EVENT_PAGE_ID } from '../../const/syslogConst';
     import EventBus from '../../utils/eventBus';
+    import { useSyslogPlatform } from '../../platform/syslog';
+    import { onConfigChanged } from '../../platform/windows';
 
     defineOptions({ name: 'SyslogConfig' });
 
-    const session = inject('rustSession', null);
-    const syslogApi = session?.api || window.syslogApi;
-    const windowApi = session?.api || window.windowApi;
+    const { session, syslogApi, windowApi } = useSyslogPlatform();
     const labelCol = { style: { width: '120px' } };
     const wrapperCol = { span: 40 };
 
@@ -354,10 +354,10 @@
         );
         const id = SYSLOG_EVENT_PAGE_ID.PAGE_ID_SYSLOG_CONFIG;
         EventBus.on('syslog:config-conflict', id, loadConfig);
-        window.addEventListener('netnexus:config-changed', loadConfig);
+        const unsubscribe = onConfigChanged(loadConfig);
         onBeforeUnmount(() => {
             EventBus.off('syslog:config-conflict', id);
-            window.removeEventListener('netnexus:config-changed', loadConfig);
+            unsubscribe();
         });
     }
 

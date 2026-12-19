@@ -5,12 +5,13 @@ import 'netnexus-ui/reset.css';
 import 'netnexus-ui/base.css';
 import 'netnexus-ui/style.css';
 import '../assets/styles/common.css';
-import RustApp from './RustApp.vue';
-import BmpSample from './BmpSample.vue';
-import AppSettings from './AppSettings.vue';
+import AppShell from './AppShell.vue';
+import BmpSample from '../view/bmp/BmpSample.vue';
+import AppSettings from '../view/settings/AppSettings.vue';
 import SyslogConfig from '../view/syslog/SyslogConfig.vue';
 import SyslogMessageLog from '../view/syslog/SyslogMessageLog.vue';
-import { createSession, monitorPath } from './session';
+import { consumeBootstrap, monitorPath } from '../platform/windows';
+import { createSession } from './session';
 
 const routes = [
     { path: '/syslog/syslog-config', name: 'Syslog', component: SyslogConfig },
@@ -21,21 +22,14 @@ const routes = [
     { path: '/:pathMatch(.*)*', redirect: '/syslog/syslog-config' }
 ];
 
-// Consume the single-use bootstrap before the hash router sees it or stores it in history.
-const params = new URLSearchParams(location.hash.slice(1));
-let code = params.get('bootstrap');
-if (params.has('bootstrap')) {
-    const route = routes.find(item => item.path === params.get('route'));
-    history.replaceState(null, '', '/#' + (route?.path || '/'));
-}
+let code = consumeBootstrap(routes);
 initializeTheme();
 const router = createRouter({ history: createWebHashHistory(), routes });
-const session = createSession();
-const app = createApp(RustApp);
+const session = createSession(router);
+const app = createApp(AppShell);
 app.use(NetNexusUi).use(router).provide('rustSession', session);
 router.isReady().then(() => {
     app.mount('#app');
     session.start(code);
     code = null;
-    params.delete('bootstrap');
 });

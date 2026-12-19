@@ -62,7 +62,7 @@
     import { useRoute } from 'vue-router';
     import { ClusterOutlined, FileTextOutlined, InfoCircleOutlined, SettingOutlined } from 'netnexus-ui/icons';
     import logo from '../../electron/assets/logo.png';
-    import { monitorPath } from './session';
+    import { monitorPath, signalReadyAfterPaint } from '../platform/windows';
 
     const { status, loading, online, loginError, start, connect, disconnect } = inject('rustSession');
     const code = ref('');
@@ -88,19 +88,11 @@
         if (status.value) connect();
     });
 
-    let painted = false;
-    watch(status, async info => {
-        if (!info || painted) return;
+    const stopReadyWatch = watch(status, async info => {
+        if (!info) return;
+        stopReadyWatch();
         await nextTick();
-        // A hidden WebView may suspend animation frames until the splash has closed.
-        const ready = () => {
-            if (painted) return;
-            painted = true;
-            clearTimeout(fallback);
-            window.dispatchEvent(new Event('netnexus:ready'));
-        };
-        const fallback = setTimeout(ready, 500);
-        requestAnimationFrame(() => requestAnimationFrame(ready));
+        signalReadyAfterPaint();
     });
     onBeforeUnmount(disconnect);
 </script>

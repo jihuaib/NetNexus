@@ -68,18 +68,47 @@ npm run build:server
 
 已按[原版开发说明](./DEVELOPMENT.md)安装过完整依赖的工作目录可直接使用新命令。若曾用 `--ignore-scripts` 安装，切回 Electron 开发前按原版说明恢复原生依赖。
 
+## 代码目录与依赖
+
 | 路径 | 用途 |
 | --- | --- |
-| `src/rust/`、`src/view/syslog/` | 独立的 Vue 入口和两版共用的 Syslog 页面 |
+| `src/app/` | Tauri 与浏览器共用的 Vue 入口、导航、路由和会话装配 |
+| `src/transport/` | 同源 HTTP、认证、WebSocket 订阅、断线重连和快照恢复 |
+| `src/api/` | Syslog、BMP 查询和设置接口，维护协议自己的运行状态和配置版本 |
+| `src/platform/` | 一次性授权、开窗、原生事件和原版 Electron 接口适配 |
+| `src/view/` | 协议及设置页面。两个版本复用 Syslog 配置和监控页面 |
 | `rust/apps/desktop/` | 原生窗口、托盘、单实例、文件对话框和更新 |
 | `rust/apps/server/` | 无界面启动参数、访问码和停机信号 |
-| `rust/crates/api/` | 同源 HTTP 与 WebSocket、窗口授权、配置修订号、断线重同步 |
-| `rust/crates/syslog/`、`rust/crates/bmp-sample/` | 协议实现和只读查询样例 |
+| `rust/crates/api/` | Axum 路由、中间件、WebSocket、静态资源和服务入口 |
+| `rust/crates/core/` | 实例生命周期、配置修订、协议启停、事件序号和查询调度 |
+| `rust/crates/security/`、`rust/crates/storage/` | 会话与角色、实例目录锁及原子文件写入 |
+| `rust/crates/syslog/` | TCP/UDP 接收、分帧、解析、消息历史和统计 |
+| `rust/crates/codec/` | BGP、BMP 及共享报文字段读取，各自为可单独编译的 Rust 库 |
+| `rust/crates/bmp-sample/` | 内置报文的解码参数、结果展示格式和 SQLite 只读分页 |
 | `rust/target/release/bundle/`、`rust/target/release/netnexus-server` | 桌面包和独立服务产物 |
 
 Vue 的业务请求统一走 `/api/v2`，无需 Tauri 业务命令。主窗和监控窗分别使用一次性授权码。服务端限制监控窗权限，只允许读取运行信息、查看和清空历史。新页面构建到 `dist-rust/` 并嵌入两个程序。修改页面后重新执行相应 npm 命令。原版 `npm run dev` 和 `npm run build` 仍走 Electron 与 `dist/`。
 
 “检查更新”只在配置可信 HTTPS 更新源、发布公钥和签名版本校验后启用在线安装。试用包未配置发布密钥和更新源，实际升级时请使用本地安装包。Linux 桌面版通过系统安装包升级。
+
+### BGP 与 BMP 怎样共用代码
+
+样例先按 BMP 报文边界切分，再由共享 BGP 解码器处理 UPDATE。两种协议从同一个库读取二进制字段。
+
+```text
+bmp-sample  →  codec/bmp  →  codec/bgp
+     │             │             │
+     └─────────────┴──────┬──────┘
+                          ↓
+                      codec/wire
+```
+
+1. `codec/wire` 负责长度检查和网络字节序读取。截断报文会返回错误，读取失败时保留原位置。
+2. `codec/bmp` 解析 BMPv4 公共头、Peer Header 和 BGP Message TLV，将其中完整的 BGP 报文交给 `netnexus_bgp_codec::decode_update`。
+3. `codec/bgp` 解析 UPDATE、路径属性和 NLRI，返回结构化的 `Update`。它可以直接接收原始 BGP 报文，独立于 BMP、网络连接、数据库和桌面环境。
+4. `bmp-sample` 将对端信息和路由转为查询记录。路由展示字符串只在这里生成，协议模型保留地址、前缀长度和 AS 号等原始类型。
+
+当前样例没有 OPEN 交换，调用者显式提供 `DecodeContext`，只接受 IPv4 单播、四字节 AS 号、未启用 Add-Path 且无撤回的样例格式。后续接入真实会话时，BGP 会话和 BMP 采集端分别按对端和方向维护协商结果，传给同一个解码器。新增路径属性或地址族应在共享 BGP 库实现。
 
 ## 验证
 

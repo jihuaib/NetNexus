@@ -27,9 +27,9 @@
     import { inject, ref } from 'vue';
     import { useRoute } from 'vue-router';
     import { APP_THEME_PRESET_OPTIONS, getThemeState, setThemePreset } from 'netnexus-ui/theme';
-    import { notify } from '../utils/notify';
+    import { notify } from '../../utils/notify';
 
-    const { status, request } = inject('rustSession');
+    const { status, settings } = inject('rustSession');
     const { themePreset } = getThemeState();
     const route = useRoute();
     const saving = ref(false);
@@ -39,7 +39,7 @@
     async function saveTheme(theme) {
         saving.value = true;
         try {
-            await request('/preferences', 'PUT', { theme });
+            await settings.saveTheme(theme);
             setThemePreset(theme);
             notify.success('主题已保存');
         } catch (error) {

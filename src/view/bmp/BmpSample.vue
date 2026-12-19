@@ -19,9 +19,9 @@
 
 <script setup>
     import { inject, onMounted, ref } from 'vue';
-    import { notify } from '../utils/notify';
+    import { notify } from '../../utils/notify';
 
-    const { request } = inject('rustSession');
+    const { bmp } = inject('rustSession');
     const loading = ref(false);
     const rows = ref([]);
     const columns = [
@@ -37,7 +37,7 @@
         if (loading.value) return;
         loading.value = true;
         try {
-            const data = await request('/bmp/sample/routes?' + new URLSearchParams({ page, pageSize }));
+            const data = await bmp.getSampleRoutes(page, pageSize);
             rows.value = data.list;
             pagination.value = { ...pagination.value, current: data.page, pageSize: data.pageSize, total: data.total };
         } catch (error) {

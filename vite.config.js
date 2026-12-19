@@ -54,7 +54,7 @@ const bgpSharedHelpers = () => ({
 
 // Vite配置文档: https://vitejs.dev/config/
 export default defineConfig({
-    root: rustRuntime ? `${projectRoot}/src/rust` : projectRoot,
+    root: rustRuntime ? `${projectRoot}/src/app` : projectRoot,
     plugins: [vue(), bgpSharedHelpers()],
     worker: { plugins: [bgpSharedHelpers()] },
     base: './', // 必须设置为相对路径
