@@ -23,6 +23,10 @@ pub(super) struct Workspace {
     created_at: Option<String>,
     updated_at: Option<String>,
     pub modules: BTreeMap<String, Module>,
+    // The content-addressed cache is shared across profiles. RPC input
+    // order, including duplicate imports, belongs to the local repository.
+    #[serde(default)]
+    pub import_order: Vec<String>,
     pub device: Value,
     pub stale: bool,
     pub compilation: Value,
@@ -93,9 +97,15 @@ impl Module {
         self.metadata["kind"] == "submodule"
     }
 
-    pub fn source(&self, directory: &Path) -> Result<String> {
+    // Resolve a stored hash against this profile only. Neither the shared
+    // compilation cache nor a remote client supplies a host path.
+    pub fn source_path(&self, directory: &Path) -> Result<PathBuf> {
         ensure!(valid_hash(&self.hash), "无效的 YANG 模型引用");
-        let source = fs::read_to_string(directory.join(format!("{}.yang", self.hash)))?;
+        Ok(std::path::absolute(directory)?.join(format!("{}.yang", self.hash)))
+    }
+
+    pub fn source(&self, directory: &Path) -> Result<String> {
+        let source = fs::read_to_string(self.source_path(directory)?)?;
         ensure!(
             digest(&source) == self.hash,
             "YANG 模型副本已损坏，请重新导入"
@@ -205,6 +215,12 @@ impl Workspace {
             }
             Err(error) => return Err(error.into()),
         };
+        if ws.import_order.is_empty() && !ws.modules.is_empty() {
+            // Older manifests recorded only the first import timestamp.
+            let mut entries: Vec<_> = ws.modules.values().collect();
+            entries.sort_by_key(|m| &m.imported_at);
+            ws.import_order = entries.iter().map(|m| m.hash.clone()).collect();
+        }
         if ws.compilation["compileId"].is_string() {
             let status = native::status();
             if ws.compilation["cacheVersion"] != super::compile::CACHE_VERSION
@@ -275,6 +291,8 @@ impl Workspace {
                         module.origins.push(origin.clone());
                     }
                 }
+            } else {
+                self.import_order.push(module.hash.clone());
             }
             if module.diagnostics.iter().any(|d| d["severity"] == "error") {
                 invalid += 1;

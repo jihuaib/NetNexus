@@ -26,7 +26,9 @@ jobs:
                   cache-dependency-path: scripts/e2e-support/gobgp/go.sum
             - run: rustup update stable --no-self-update && rustup default stable
             - run: npm ci --ignore-scripts
-            - run: npx playwright install --with-deps chromium
+            # Match rust-m1 on Ubuntu 24.04. The pinned Playwright installer
+            # requests the obsolete libasound2 package with --with-deps.
+            - run: npx playwright install chromium
             - run: npm run test:rust-e2e
             - run: npm run test:rust-interop
             - run: node scripts/run-rust.js cargo build --locked --manifest-path rust/Cargo.toml -p netnexus-api --example ci_desktop

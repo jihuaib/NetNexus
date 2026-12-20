@@ -10,7 +10,10 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+};
 
 #[cfg(test)]
 mod ci_rpc_scope;
@@ -103,6 +106,14 @@ fn payload(xml: &str, nodes: &[Node<'_, '_>]) -> Result<String> {
     Ok(out)
 }
 
+fn diagnostic_line(message: &str) -> Option<usize> {
+    let (_, suffix) = message.trim_end().strip_suffix(')')?.rsplit_once('(')?;
+    let marker = suffix.to_ascii_lowercase();
+    let line = marker.strip_prefix("line")?.trim_start();
+    let line = line.strip_prefix("number").unwrap_or(line).trim_start();
+    line.strip_prefix(':').unwrap_or(line).trim().parse().ok()
+}
+
 fn diagnostic(xml: &str, error: &Value, fallback: usize) -> Value {
     let message = string(&error["message"]);
     let invalid = message
@@ -110,10 +121,9 @@ fn diagnostic(xml: &str, error: &Value, fallback: usize) -> Value {
         .and_then(|(_, rest)| rest.split_once('"'))
         .map(|(v, _)| v)
         .filter(|s| !s.is_empty());
-    let expected = error["line"]
-        .as_u64()
+    let expected = diagnostic_line(message)
+        .or_else(|| error["line"].as_u64().map(|n| n as usize))
         .filter(|n| *n > 0)
-        .map(|n| n as usize)
         .unwrap_or(fallback);
     let mut line_start = 0;
     let mut loc = None;
@@ -184,7 +194,14 @@ impl Workspace {
         &self,
         directory: &Path,
         xml: &str,
-        validate: impl FnOnce(&[PathBuf], &[PathBuf], &[String], &[PathBuf], &str, &str) -> Result<Value>,
+        validate: impl FnOnce(
+            &[PathBuf],
+            &[PathBuf],
+            &[String],
+            &[PathBuf],
+            &str,
+            &str,
+        ) -> Result<Value>,
     ) -> Result<Value> {
         ensure!(xml.len() <= MAX_RPC_BYTES, "RPC 超过 8 MiB 验证限制");
         let doc = Document::parse(xml).context("NETCONF RPC XML 格式无效")?;
@@ -221,12 +238,19 @@ impl Workspace {
         if nodes.is_empty() {
             return Ok(skipped(operation, "no-yang-instance-data"));
         }
-        let namespaces: BTreeSet<_> = nodes
-            .iter()
-            .flat_map(|node| node.descendants().filter(Node::is_element))
-            .filter_map(|n| n.tag_name().namespace())
-            .filter(|&s| s != BASE)
-            .collect();
+        // Match the editor's breadth-first namespace order. The first seed
+        // owns the empty feature list when no configured feature is in scope.
+        let mut namespaces = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending = VecDeque::from(nodes.clone());
+        while let Some(node) = pending.pop_front() {
+            if let Some(ns) = node.tag_name().namespace() {
+                if ns != BASE && seen.insert(ns) {
+                    namespaces.push(ns);
+                }
+            }
+            pending.extend(node.children().filter(Node::is_element));
+        }
         ensure!(!namespaces.is_empty(), "RPC 未包含已编译的 YANG 命名空间");
         let selected: Selection = items(&self.compilation["moduleHashes"])
             .iter()
@@ -279,12 +303,13 @@ impl Workspace {
             &self.compilation["schemaCompiler"]["features"],
         )?;
         inputs.require_available()?;
-        let mut schemas: Vec<_> = scope
+        let schemas: Vec<_> = self
+            .import_order
             .iter()
+            .filter(|h| scope.contains(*h))
             .map(|h| &self.modules[h])
             .filter(|m| !m.submodule())
             .collect();
-        schemas.sort_by_key(|m| m.name());
         let features = inputs.scoped_features(self, &scope, roots[0]);
         let result = validate(
             &inputs.paths(&schemas)?,
