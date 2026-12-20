@@ -1193,8 +1193,12 @@
         currentDetails.value = null;
     };
 
+    // The current snapshot can arrive after newer connection events. Keep only the
+    // latest change per source, and discard the whole request on stop or refresh.
+    let pendingClientChanges = null;
+
     const clearClientRuntimeState = () => {
-        clientListRequestId += 1;
+        pendingClientChanges = null;
         clientList.value = [];
         closeDetailsDrawer();
     };
@@ -1341,8 +1345,9 @@
     const onInitiationHandler = result => {
         const data = result.data;
         if (result.status === 'success') {
-            // 存在则更新，否则添加
-            const existingIndex = clientList.value.findIndex(client => getClientKey(client) === getClientKey(data));
+            const key = getClientKey(data);
+            pendingClientChanges?.set(key, data);
+            const existingIndex = clientList.value.findIndex(client => getClientKey(client) === key);
             if (existingIndex !== -1) {
                 clientList.value[existingIndex] = data;
             } else {
@@ -1357,36 +1362,45 @@
         if (result && result.data) {
             const data = result.data;
             if (result.status === 'success') {
-                const existingIndex = clientList.value.findIndex(client => getClientKey(client) === getClientKey(data));
-                if (existingIndex !== -1) {
-                    clientList.value[existingIndex] = {
-                        ...clientList.value[existingIndex],
-                        ...data,
-                        connectionState: 'closed',
-                        isOnline: false
-                    };
-                }
+                const key = getClientKey(data);
+                const existingIndex = clientList.value.findIndex(client => getClientKey(client) === key);
+                const closed = {
+                    ...clientList.value[existingIndex],
+                    ...data,
+                    connectionState: 'closed',
+                    isOnline: false
+                };
+                pendingClientChanges?.set(key, closed);
+                if (existingIndex !== -1) clientList.value[existingIndex] = closed;
             } else {
                 console.error('termination handler error', data.msg);
             }
         } else {
-            clientList.value = [];
+            clearClientRuntimeState();
         }
     };
 
     const loadClientList = async () => {
         if (rustSession && !serverRunning.value) return;
-        const requestId = ++clientListRequestId;
+        const changes = new Map();
+        pendingClientChanges = changes;
         try {
             const clientListResult = await window.bmpApi.getClientList();
-            if (requestId !== clientListRequestId) return;
+            if (pendingClientChanges !== changes) return;
             if (clientListResult.status === 'success') {
-                clientList.value = Array.isArray(clientListResult.data) ? clientListResult.data : [];
+                const rows = Array.isArray(clientListResult.data) ? clientListResult.data : [];
+                const snapshot = new Map(rows.map(client => [getClientKey(client), client]));
+                for (const [key, client] of changes) {
+                    snapshot.set(key, client.isOnline === false ? { ...snapshot.get(key), ...client } : client);
+                }
+                clientList.value = Array.from(snapshot.values());
             }
         } catch (error) {
-            if (requestId !== clientListRequestId) return;
+            if (pendingClientChanges !== changes) return;
             console.error(error);
             notify.error('加载数据失败');
+        } finally {
+            if (pendingClientChanges === changes) pendingClientChanges = null;
         }
     };
 
@@ -1404,7 +1418,6 @@
         }
     );
 
-    let clientListRequestId = 0;
     let configActive = false;
     let tcpAoClockTimer = null;
 
