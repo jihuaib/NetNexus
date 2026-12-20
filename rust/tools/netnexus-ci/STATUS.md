@@ -1,6 +1,6 @@
 # 原 CI 与 Rust 验证清单
 
-共 339 个原脚本，40 个已核对，299 个仍待确认或保留在 Electron。按文件计数，单个文件可以包含多个场景。
+共 339 个原脚本，41 个已核对，298 个仍待确认或保留在 Electron。按文件计数，单个文件可以包含多个场景。
 
 由 `npm run audit:rust-ci -- --report` 根据五份 TSV 生成。命令会核对文件和测试发现，行为等价性需要逐项审查。共享前端用例原样执行。点击原脚本和测试名称可查看源码。
 
@@ -23,7 +23,7 @@
 | [`ci/release_notes.js`](../../../test/ci/release_notes.js) | 原 Electron 发布说明生成及版本元数据检查。 | 沿用原脚本 |
 | [`ci/windows_7_runtime_policy.js`](../../../test/ci/windows_7_runtime_policy.js) | Electron 22 的 Windows 7 兼容检查，Rust 产品不面向 Windows 7。 | 沿用原脚本 |
 
-## 已有对应测试，仍有差异或断言待核对（290）
+## 已有对应测试，仍有差异或断言待核对（289）
 
 | 原脚本 | 已验证的行为和待核对项 | 对应测试 |
 | --- | --- | --- |
@@ -277,7 +277,6 @@
 | [`ci/yang_registry_compile.js`](../../../test/ci/yang_registry_compile.js) | 四文件、导入和子模块、编译进度、特性开关、缓存、失效和部分编译。缺完整偏差模块与树属性矩阵。 | [`yang_registry_compile`](../../../rust/sub-process/yang/tests/ci_yang_models.rs) |
 | [`ci/yang_registry_repository.js`](../../../test/ci/yang_registry_repository.js) | 元数据词法、目录载荷、来源合并、散列去重、工作区隔离和清理。缺目录遍历与不可变快照。 | [`yang_registry_repository`](../../../rust/sub-process/yang/tests/ci_yang_models.rs) |
 | [`ci/yang_registry_worker.js`](../../../test/ci/yang_registry_worker.js) | 导入、编译、重启命中、跨配置副本、树查询、诊断和清理。缺旧 worker 消息和跨工作区缓存复用。 | [`yang_registry_worker`](../../../rust/sub-process/yang/tests/ci_yang_models.rs) |
-| [`ci/yang_rpc_instance_validation.js`](../../../test/ci/yang_rpc_instance_validation.js) | 布尔、typedef、范围、模式、继承命名空间、错误位置和 GET 跳过。缺完整偏差模块及外部工具参数断言。 | [`yang_rpc_instance_validation`](../../../rust/sub-process/yang/tests/ci_yang_models.rs) |
 | [`ci/yang_runtime_close_abort.js`](../../../test/ci/yang_runtime_close_abort.js) | 在编译和恢复读文件时断开、恢复中删除当前工作区，核对 5 秒内返回、挂起请求报错、子进程退出及重连或文件清理。缺原外置 helper 的专属错误码及取消状态事件。 | [`yang-close.spec.js`](../../../scripts/rust-e2e/yang-close.spec.js) |
 | [`ci/yang_schema_contract.js`](../../../test/ci/yang_schema_contract.js) | 原生 Schema 版本、节点关系、枚举和空串语义。缺对伪造树字段的逐项拒绝。 | [`yang_schema_contract`](../../../rust/sub-process/yang/tests/ci_yang_models.rs) |
 | [`ci/yang_secure_credentials.js`](../../../test/ci/yang_secure_credentials.js) | 加密落盘、随机密文、密钥权限、损坏拒绝、密码和私钥脱敏及凭据清理。缺旧密钥跨进程初始化和平台兼容矩阵。 | [`yang_secure_credentials`](../../../rust/main-process/service/tests/ci_yang_service.rs) |
@@ -318,7 +317,7 @@
 | [`e2e/yang.spec.js`](../../../test/e2e/yang.spec.js) | 通过真实 NETCONF 导入、编译及恢复模型，打开三页工作区和设置，测试面板拖动。未覆盖原编辑、订阅和错误交互矩阵。 | [`yang.spec.js`](../../../scripts/rust-e2e/yang.spec.js) |
 | [`integration/bgp/bmp.js`](../../../test/integration/bgp/bmp.js) | 真实 GoBGP 的 12 个地址族、三视图、撤回恢复、统计和下线。Rust 在建完策略后视图前可发 Peer Up，按各视图提交后核对。 | [`bmp.spec.js`](../../../scripts/rust-interop/bmp.spec.js) |
 
-## 已核对原脚本预期（40）
+## 已核对原脚本预期（41）
 
 | 原脚本 | 已验证的行为和待核对项 | 对应测试 |
 | --- | --- | --- |
@@ -349,6 +348,7 @@
 | [`ci/yang_netconf_subscription_capabilities.js`](../../../test/ci/yang_netconf_subscription_capabilities.js) | 复用 Vue 订阅能力解析原断言，另有 SSH 能力协商、模型清单和编译验证。 | [`yang_netconf_subscription_capabilities`](../../../rust/tools/netnexus-lab/tests/ci_netconf.rs)<br>[`netconf-services.spec.js`](../../../scripts/rust-e2e/netconf-services.spec.js)<br>[`shared-views.spec.js`](../../../scripts/rust-e2e/shared-views.spec.js) |
 | [`ci/yang_notification_history.js`](../../../test/ci/yang_notification_history.js) | 复用原 Vue 通知抽屉、历史、选择和导出检查，另有 Rust 双配置隔离、已读、终止和清理测试。 | [`yang_notification_history`](../../../rust/main-process/service/tests/ci_yang_service.rs)<br>[`shared-views.spec.js`](../../../scripts/rust-e2e/shared-views.spec.js) |
 | [`ci/yang_pane_resize.js`](../../../test/ci/yang_pane_resize.js) | 复用共享 Vue 面板原断言，并用 Rust 服务驱动真实浏览器拖动分隔条、参数面板与窄屏布局。 | [`yang.spec.js`](../../../scripts/rust-e2e/yang.spec.js)<br>[`shared-views.spec.js`](../../../scripts/rust-e2e/shared-views.spec.js) |
+| [`ci/yang_rpc_instance_validation.js`](../../../test/ci/yang_rpc_instance_validation.js) | 原模型的布尔、typedef、范围、模式、命名空间、诊断定位和 GET 跳过。核对跨模块 when、六模块中目标 deviation 的生效与隔离、加载顺序、缓存复用及 -F 空列表。Rust 内置 libyang，通过实际 XML 验证单个 -i 的语义，检查原生调用的模块和特性参数。哈希对应的绝对路径在工作区内核验，服务不对外返回主机路径。 | [`yang_rpc_instance_validation`](../../../rust/sub-process/yang/tests/ci_yang_models.rs)<br>[`yang_rpc_instance_validation_mock_device`](../../../rust/sub-process/yang/tests/ci_yang_rpc_instance.rs)<br>[`yang_rpc_referenced_imports`](../../../rust/sub-process/yang/src/models/validation/ci_rpc_scope.rs)<br>[`yang_rpc_schema_scoping`](../../../rust/sub-process/yang/src/models/validation/ci_rpc_scope.rs)<br>[`yang_rpc_scope_survives_shared_cache`](../../../rust/sub-process/yang/src/models/validation/ci_rpc_scope.rs)<br>[`yang_rpc_diagnostic_line_marker`](../../../rust/sub-process/yang/src/models/validation/ci_rpc_scope.rs)<br>[`yang_rpc_implements_referenced_imports_only`](../../../rust/shared/yang-native/tests/ci_rpc_imports.rs) |
 | [`e2e/bgp-gobgp.spec.js`](../../../test/e2e/bgp-gobgp.spec.js) | 三个单播族各 5000 条路由逐页逐格比对，独立解析实际转发的 UPDATE 长度、标签和满包边界，另逐条验证 5 次增量。 | [`route-pages.spec.js`](../../../scripts/rust-interop/route-pages.spec.js) |
 | [`e2e/bgp-mvpn.spec.js`](../../../test/e2e/bgp-mvpn.spec.js) | 5000 条 Type 5 路由，每页 25 条。原邻居参数及建连状态、201 条满包的 4077 字节、每条 NLRI、SQLite 接口和渲染逐页一致。连续 5 次生成分别发送 1 条。 | [`bgp-mvpn.spec.js`](../../../scripts/rust-e2e/bgp-mvpn.spec.js)<br>[`mvpn-pages.spec.js`](../../../scripts/rust-interop/mvpn-pages.spec.js) |
 | [`e2e/bgp-nlri-editor.spec.js`](../../../test/e2e/bgp-nlri-editor.spec.js) | 23 个场景包括十二种地址族的编辑交互、七类 MVPN、预览、重复冲突、持久设置、ADD-PATH 实际发送及撤销。 | [`bgp-nlri-editor.spec.js`](../../../scripts/rust-e2e/bgp-nlri-editor.spec.js) |
