@@ -2,7 +2,7 @@
     <div class="nn-container adaptive-list-page">
         <nn-row class="adaptive-form-row">
             <nn-col :span="24">
-                <nn-card title="RPKI ROA配置">
+                <nn-card title="添加或导入 ROA">
                     <nn-form
                         :model="roaConfig"
                         :label-col="labelCol"
