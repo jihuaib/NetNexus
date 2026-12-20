@@ -34,7 +34,8 @@
 </template>
 
 <script setup>
-    import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
+    import { ref, computed, inject, watch, onMounted, onBeforeUnmount } from 'vue';
+    import { updateActions, updateView } from '../platform/updates';
     import { notify } from '../utils/notify';
     import ChangelogDialog from './ChangelogDialog.vue';
     import {
@@ -53,6 +54,7 @@
     });
 
     const NOTIFICATION_DURATION_MS = 5000;
+    const session = inject('rustSession', null);
     let notificationTimer = null;
 
     // 响应式数据
@@ -178,13 +180,14 @@
 
     // 下载更新
     const downloadUpdate = async () => {
-        if (!window.updaterApi) {
+        const updater = updateActions(session);
+        if (!updater) {
             notify.warning('更新功能仅在生产环境中可用');
             return;
         }
 
         try {
-            await window.updaterApi.downloadUpdate();
+            await updater.downloadUpdate();
         } catch (error) {
             console.error('下载更新失败:', error);
             showError('下载更新失败: ' + error.message);
@@ -193,13 +196,14 @@
 
     // 安装更新
     const installUpdate = async () => {
-        if (!window.updaterApi) {
+        const updater = updateActions(session);
+        if (!updater) {
             notify.warning('更新功能仅在生产环境中可用');
             return;
         }
 
         try {
-            await window.updaterApi.quitAndInstall();
+            await updater.quitAndInstall();
         } catch (error) {
             console.error('安装更新失败:', error);
             showError('安装更新失败: ' + error.message);
@@ -222,12 +226,45 @@
         showNotification.value = false;
     };
 
+    const displayProgress = (progress, previous) => {
+        if (!progress) return;
+        const state = updateView(progress);
+        // A late percentage alone cannot start a download after a terminal event.
+        // A reconnect snapshot of a running native download includes the version.
+        if (state.downloading && !state.info && !isDownloading.value && Number.isFinite(state.percent)) return;
+        const newRelease =
+            (state.available || state.downloading) &&
+            state.phase !== 'failed' &&
+            state.info &&
+            state.info.version !== previous?.version;
+        updateInfo.value = state.info;
+        updateAvailable.value = state.available;
+        updateDownloaded.value = state.downloaded;
+        isChecking.value = state.checking;
+        isDownloading.value = state.downloading;
+        downloadProgress.value = { percent: state.percent };
+        // A manually dismissed progress notification stays closed through subsequent chunks.
+        if (state.phase === previous?.phase && !newRelease && state.phase !== 'failed') return;
+        clearError();
+        if (state.phase === 'current') releaseNotesDialog.value?.close();
+        if (newRelease) showReleaseNotes();
+        if (state.phase === 'failed') showError(state.statusText);
+        else if (state.downloading) showNotification.value = true;
+        else if (state.available || state.downloaded) showTimedNotification();
+        else closeNotification();
+    };
+
     onMounted(() => {
+        if (session) {
+            watch(session.settings.updateProgress, displayProgress, { immediate: true });
+            return;
+        }
         EventBus.on('updater:update-status', TOOLS_EVENT_PAGE_ID.PAGE_ID_TOOLS_UPDATE_NOTIFICATION, handleUpdateStatus);
     });
 
     onBeforeUnmount(() => {
         clearNotificationTimer();
+        if (session) return;
         EventBus.off('updater:update-status', TOOLS_EVENT_PAGE_ID.PAGE_ID_TOOLS_UPDATE_NOTIFICATION);
     });
 </script>

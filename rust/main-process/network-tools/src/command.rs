@@ -5,6 +5,11 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_ERROR_CHARS: usize = 1024;
+
 const LIMIT: u64 = 16 * 1024 * 1024;
 
 async fn read(stream: impl AsyncRead + Unpin) -> Result<String, String> {
@@ -25,7 +30,7 @@ async fn read(stream: impl AsyncRead + Unpin) -> Result<String, String> {
 pub(super) async fn run(file: &str, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new(file);
     #[cfg(windows)]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command
         .args(args)
         .env("LC_ALL", "C")
@@ -37,7 +42,7 @@ pub(super) async fn run(file: &str, args: &[&str]) -> Result<String, String> {
         .map_err(|e| format!("无法执行 {file}: {e}"))?;
     let stdout = child.stdout.take().ok_or("无法读取系统命令输出")?;
     let stderr = child.stderr.take().ok_or("无法读取系统命令错误信息")?;
-    let (status, out, err) = timeout(Duration::from_secs(20), async {
+    let (status, out, err) = timeout(COMMAND_TIMEOUT, async {
         tokio::try_join!(
             async { child.wait().await.map_err(|e| e.to_string()) },
             read(stdout),
@@ -66,5 +71,25 @@ pub(super) async fn run(file: &str, args: &[&str]) -> Result<String, String> {
     if message.is_empty() {
         return Err(format!("{file} 执行失败 ({status})"));
     }
-    Err(message.chars().take(1024).collect())
+    Err(message.chars().take(MAX_ERROR_CHARS).collect())
+}
+
+// Device names can be reused between inventory, address assignment and cleanup.
+#[cfg(unix)]
+pub(super) fn index(name: &str) -> Result<u32, String> {
+    let name = std::ffi::CString::new(name).map_err(|_| "无效的子接口名称")?;
+    // SAFETY: name is a NUL-terminated string kept alive throughout the call.
+    match unsafe { libc::if_nametoindex(name.as_ptr()) } {
+        0 => Err("子接口已变更，请刷新后重试".into()),
+        id => Ok(id),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn utility(name: &str) -> Result<String, String> {
+    ["/usr/sbin", "/sbin", "/usr/bin", "/bin"]
+        .iter()
+        .map(|dir| format!("{dir}/{name}"))
+        .find(|path| std::path::Path::new(path).is_file())
+        .ok_or_else(|| format!("找不到 {name} 命令，请安装 iproute2"))
 }

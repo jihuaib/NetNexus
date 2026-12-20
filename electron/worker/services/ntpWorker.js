@@ -3,38 +3,67 @@ const logger = require('../../log/logger');
 const WorkerMessageHandler = require('../core/workerMessageHandler');
 const NtpConst = require('../../const/ntpConst');
 
+const NTP_PACKET_BYTES = 48;
+const NTP_OFFSET = {
+    CONTROL: 0,
+    STRATUM: 1,
+    POLL: 2,
+    PRECISION: 3,
+    ROOT_DELAY: 4,
+    ROOT_DISPERSION: 8,
+    REFERENCE_ID: 12,
+    REFERENCE_TIME: 16,
+    ORIGINATE_TIME: 24,
+    RECEIVE_TIME: 32,
+    TRANSMIT_TIME: 40
+};
+const LEAP_SHIFT = 6;
+const LEAP_NORMAL = 0;
+const VERSION_SHIFT = 3;
+const VERSION_MASK = 0x07;
+const MODE_MASK = 0x07;
+const FIRST_VERSION = 1;
+const CURRENT_VERSION = 4;
+const MAX_STRATUM = 15;
+const REFERENCE_ID_BYTES = 4;
+const TIMESTAMP_BYTES = 8;
+const FRACTION_OFFSET = 4;
+const MS_PER_SECOND = 1000;
+const MAX_SHORT_VALUE = 0xffffffff;
+const MAX_PORT = 65535;
 const NTP_EPOCH_OFFSET_MS = 2208988800000;
 const NTP_FRACTION_SCALE = 0x100000000;
 const NTP_SHORT_SCALE = 0x10000;
 
 function writeTimestamp(buffer, offset, ms) {
     const ntpMs = ms + NTP_EPOCH_OFFSET_MS;
-    const seconds = Math.floor(ntpMs / 1000);
-    const remainderMs = ntpMs - seconds * 1000;
-    const fraction = Math.floor((remainderMs / 1000) * NTP_FRACTION_SCALE);
+    const seconds = Math.floor(ntpMs / MS_PER_SECOND);
+    const remainderMs = ntpMs - seconds * MS_PER_SECOND;
+    const fraction = Math.floor((remainderMs / MS_PER_SECOND) * NTP_FRACTION_SCALE);
 
     buffer.writeUInt32BE(seconds >>> 0, offset);
-    buffer.writeUInt32BE(fraction >>> 0, offset + 4);
+    buffer.writeUInt32BE(fraction >>> 0, offset + FRACTION_OFFSET);
 }
 
 function readTimestamp(buffer, offset) {
-    if (!buffer || buffer.length < offset + 8) {
+    if (!buffer || buffer.length < offset + TIMESTAMP_BYTES) {
         return null;
     }
 
     const seconds = buffer.readUInt32BE(offset);
-    const fraction = buffer.readUInt32BE(offset + 4);
+    const fraction = buffer.readUInt32BE(offset + FRACTION_OFFSET);
     if (seconds === 0 && fraction === 0) {
         return null;
     }
 
-    const ms = seconds * 1000 - NTP_EPOCH_OFFSET_MS + Math.round((fraction / NTP_FRACTION_SCALE) * 1000);
+    const ms =
+        seconds * MS_PER_SECOND - NTP_EPOCH_OFFSET_MS + Math.round((fraction / NTP_FRACTION_SCALE) * MS_PER_SECOND);
     return ms;
 }
 
 function writeShortFormat(buffer, offset, ms) {
     const safeMs = Math.max(0, Number(ms) || 0);
-    const value = Math.min(0xffffffff, Math.round((safeMs / 1000) * NTP_SHORT_SCALE));
+    const value = Math.min(MAX_SHORT_VALUE, Math.round((safeMs / MS_PER_SECOND) * NTP_SHORT_SCALE));
     buffer.writeUInt32BE(value >>> 0, offset);
 }
 
@@ -46,8 +75,8 @@ function formatTime(ms) {
 }
 
 function sanitizeReferenceId(referenceId) {
-    const source = String(referenceId || NtpConst.DEFAULT_NTP_CONFIG.referenceId).slice(0, 4);
-    const buffer = Buffer.alloc(4, 0);
+    const source = String(referenceId || NtpConst.DEFAULT_NTP_CONFIG.referenceId).slice(0, REFERENCE_ID_BYTES);
+    const buffer = Buffer.alloc(REFERENCE_ID_BYTES, 0);
     buffer.write(source, 0, 'ascii');
     return buffer;
 }
@@ -104,10 +133,10 @@ class NtpWorker {
         const rootDispersionMs = Number(config.rootDispersionMs);
         const referenceId = String(config.referenceId || '').trim();
 
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) {
             throw new Error('监听端口范围应为 1-65535');
         }
-        if (!Number.isInteger(stratum) || stratum < 1 || stratum > 15) {
+        if (!Number.isInteger(stratum) || stratum < 1 || stratum > MAX_STRATUM) {
             throw new Error('Stratum 范围应为 1-15');
         }
         if (!Number.isFinite(timeOffsetMs)) {
@@ -238,7 +267,7 @@ class NtpWorker {
         const serverClockAtReceive = requestReceivedAt + this.ntpConfig.timeOffsetMs;
 
         try {
-            if (message.length < 48) {
+            if (message.length < NTP_PACKET_BYTES) {
                 this.recordRequest({
                     timestamp: formatTime(requestReceivedAt),
                     clientAddress: rinfo.address,
@@ -248,7 +277,7 @@ class NtpWorker {
                     mode: '-',
                     modeName: '-',
                     status: 'error',
-                    message: `报文长度不足 48 字节: ${message.length}`,
+                    message: `报文长度不足 ${NTP_PACKET_BYTES} 字节: ${message.length}`,
                     originateTime: '-',
                     receiveTime: '-',
                     transmitTime: '-',
@@ -258,11 +287,11 @@ class NtpWorker {
                 return;
             }
 
-            const firstByte = message.readUInt8(0);
-            const leapIndicator = firstByte >> 6;
-            const version = (firstByte >> 3) & 0x07;
-            const mode = firstByte & 0x07;
-            const clientTransmitMs = readTimestamp(message, 40);
+            const firstByte = message.readUInt8(NTP_OFFSET.CONTROL);
+            const leapIndicator = firstByte >> LEAP_SHIFT;
+            const version = (firstByte >> VERSION_SHIFT) & VERSION_MASK;
+            const mode = firstByte & MODE_MASK;
+            const clientTransmitMs = readTimestamp(message, NTP_OFFSET.TRANSMIT_TIME);
 
             if (mode !== NtpConst.NTP_MODES.CLIENT) {
                 this.recordRequest({
@@ -285,22 +314,25 @@ class NtpWorker {
                 return;
             }
 
-            const responseVersion = version >= 1 && version <= 4 ? version : 4;
-            const response = Buffer.alloc(48, 0);
-            response.writeUInt8((0 << 6) | (responseVersion << 3) | NtpConst.NTP_MODES.SERVER, 0);
-            response.writeUInt8(Number(this.ntpConfig.stratum), 1);
-            response.writeUInt8(message.readUInt8(2), 2);
-            response.writeInt8(NtpConst.DEFAULT_NTP_SETTINGS.precision, 3);
-            writeShortFormat(response, 4, this.ntpConfig.rootDelayMs);
-            writeShortFormat(response, 8, this.ntpConfig.rootDispersionMs);
-            sanitizeReferenceId(this.ntpConfig.referenceId).copy(response, 12);
-            writeTimestamp(response, 16, serverClockAtReceive);
-            message.copy(response, 24, 40, 48);
-            writeTimestamp(response, 32, serverClockAtReceive);
+            const responseVersion = version >= FIRST_VERSION && version <= CURRENT_VERSION ? version : CURRENT_VERSION;
+            const response = Buffer.alloc(NTP_PACKET_BYTES, 0);
+            response.writeUInt8(
+                (LEAP_NORMAL << LEAP_SHIFT) | (responseVersion << VERSION_SHIFT) | NtpConst.NTP_MODES.SERVER,
+                NTP_OFFSET.CONTROL
+            );
+            response.writeUInt8(Number(this.ntpConfig.stratum), NTP_OFFSET.STRATUM);
+            response.writeUInt8(message.readUInt8(NTP_OFFSET.POLL), NTP_OFFSET.POLL);
+            response.writeInt8(NtpConst.DEFAULT_NTP_SETTINGS.precision, NTP_OFFSET.PRECISION);
+            writeShortFormat(response, NTP_OFFSET.ROOT_DELAY, this.ntpConfig.rootDelayMs);
+            writeShortFormat(response, NTP_OFFSET.ROOT_DISPERSION, this.ntpConfig.rootDispersionMs);
+            sanitizeReferenceId(this.ntpConfig.referenceId).copy(response, NTP_OFFSET.REFERENCE_ID);
+            writeTimestamp(response, NTP_OFFSET.REFERENCE_TIME, serverClockAtReceive);
+            message.copy(response, NTP_OFFSET.ORIGINATE_TIME, NTP_OFFSET.TRANSMIT_TIME, NTP_PACKET_BYTES);
+            writeTimestamp(response, NTP_OFFSET.RECEIVE_TIME, serverClockAtReceive);
 
             const responseSocket = ipVersion === 'IPv6' && this.ipv6Server ? this.ipv6Server : this.server;
             const transmitAt = Date.now() + this.ntpConfig.timeOffsetMs;
-            writeTimestamp(response, 40, transmitAt);
+            writeTimestamp(response, NTP_OFFSET.TRANSMIT_TIME, transmitAt);
 
             responseSocket.send(response, 0, response.length, rinfo.port, rinfo.address, err => {
                 if (err) {

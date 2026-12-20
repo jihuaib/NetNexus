@@ -7,15 +7,20 @@ use netnexus_contracts::{
     process::{FTP_CLIENTS, SYSLOG_MESSAGES, TFTP_TRANSFERS},
     Kind,
 };
-use netnexus_core::{Listener, ProtocolHost};
+use netnexus_core::{Listener, NetworkProtocol, ProtocolHost, ServiceOperation};
 use netnexus_ftp::User;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::timeout;
 
+const SNMP_OPERATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+
 fn kind(listener: Listener) -> Kind {
     match listener {
+        Listener::Service(protocol) => protocol.kind(),
         Listener::Syslog => Kind::Syslog,
+        Listener::Rpki => Kind::Rpki,
         Listener::Ftp => Kind::Ftp,
         Listener::Tftp => Kind::Tftp,
     }
@@ -36,7 +41,7 @@ impl Worker {
                 None => self.json(Method::DELETE, &path, Value::Null).await,
             }
         };
-        match timeout(Duration::from_secs(30), change).await {
+        match timeout(super::TRANSITION_LIMIT, change).await {
             Ok(Ok(state)) => {
                 *self.listener_state.lock().unwrap() = Some(state);
                 Ok(())
@@ -63,12 +68,168 @@ impl Worker {
 
 #[async_trait]
 impl ProtocolHost for Workers {
+    fn grpc_running(&self) -> bool {
+        self.get(Kind::Grpc).pid().is_some()
+    }
+
+    async fn grpc_request(
+        &self,
+        resource: netnexus_contracts::grpc::Resource,
+        input: Value,
+    ) -> Result<Value, String> {
+        let worker = self.get(Kind::Grpc);
+        let client = if resource.op == "startRuntime" {
+            worker.ensure_started().await
+        } else {
+            worker.client().await
+        }
+        .map_err(|e| e.to_string())?;
+        client
+            .json_with_limit(
+                Method::POST,
+                &resource.worker_path(),
+                input,
+                netnexus_contracts::grpc::RESPONSE_BYTES,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn close_grpc(&self) {
+        self.get(Kind::Grpc).close().await;
+    }
+
+    fn yang_running(&self) -> bool {
+        self.get(Kind::Yang).pid().is_some()
+    }
+
+    async fn yang_request(
+        &self,
+        resource: netnexus_contracts::yang::Resource,
+        input: Value,
+    ) -> Result<Value, String> {
+        let worker = self.get(Kind::Yang);
+        let client = if resource.starts_worker() {
+            worker.ensure_started().await
+        } else {
+            worker.client().await
+        }
+        .map_err(|e| e.to_string())?;
+        client
+            .json_with_limit(
+                Method::POST,
+                &resource.worker_path(),
+                input,
+                netnexus_contracts::yang::REPLY_BYTES,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn close_yang(&self) {
+        self.get(Kind::Yang).close().await;
+    }
+
     fn pids(&self) -> Vec<(u32, String)> {
         self.registry.pids()
     }
 
     async fn shutdown(&self) {
         self.registry.shutdown().await;
+    }
+
+    async fn reload_bmp_ao(&self, auth: Value) -> Result<Value, String> {
+        let worker = self.get(Kind::Bmp);
+        let request = worker.json(
+            Method::PUT,
+            netnexus_contracts::process::BMP_RELOAD_AO,
+            auth,
+        );
+        match timeout(super::TRANSITION_LIMIT, request).await {
+            Ok(result) => result.map_err(|e| e.to_string()),
+            Err(_) => {
+                // The host cannot determine which key ring is active after a timeout.
+                self.abort_bmp().await;
+                Err("TCP-AO 热更新超时，BMP 已安全停止".into())
+            }
+        }
+    }
+
+    async fn abort_bmp(&self) {
+        self.get(Kind::Bmp).close().await;
+        self.registry.resync();
+    }
+
+    async fn start_rpki(&self, input: Value) -> Result<(), String> {
+        self.get(Kind::Rpki).start(input).await
+    }
+
+    async fn rpki_operation(
+        &self,
+        op: netnexus_core::RpkiOperation,
+        input: Value,
+    ) -> Result<Value, String> {
+        let worker = self.get(Kind::Rpki);
+        // An ASPA replacement can include both the old and the new provider arrays.
+        const RPKI_REPLY_BYTES: usize = 3 * netnexus_core::RPKI_RECORD_BYTES;
+        let path = op.path();
+        let client = worker.client().await.map_err(|e| e.to_string())?;
+        let request = client.json_with_limit(Method::POST, &path, input, RPKI_REPLY_BYTES);
+        let limit = if op.is_import() {
+            Duration::from_secs(30 * 60)
+        } else {
+            super::TRANSITION_LIMIT
+        };
+        match timeout(limit, request).await {
+            Ok(result) => result.map_err(|err| err.to_string()),
+            Err(_) if op == netnexus_core::RpkiOperation::Reload => {
+                worker.close().await;
+                self.registry.resync();
+                Err("TCP-AO 热更新超时，RPKI 已安全停止".into())
+            }
+            Err(_) => Err("RPKI 子进程响应超时".into()),
+        }
+    }
+
+    async fn start_service(&self, protocol: NetworkProtocol, input: Value) -> Result<(), String> {
+        self.get(protocol.kind()).start(input).await
+    }
+
+    async fn service_operation(
+        &self,
+        protocol: NetworkProtocol,
+        op: ServiceOperation,
+    ) -> Result<Value, String> {
+        let worker = self.get(protocol.kind());
+        if worker.pid().is_none() {
+            return op.stopped();
+        }
+        let path = protocol.path(&op);
+        if let ServiceOperation::Snmp(action, input) = op {
+            // The compiled file report can be larger than an individual upload.
+            let client = worker.client().await.map_err(|e| e.to_string())?;
+            let request = client.json_with_limit(Method::POST, &path, input, action.reply_limit());
+            return timeout(
+                if action.is_long_operation() {
+                    SNMP_OPERATION_TIMEOUT
+                } else {
+                    super::TRANSITION_LIMIT
+                },
+                request,
+            )
+            .await
+            .map_err(|_| "SNMP 子进程响应超时")?
+            .map_err(|err| err.to_string());
+        }
+        let (method, body) = match op {
+            ServiceOperation::Release(lease) => (Method::DELETE, json!(lease)),
+            ServiceOperation::Clear => (Method::DELETE, Value::Null),
+            _ => (Method::GET, Value::Null),
+        };
+        timeout(SNAPSHOT_TIMEOUT, worker.json(method, &path, body))
+            .await
+            .map_err(|_| format!("{} 子进程响应超时", worker.kind.label()))?
+            .map_err(|err| err.to_string())
     }
 
     async fn start_ftp(&self, config: netnexus_ftp::Config, user: User) -> Result<(), String> {
@@ -97,11 +258,8 @@ impl ProtocolHost for Workers {
     async fn snapshot(&self, listener: Listener) -> Option<Value> {
         let worker = self.get(kind(listener));
         if worker.pid().is_some() {
-            if let Ok(Some(state)) = timeout(
-                Duration::from_secs(5),
-                worker.read(&worker.kind.runtime_path()),
-            )
-            .await
+            if let Ok(Some(state)) =
+                timeout(SNAPSHOT_TIMEOUT, worker.read(&worker.kind.runtime_path())).await
             {
                 return Some(state);
             }
@@ -143,7 +301,7 @@ impl ProtocolHost for Workers {
         let path = match listener {
             Listener::Syslog => SYSLOG_MESSAGES,
             Listener::Tftp => TFTP_TRANSFERS,
-            Listener::Ftp => return,
+            Listener::Rpki | Listener::Ftp | Listener::Service(_) => return,
         };
         let worker = self.get(kind(listener));
         if worker.pid().is_some() {

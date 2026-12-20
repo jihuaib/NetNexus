@@ -38,7 +38,7 @@ function emit(event, data = {}) {
 }
 
 function sendCommand(socket, command) {
-    emit('sent-command', { command });
+    emit('sent-command', { command: command.startsWith('PASS ') ? 'PASS ***' : command });
     socket.write(`${command}\r\n`);
 }
 

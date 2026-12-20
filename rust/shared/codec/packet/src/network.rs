@@ -1,10 +1,14 @@
 use crate::{application, Node, Options};
 use anyhow::{bail, ensure, Context, Result};
-use netnexus_wire::{number, take, word};
+use netnexus_wire::{
+    network::{ethernet as eth, ip as proto, ipv4, ipv6, ports, tcp, udp},
+    number, take, word,
+};
 use std::net::Ipv4Addr;
+use std::ops::Range;
 
 fn mac(bytes: &[u8]) -> String {
-    if bytes.len() == 6 {
+    if bytes.len() == eth::MAC_LEN {
         bytes
             .iter()
             .map(|v| format!("{v:02X}"))
@@ -17,9 +21,9 @@ fn mac(bytes: &[u8]) -> String {
 
 fn address(proto: u16, bytes: &[u8]) -> String {
     match (proto, bytes) {
-        (0x0800, [a, b, c, d]) => Ipv4Addr::new(*a, *b, *c, *d).to_string(),
-        (0x86dd, bytes) if bytes.len() == 16 => bytes
-            .as_chunks::<2>()
+        (eth::IPV4, [a, b, c, d]) => Ipv4Addr::new(*a, *b, *c, *d).to_string(),
+        (eth::IPV6, bytes) if bytes.len() == ipv6::SOURCE.len() => bytes
+            .as_chunks::<{ size_of::<u16>() }>()
             .0
             .iter()
             .map(hex::encode)
@@ -31,34 +35,61 @@ fn address(proto: u16, bytes: &[u8]) -> String {
 
 fn ether_type(proto: u16) -> String {
     let name = match proto {
-        0x0800 => "IPv4",
-        0x86dd => "IPv6",
-        0x0806 => "ARP",
-        0x8100 => "VLAN",
-        0x8847 => "MPLS",
-        0x8863 => "PPPoE Discovery",
-        0x8864 => "PPPoE Session",
-        0x88cc => "LLDP",
+        eth::IPV4 => "IPv4",
+        eth::IPV6 => "IPv6",
+        eth::ARP => "ARP",
+        eth::VLAN => "VLAN",
+        eth::MPLS => "MPLS",
+        eth::PPPOE_DISCOVERY => "PPPoE Discovery",
+        eth::PPPOE_SESSION => "PPPoE Session",
+        eth::LLDP => "LLDP",
         _ => "Unknown",
     };
     format!("0x{proto:04x} ({name})")
 }
 
 pub(super) fn ethernet(tree: &mut Node, mut data: &[u8], options: &Options) -> Result<()> {
-    let head = tree.add("Ethernet II", 0, 14, "")?;
-    head.add("Destination MAC", 0, 6, mac(take(&mut data, 6)?))?;
-    head.add("Source MAC", 6, 6, mac(take(&mut data, 6)?))?;
+    let head = tree.add("Ethernet II", 0, eth::HEADER_LEN, "")?;
+    head.field(
+        "Destination MAC",
+        eth::DESTINATION,
+        mac(take(&mut data, eth::MAC_LEN)?),
+    )?;
+    head.field(
+        "Source MAC",
+        eth::SOURCE,
+        mac(take(&mut data, eth::MAC_LEN)?),
+    )?;
     let proto = u16::from_be_bytes(number(&mut data)?);
-    head.add("Type/Length", 12, 2, ether_type(proto))?;
+    head.field("Type/Length", eth::TYPE, ether_type(proto))?;
     if !data.is_empty() {
         match proto {
-            0x0800 => ip(tree, 14, data, 4, options)?,
-            0x86dd => ip(tree, 14, data, 6, options)?,
-            0x0806 => arp(tree, data)?,
-            _ => tree.raw("Payload", 14, data)?,
+            eth::IPV4 => ip(tree, eth::HEADER_LEN, data, ipv4::VERSION, options)?,
+            eth::IPV6 => ip(tree, eth::HEADER_LEN, data, ipv6::VERSION, options)?,
+            eth::ARP => arp(tree, data)?,
+            _ => tree.raw("Payload", eth::HEADER_LEN, data)?,
         }
     }
     Ok(())
+}
+
+mod arp {
+    use super::Range;
+    pub const HARDWARE_TYPE: Range<usize> = 0..2;
+    pub const PROTOCOL_TYPE: Range<usize> = 2..4;
+    pub const HARDWARE_LEN: Range<usize> = 4..5;
+    pub const PROTOCOL_LEN: Range<usize> = 5..6;
+    pub const OPERATION: Range<usize> = 6..8;
+    pub const FIXED_LEN: usize = OPERATION.end;
+    pub const ETHERNET: usize = 1;
+    pub const IEEE_802: usize = 6;
+    pub const ARCNET: usize = 7;
+    pub const FRAME_RELAY: usize = 15;
+    pub const ATM: usize = 16;
+    pub const HDLC: usize = 17;
+    pub const FIBRE_CHANNEL: usize = 18;
+    pub const ATM_ALT: usize = 19;
+    pub const SERIAL_LINE: usize = 20;
 }
 
 fn arp(tree: &mut Node, mut data: &[u8]) -> Result<()> {
@@ -67,17 +98,19 @@ fn arp(tree: &mut Node, mut data: &[u8]) -> Result<()> {
     let [h, p] = number(&mut data)?;
     let (h, p) = (usize::from(h), usize::from(p));
     let operation = word(&mut data)?;
-    let len = 8 + 2 * (h + p);
-    let node = tree.add("ARP Packet", 14, len, "")?;
+    let sender = arp::FIXED_LEN;
+    let target = sender + h + p;
+    let len = target + h + p;
+    let node = tree.add("ARP Packet", eth::HEADER_LEN, len, "")?;
     let hw = match hardware {
-        1 => "Ethernet",
-        6 => "IEEE 802",
-        7 => "ARCNET",
-        15 => "Frame Relay",
-        16 | 19 => "ATM",
-        17 => "HDLC",
-        18 => "Fibre Channel",
-        20 => "Serial Line",
+        arp::ETHERNET => "Ethernet",
+        arp::IEEE_802 => "IEEE 802",
+        arp::ARCNET => "ARCNET",
+        arp::FRAME_RELAY => "Frame Relay",
+        arp::ATM | arp::ATM_ALT => "ATM",
+        arp::HDLC => "HDLC",
+        arp::FIBRE_CHANNEL => "Fibre Channel",
+        arp::SERIAL_LINE => "Serial Line",
         _ => "Unknown",
     };
     let op = [
@@ -94,12 +127,24 @@ fn arp(tree: &mut Node, mut data: &[u8]) -> Result<()> {
     ]
     .get(operation)
     .unwrap_or(&"Unknown");
-    node.add("Hardware Type", 0, 2, format!("{hardware} ({hw})"))?;
-    node.add("Protocol Type", 2, 2, ether_type(proto))?;
-    node.add("Hardware Address Length", 4, 1, format!("{h} bytes"))?;
-    node.add("Protocol Address Length", 5, 1, format!("{p} bytes"))?;
-    node.add("Operation", 6, 2, format!("{operation} ({op})"))?;
-    for (name, pos) in [("Sender", 8), ("Target", 8 + h + p)] {
+    node.field(
+        "Hardware Type",
+        arp::HARDWARE_TYPE,
+        format!("{hardware} ({hw})"),
+    )?;
+    node.field("Protocol Type", arp::PROTOCOL_TYPE, ether_type(proto))?;
+    node.field(
+        "Hardware Address Length",
+        arp::HARDWARE_LEN,
+        format!("{h} bytes"),
+    )?;
+    node.field(
+        "Protocol Address Length",
+        arp::PROTOCOL_LEN,
+        format!("{p} bytes"),
+    )?;
+    node.field("Operation", arp::OPERATION, format!("{operation} ({op})"))?;
+    for (name, pos) in [("Sender", sender), ("Target", target)] {
         node.add(
             format!("{name} Hardware Address"),
             pos,
@@ -114,18 +159,18 @@ fn arp(tree: &mut Node, mut data: &[u8]) -> Result<()> {
         )?;
     }
     if !data.is_empty() {
-        tree.raw("Additional Data", 14 + len, data)?;
+        tree.raw("Additional Data", eth::HEADER_LEN + len, data)?;
     }
     Ok(())
 }
 
 fn protocol_name(proto: u8) -> String {
     match proto {
-        1 => "ICMP",
-        2 => "IGMP",
-        6 => "TCP",
-        17 => "UDP",
-        58 => "ICMPv6",
+        proto::ICMP => "ICMP",
+        proto::IGMP => "IGMP",
+        proto::TCP => "TCP",
+        proto::UDP => "UDP",
+        proto::ICMPV6 => "ICMPv6",
         _ => return format!("Unknown ({proto})"),
     }
     .into()
@@ -139,14 +184,14 @@ pub(super) fn ip(
     options: &Options,
 ) -> Result<()> {
     ensure!(
-        data.first().map(|v| v >> 4) == Some(version),
+        data.first().map(|v| proto::version(*v)) == Some(version),
         "invalid IP version"
     );
     let (len, total, proto, fragment) = match version {
-        4 => {
-            let len = usize::from(data[0] & 15) * 4;
+        ipv4::VERSION => {
+            let len = ipv4::header_len(data[ipv4::VERSION_IHL.start]);
             ensure!(
-                (20..=data.len()).contains(&len),
+                (ipv4::MIN_HEADER_LEN..=data.len()).contains(&len),
                 "invalid IPv4 header length"
             );
             let mut bytes = &data[..len];
@@ -156,51 +201,72 @@ pub(super) fn ip(
             let flags = word(&mut bytes)?;
             let [ttl, proto] = number(&mut bytes)?;
             let node = tree.add("IPv4 Packet", offset, len, "")?;
-            node.add("Version", 0, 1, "IPv4")?;
-            node.add("Type of Service", 1, 1, format!("0x{tos:02x}"))?;
-            node.add("Total Length", 2, 2, total.to_string())?;
-            node.add("Identification", 4, 2, id)?;
-            node.add("Flags", 6, 2, flags)?;
-            node.add("TTL", 8, 1, ttl)?;
-            node.add("Protocol", 9, 1, protocol_name(proto))?;
-            node.add("CheckSum", 10, 2, word(&mut bytes)?)?;
-            node.add("Source IP", 12, 4, address(0x0800, take(&mut bytes, 4)?))?;
-            node.add(
+            node.field("Version", ipv4::VERSION_IHL, "IPv4")?;
+            node.field("Type of Service", ipv4::SERVICE, format!("0x{tos:02x}"))?;
+            node.field("Total Length", ipv4::TOTAL_LENGTH, total.to_string())?;
+            node.field("Identification", ipv4::IDENTIFICATION, id)?;
+            node.field("Flags", ipv4::FLAGS_FRAGMENT, flags)?;
+            node.field("TTL", ipv4::TTL, ttl)?;
+            node.field("Protocol", ipv4::PROTOCOL, protocol_name(proto))?;
+            node.field("CheckSum", ipv4::CHECKSUM, word(&mut bytes)?)?;
+            node.field(
+                "Source IP",
+                ipv4::SOURCE,
+                address(eth::IPV4, take(&mut bytes, ipv4::SOURCE.len())?),
+            )?;
+            node.field(
                 "Destination IP",
-                16,
-                4,
-                address(0x0800, take(&mut bytes, 4)?),
+                ipv4::DESTINATION,
+                address(eth::IPV4, take(&mut bytes, ipv4::DESTINATION.len())?),
             )?;
             if !bytes.is_empty() {
-                node.raw("Options", 20, bytes)?;
+                node.raw("Options", ipv4::MIN_HEADER_LEN, bytes)?;
             }
-            (len, total, proto, flags & 0x1fff != 0)
+            (len, total, proto, flags & ipv4::FRAGMENT_OFFSET_MASK != 0)
         }
-        6 => {
+        ipv6::VERSION => {
             let mut bytes = data;
             let first = u32::from_be_bytes(number(&mut bytes)?);
             let payload_len = word(&mut bytes)?;
             let [proto, ttl] = number(&mut bytes)?;
-            let node = tree.add("IPv6 Packet", offset, 40, "")?;
-            node.add("Version", 0, 1, "IPv6")?;
-            node.add(
+            let node = tree.add("IPv6 Packet", offset, ipv6::HEADER_LEN, "")?;
+            node.field("Version", ipv6::VERSION_FIELD, "IPv6")?;
+            node.field(
                 "Traffic Class",
-                0,
-                2,
-                format!("0x{:02x}", (first >> 20) & 255),
+                ipv6::TRAFFIC_CLASS,
+                format!(
+                    "0x{:02x}",
+                    (first >> ipv6::FLOW_LABEL_BITS) & ipv6::TRAFFIC_CLASS_MASK
+                ),
             )?;
-            node.add("Flow Label", 1, 3, first & 0xfffff)?;
-            node.add("Payload Length", 4, 2, payload_len.to_string())?;
-            node.add("Next Header", 6, 1, protocol_name(proto))?;
-            node.add("Hop Limit", 7, 1, ttl)?;
-            node.add("Source IP", 8, 16, address(0x86dd, take(&mut bytes, 16)?))?;
-            node.add(
+            node.field(
+                "Flow Label",
+                ipv6::FLOW_LABEL,
+                first & ipv6::FLOW_LABEL_MASK,
+            )?;
+            node.field(
+                "Payload Length",
+                ipv6::PAYLOAD_LENGTH,
+                payload_len.to_string(),
+            )?;
+            node.field("Next Header", ipv6::NEXT_HEADER, protocol_name(proto))?;
+            node.field("Hop Limit", ipv6::HOP_LIMIT, ttl)?;
+            node.field(
+                "Source IP",
+                ipv6::SOURCE,
+                address(eth::IPV6, take(&mut bytes, ipv6::SOURCE.len())?),
+            )?;
+            node.field(
                 "Destination IP",
-                24,
-                16,
-                address(0x86dd, take(&mut bytes, 16)?),
+                ipv6::DESTINATION,
+                address(eth::IPV6, take(&mut bytes, ipv6::DESTINATION.len())?),
             )?;
-            (40, 40 + payload_len, proto, false)
+            (
+                ipv6::HEADER_LEN,
+                ipv6::HEADER_LEN + payload_len,
+                proto,
+                false,
+            )
         }
         _ => bail!("invalid IP version {version}"),
     };
@@ -208,7 +274,7 @@ pub(super) fn ip(
         .get(len..total.min(data.len()))
         .context("invalid IP length")?;
     if !payload.is_empty() {
-        if !fragment && matches!(proto, 6 | 17) {
+        if !fragment && matches!(proto, proto::TCP | proto::UDP) {
             transport(tree, offset + len, payload, proto, options)?;
         } else {
             tree.raw("Payload", offset + len, payload)?;
@@ -227,36 +293,42 @@ pub(super) fn transport(
     let mut bytes = data;
     let src = u16::from_be_bytes(number(&mut bytes)?);
     let dst = u16::from_be_bytes(number(&mut bytes)?);
-    let (name, len) = if proto == 17 {
-        ("UDP Header", 8)
+    let (name, len) = if proto == proto::UDP {
+        ("UDP Header", udp::HEADER_LEN)
     } else {
-        let len = usize::from(data.get(12).context("truncated TCP header")? >> 4) * 4;
+        let len = tcp::header_len(
+            *data
+                .get(tcp::OFFSET_FLAGS.start)
+                .context("truncated TCP header")?,
+        );
         ensure!(
-            (20..=data.len()).contains(&len),
+            (tcp::MIN_HEADER_LEN..=data.len()).contains(&len),
             "invalid TCP header length"
         );
         ("TCP Packet", len)
     };
     let node = tree.add(name, offset, len, "")?;
-    node.add("Source Port", 0, 2, src)?;
-    node.add("Destination Port", 2, 2, dst)?;
-    if proto == 17 {
+    node.field("Source Port", ports::SOURCE, src)?;
+    node.field("Destination Port", ports::DESTINATION, dst)?;
+    if proto == proto::UDP {
         let size = word(&mut bytes)?;
-        node.add("Length", 4, 2, size)?;
-        node.add("Checksum", 6, 2, format!("0x{:04x}", word(&mut bytes)?))?;
+        node.field("Length", udp::LENGTH, size)?;
+        node.field(
+            "Checksum",
+            udp::CHECKSUM,
+            format!("0x{:04x}", word(&mut bytes)?),
+        )?;
         ensure!(size >= len, "invalid UDP length");
         bytes = &bytes[..(size - len).min(bytes.len())];
     } else {
-        node.add(
+        node.field(
             "Sequence Number",
-            4,
-            4,
+            tcp::SEQUENCE,
             u32::from_be_bytes(number(&mut bytes)?),
         )?;
-        node.add(
+        node.field(
             "Acknowledgment Number",
-            8,
-            4,
+            tcp::ACKNOWLEDGEMENT,
             u32::from_be_bytes(number(&mut bytes)?),
         )?;
         let [_, flags] = number(&mut bytes)?;
@@ -267,32 +339,35 @@ pub(super) fn transport(
             .collect::<Vec<_>>()
             .join("|");
         let flags = if names.is_empty() { "None" } else { &names };
-        node.add(
+        node.field(
             "Data Offset/Flags",
-            12,
-            2,
+            tcp::OFFSET_FLAGS,
             format!("Data Offset: {len} bytes, Flags: {flags}"),
         )?;
-        node.add("Window Size", 14, 2, word(&mut bytes)?)?;
-        node.add("Checksum", 16, 2, format!("0x{:04x}", word(&mut bytes)?))?;
-        node.add("Urgent Pointer", 18, 2, word(&mut bytes)?)?;
-        if len > 20 {
-            let mut opts = take(&mut bytes, len - 20)?;
-            let group = node.add("TCP Options", 20, opts.len(), "")?;
+        node.field("Window Size", tcp::WINDOW, word(&mut bytes)?)?;
+        node.field(
+            "Checksum",
+            tcp::CHECKSUM,
+            format!("0x{:04x}", word(&mut bytes)?),
+        )?;
+        node.field("Urgent Pointer", tcp::URGENT_POINTER, word(&mut bytes)?)?;
+        if len > tcp::MIN_HEADER_LEN {
+            let mut opts = take(&mut bytes, len - tcp::MIN_HEADER_LEN)?;
+            let group = node.add("TCP Options", tcp::MIN_HEADER_LEN, opts.len(), "")?;
             while !opts.is_empty() {
                 let start = group.length - opts.len();
                 let [kind] = number(&mut opts)?;
                 match kind {
-                    0 => break,
-                    1 => continue,
+                    tcp::OPTION_END => break,
+                    tcp::OPTION_NOP => continue,
                     _ => {
                         let size = usize::from(number::<1>(&mut opts)?[0]);
-                        ensure!(size >= 2, "invalid TCP option length");
+                        ensure!(size >= tcp::OPTION_HEADER_LEN, "invalid TCP option length");
                         group.add(
                             format!("Option (Kind: {kind})"),
                             start,
                             size,
-                            hex::encode(take(&mut opts, size - 2)?),
+                            hex::encode(take(&mut opts, size - tcp::OPTION_HEADER_LEN)?),
                         )?;
                     }
                 }

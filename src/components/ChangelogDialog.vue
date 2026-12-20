@@ -38,7 +38,7 @@
                 show-icon
                 message="此版本暂未附带详细更新日志，可前往 GitHub Releases 查看发布说明。"
             />
-            <p class="changelog-hint">
+            <p v-if="!session || session.status.value.mode === 'desktop'" class="changelog-hint">
                 {{
                     remoteInfo
                         ? '可在“设置 → 更新”中下载或安装新版本。'
@@ -54,13 +54,15 @@
 </template>
 
 <script setup>
-    import { computed, nextTick, ref } from 'vue';
+    import { computed, inject, nextTick, ref } from 'vue';
     import { version as appVersion } from '../../package.json';
     import notesByVersion from '../data/releaseNotes.json';
     import { notify } from '../utils/notify';
 
+    const session = inject('rustSession', null);
     const isOpen = ref(false);
-    const version = ref(appVersion);
+    const currentAppVersion = session?.status.value.version || appVersion;
+    const version = ref(currentAppVersion);
     const remoteInfo = ref(null);
     const releaseNotes = computed(() => (remoteInfo.value ? null : notesByVersion[version.value] || null));
 
@@ -103,8 +105,8 @@
         isOpen.value = false;
     };
 
-    const openDialog = async (currentVersion = appVersion, updateInfo = null) => {
-        version.value = currentVersion || appVersion;
+    const openDialog = async (currentVersion = currentAppVersion, updateInfo = null) => {
+        version.value = currentVersion || currentAppVersion;
         remoteInfo.value = updateInfo ? { ...updateInfo } : null;
         isOpen.value = true;
         await nextTick();
@@ -112,7 +114,7 @@
 
     const openReleasesPage = async () => {
         try {
-            if (window.updaterApi?.openReleasesPage) {
+            if (!session && window.updaterApi?.openReleasesPage) {
                 const result = await window.updaterApi.openReleasesPage();
                 if (result?.success === false) throw new Error(result.error || '打开失败');
             } else {

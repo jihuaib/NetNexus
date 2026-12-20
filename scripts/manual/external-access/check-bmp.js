@@ -238,8 +238,9 @@ async function run() {
         const manage = (resource, body, rev) =>
             request(origin, '/api/v2/' + resource, body ? 'PUT' : 'GET', body, token, rev);
         const bmpConfig = { port: await freePort(), threadCount: 1, bmpV4TlvDraft: 20, authType: 'none' };
-        const { revision } = await manage('bmp/config', bmpConfig, (await manage('bmp/config')).revision);
-        const changeBmp = running => manage('bmp/runtime', { running, revision });
+        await manage('bmp/config', bmpConfig, (await manage('bmp/config')).revision);
+        const changeBmp = async running =>
+            manage('bmp/runtime', { running, revision: (await manage('bmp/config')).revision });
         assert.equal((await changeBmp(true)).running, true);
         const port = await freePort();
         const enable = async mode => {
@@ -282,9 +283,14 @@ async function run() {
         assert.equal((await changeBmp(false)).running, false);
         assert.equal((await api('status')).running, false);
         assert.equal(await api('clients', undefined, 409), 'BMP_NOT_RUNNING');
+        assert.equal(await api('persistence/status', undefined, 409), 'BMP_NOT_RUNNING');
+        assert.equal(await api('persistence/routes', { routeState: 'all' }, 409), 'BMP_NOT_RUNNING');
+        assert.equal((await api('status')).running, false);
+        assert.equal((await changeBmp(true)).running, true);
         await verifyPersistence(api, live);
+        assert.equal((await changeBmp(false)).running, false);
         await enable('none');
-        console.log('HTTP persisted routes after BMP shutdown passed');
+        console.log('HTTP stopped BMP queries rejected and persisted routes verified after restart');
     } finally {
         bmp?.destroy();
         if (server.pid && server.exitCode === null && !server.signalCode) {

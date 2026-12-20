@@ -1,3 +1,4 @@
+const { PROTOCOL, TLV } = require('../../../shared/bgpLinkState.json');
 /**
  * BGP Packet Parser
  *
@@ -29,7 +30,19 @@ const { parseStandardCommunity, parseExtendedCommunity } = require('../../../sha
 
 const bgpAddressFamily = require('./addressFamily');
 const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('./addressFamily/srPolicy');
-const MINIMUM_MESSAGE_LENGTHS = { 1: 29, 2: 23, 3: 21, 4: 19, 5: 23 };
+const {
+    MARKER_BYTE,
+    MESSAGE_TYPE_OFFSET,
+    MINIMUM_MESSAGE_LENGTHS,
+    CAPABILITY_HEADER_BYTES,
+    ADD_PATH_TUPLE_BYTES,
+    UNREACHABILITY_AGGREGATION,
+    NO_ADVERTISE,
+    PREFIX_SID_TLV,
+    SID_INFORMATION_SUB_TLV,
+    SID_STRUCTURE_SUB_SUB_TLV
+} = require('./bgpWire');
+const EXTENDED_PARAMETERS = 255;
 const BGP_LS_DISCARD_WARNING = 'Discarded BGP-LS Attribute';
 
 const LABEL_UNICAST_ADD_PATH_INFERRED_WARNING =
@@ -259,7 +272,7 @@ function parseAddressFamilyNlriSequenceCandidate(
                 safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN ||
                 safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP)
         ) {
-            const maximum = afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 ? 128 : 32;
+            const maximum = afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 ? BgpConst.IPV6_HOST_LEN : BgpConst.IP_HOST_LEN;
             if (
                 !Number.isInteger(parsedNlri.route.length) ||
                 parsedNlri.route.length < 0 ||
@@ -361,7 +374,7 @@ function parseBgpPacket(buffer, context) {
 
         // Check if the BGP marker is valid (16 bytes of 0xFF)
         const marker = buffer.subarray(0, BgpConst.BGP_MARKER_LEN);
-        if (!marker.every(byte => byte === 0xff)) {
+        if (!marker.every(byte => byte === MARKER_BYTE)) {
             return {
                 valid: false,
                 error: 'Invalid BGP marker'
@@ -370,7 +383,7 @@ function parseBgpPacket(buffer, context) {
 
         // Parse the header
         const length = buffer.readUInt16BE(BgpConst.BGP_MARKER_LEN);
-        const type = buffer[BgpConst.BGP_MARKER_LEN + 2];
+        const type = buffer[MESSAGE_TYPE_OFFSET];
 
         if (length < (MINIMUM_MESSAGE_LENGTHS[type] || BgpConst.BGP_HEAD_LEN) || length !== buffer.length) {
             return {
@@ -448,7 +461,7 @@ function parseOpenMessage(buffer, capability = { code: BgpConst.BGP_OPEN_CAP_COD
     position += 4;
     let optParamLen = buffer[position];
     position += 1;
-    const extendedParameters = optParamLen !== 0 && buffer[position] === 255;
+    const extendedParameters = optParamLen !== 0 && buffer[position] === EXTENDED_PARAMETERS;
     if (extendedParameters) {
         if (position + 3 > buffer.length) throw new Error('BGP OPEN extended optional parameter length is truncated');
         optParamLen = buffer.readUInt16BE(position + 1);
@@ -486,10 +499,11 @@ function parseOpenMessage(buffer, capability = { code: BgpConst.BGP_OPEN_CAP_COD
 
                 // Parse capability value based on capability code
                 while (capPosition < capPositionEnd) {
-                    if (capPosition + 2 > capPositionEnd) throw new Error('BGP OPEN capability header is truncated');
+                    if (capPosition + CAPABILITY_HEADER_BYTES > capPositionEnd)
+                        throw new Error('BGP OPEN capability header is truncated');
                     const capCode = buffer[capPosition];
                     const capLen = buffer[capPosition + 1];
-                    capPosition += 2;
+                    capPosition += CAPABILITY_HEADER_BYTES;
                     if (capPosition + capLen > capPositionEnd)
                         throw new Error('BGP OPEN capability value is truncated');
                     const capCodes = BgpConst.BGP_OPEN_CAP_CODE;
@@ -499,7 +513,7 @@ function parseOpenMessage(buffer, capability = { code: BgpConst.BGP_OPEN_CAP_COD
                         (capCode === capCodes.ROUTE_REFRESH && capLen !== 0) ||
                         ([capCodes.BGP_ROLE, unreachabilityCode].includes(capCode) && capLen !== 1) ||
                         (capCode === capCodes.EXTENDED_NEXT_HOP_ENCODING && (capLen === 0 || capLen % 6 !== 0)) ||
-                        (capCode === capCodes.ADD_PATH && (capLen === 0 || capLen % 4 !== 0))
+                        (capCode === capCodes.ADD_PATH && (capLen === 0 || capLen % ADD_PATH_TUPLE_BYTES !== 0))
                     )
                         throw new Error(`BGP OPEN capability ${capCode} has invalid length ${capLen}`);
 
@@ -553,14 +567,14 @@ function parseOpenMessage(buffer, capability = { code: BgpConst.BGP_OPEN_CAP_COD
                             }
                             break;
                         case unreachabilityCode:
-                            capability.aggregation = Boolean(buffer[tempPosition] & 0x80);
+                            capability.aggregation = Boolean(buffer[tempPosition] & UNREACHABILITY_AGGREGATION);
                             break;
                         case BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH: // ADD-PATH
                             capability.addPaths = [];
                             // Capability value contains one or more tuples of (AFI, SAFI, Send/Receive)
                             // Each tuple is 4 bytes: AFI(2) + SAFI(1) + Send/Receive(1)
                             while (tempPosition < capPosition + capLen) {
-                                if (tempPosition + 4 <= capPosition + capLen) {
+                                if (tempPosition + ADD_PATH_TUPLE_BYTES <= capPosition + capLen) {
                                     const afi = buffer.readUInt16BE(tempPosition);
                                     tempPosition += 2;
                                     const safi = buffer[tempPosition];
@@ -648,8 +662,12 @@ function parseUpdateMessage(buffer, context) {
         }
         const hasTarget = pathAttributes.some(
             attr =>
-                attr.communities?.some(community => community.value === 0xffffff02) ||
-                attr.extCommunities?.some(community => community.type === 1 && community.subType === 2)
+                attr.communities?.some(community => community.value === NO_ADVERTISE) ||
+                attr.extCommunities?.some(
+                    community =>
+                        community.type === BgpConst.EXT_COMMUNITY_TYPE.IP &&
+                        community.subType === BgpConst.EXT_COMMUNITY_SUB_TYPE.RT
+                )
         );
         if (!hasTarget)
             attributeErrors.push('SR Policy requires NO_ADVERTISE or an IPv4 address-specific Route Target');
@@ -673,11 +691,11 @@ function parseUpdateMessage(buffer, context) {
             // RFC 9514 §7 requires these attributes for SID advertisements.
             // Report incomplete information without losing the advertised NLRI.
             const tlvs = pathAttributes.find(item => item.valid && item.bgpLs)?.bgpLs || [];
-            if (!tlvs.some(tlv => tlv.type === 1250))
+            if (!tlvs.some(tlv => tlv.type === TLV.ENDPOINT_BEHAVIOR))
                 attributeWarnings.push('BGP-LS: SRv6 SID is missing Endpoint Behavior TLV (1250)');
             if (
-                attr.mpReach.nlri.some(route => route.lsSid && route.protocolId === 7) &&
-                !tlvs.some(tlv => tlv.type === 1251)
+                attr.mpReach.nlri.some(route => route.lsSid && route.protocolId === PROTOCOL.BGP) &&
+                !tlvs.some(tlv => tlv.type === TLV.PEER_NODE_SID)
             )
                 attributeWarnings.push('BGP-LS: SRv6 BGP EPE SID is missing PeerNode SID TLV (1251)');
         }
@@ -1132,7 +1150,7 @@ function parseSrv6ServiceDataSubSubTlvs(buffer, errors) {
             rawValue: value.toString('hex')
         };
 
-        if (type === 1) {
+        if (type === SID_STRUCTURE_SUB_SUB_TLV) {
             if (length !== 6) {
                 errors.push(`SRv6 SID Structure Sub-Sub-TLV length must be 6 octets: ${length}`);
             }
@@ -1164,7 +1182,9 @@ function parseSrv6SidInformationSubTlv(value, errors) {
     const reserved2 = value.length >= 21 ? value[20] : null;
     const subSubTlvBuffer = value.length > 21 ? value.subarray(21) : Buffer.alloc(0);
     const subSubTlvs = parseSrv6ServiceDataSubSubTlvs(subSubTlvBuffer, errors);
-    const sidStructureSubSubTlv = subSubTlvs.find(subSubTlv => subSubTlv.type === 1 && subSubTlv.sidStructure);
+    const sidStructureSubSubTlv = subSubTlvs.find(
+        subSubTlv => subSubTlv.type === SID_STRUCTURE_SUB_SUB_TLV && subSubTlv.sidStructure
+    );
 
     return {
         reserved: value.length >= 1 ? value[0] : null,
@@ -1211,7 +1231,7 @@ function parseSrv6ServiceSubTlvs(buffer, errors) {
             rawValue: value.toString('hex')
         };
 
-        if (type === 1) {
+        if (type === SID_INFORMATION_SUB_TLV) {
             subTlv.sidInformation = parseSrv6SidInformationSubTlv(value, errors);
             sidInfos.push(subTlv.sidInformation);
         }
@@ -1232,7 +1252,14 @@ function parseBgpPrefixSidSrv6ServiceTlv(type, value, errors) {
     }
 
     const serviceTlv = {
-        serviceType: type === 5 ? 'l3' : type === 6 ? 'l2' : type === 4 ? 'vpn' : 'transport',
+        serviceType:
+            type === PREFIX_SID_TLV.SRV6_L3_SERVICE
+                ? 'l3'
+                : type === PREFIX_SID_TLV.SRV6_L2_SERVICE
+                  ? 'l2'
+                  : type === PREFIX_SID_TLV.SRV6_VPN
+                    ? 'vpn'
+                    : 'transport',
         reserved: value.length >= 1 ? value[0] : null,
         subTlvs: [],
         sidInfos: []
@@ -1314,7 +1341,15 @@ function parseBgpPrefixSidAttribute(buffer) {
             rawValue: value.toString('hex')
         };
 
-        if ([1, 3, 5, 6].includes(type) && seenRecognizedTypes.has(type)) {
+        if (
+            [
+                PREFIX_SID_TLV.LABEL_INDEX,
+                PREFIX_SID_TLV.ORIGINATOR_SRGB,
+                PREFIX_SID_TLV.SRV6_L3_SERVICE,
+                PREFIX_SID_TLV.SRV6_L2_SERVICE
+            ].includes(type) &&
+            seenRecognizedTypes.has(type)
+        ) {
             warnings.push(`Duplicate BGP Prefix-SID ${tlv.typeName} TLV ignored`);
             tlv.ignored = true;
             tlvs.push(tlv);
@@ -1323,20 +1358,20 @@ function parseBgpPrefixSidAttribute(buffer) {
         }
 
         switch (type) {
-            case 1:
+            case PREFIX_SID_TLV.LABEL_INDEX:
                 tlv.labelIndex = parseBgpPrefixSidLabelIndexTlv(value, errors);
                 labelIndex = tlv.labelIndex;
                 seenRecognizedTypes.add(type);
                 break;
-            case 3:
+            case PREFIX_SID_TLV.ORIGINATOR_SRGB:
                 tlv.originatorSrgb = parseBgpPrefixSidOriginatorSrgbTlv(value, errors);
                 originatorSrgb = tlv.originatorSrgb;
                 seenRecognizedTypes.add(type);
                 break;
-            case 4:
-            case 5:
-            case 6:
-            case 7:
+            case PREFIX_SID_TLV.SRV6_VPN:
+            case PREFIX_SID_TLV.SRV6_L3_SERVICE:
+            case PREFIX_SID_TLV.SRV6_L2_SERVICE:
+            case PREFIX_SID_TLV.SRV6_TRANSPORT:
                 tlv.srv6Service = parseBgpPrefixSidSrv6ServiceTlv(type, value, errors);
                 srv6Services.push(tlv.srv6Service);
                 seenRecognizedTypes.add(type);

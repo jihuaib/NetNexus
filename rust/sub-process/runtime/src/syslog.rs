@@ -46,6 +46,6 @@ pub(super) async fn serve(loopback: bool) {
             ),
         )
         .with_state(server.clone());
-    netnexus_transport::server::serve(router, server.subscribe()).await;
+    super::serve(router, server.subscribe()).await;
     let _ = server.stop().await;
 }

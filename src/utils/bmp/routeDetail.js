@@ -1,4 +1,10 @@
 import ipaddr from 'ipaddr.js';
+import addressFamilies from '../../../shared/bgpAddressFamilies.json';
+import pathAttributes from '../../../shared/bgpPathAttributes.json';
+import linkState from '../../../shared/bgpLinkState.json';
+import routeTypes from '../../../shared/bgpRouteTypes.json';
+import FLOW from '../../../shared/bgpFlowComponents.json';
+import asPath from '../../../shared/bgpAsPath';
 import {
     BGP_ADDR_FAMILY as AF,
     ADDRESS_FAMILY_NAME,
@@ -11,6 +17,21 @@ import { formatBgpRoutePrefix } from '../bgp/routePrefix';
 import communityParser from '../../../shared/bgpCommunityParser';
 import mvpnKey from '../../../shared/bgpMvpnKey';
 
+const { BGP_AFI_TYPE, BGP_SAFI_TYPE } = addressFamilies;
+const { ATTRIBUTE: ATTR, FLAGS, AS_TRANS } = pathAttributes;
+const { BGP_AS_PATH_TYPE: AS_PATH } = asPath;
+const { EVPN, MVPN } = routeTypes;
+const { TLV, NLRI } = linkState;
+const PMSI_INGRESS_REPLICATION = 6;
+const IPV4_BYTES = 4;
+const IPV6_BYTES = 16;
+const UINT32_MAX = 0xffffffff;
+const UINT32_BYTES = 4;
+const COMMUNITY_COMPONENT_BASE = 65536;
+const LARGE_COMMUNITY_WORDS = 3;
+const LARGE_COMMUNITY_BYTES = UINT32_BYTES * LARGE_COMMUNITY_WORDS;
+const MS_PER_SECOND = 1000;
+const US_PER_MS = 1000;
 const { parseStandardCommunity, parseExtendedCommunity } = communityParser;
 
 const FIELD_LABELS = {
@@ -100,28 +121,28 @@ const FIELD_LABELS = {
 };
 
 const ATTRIBUTE_NAMES = {
-    1: 'ORIGIN',
-    2: 'AS_PATH',
-    3: 'NEXT_HOP',
-    4: 'MULTI_EXIT_DISC',
-    5: 'LOCAL_PREF',
-    6: 'ATOMIC_AGGREGATE',
-    7: 'AGGREGATOR',
-    8: 'COMMUNITIES',
-    9: 'ORIGINATOR_ID',
-    10: 'CLUSTER_LIST',
-    14: 'MP_REACH_NLRI',
-    15: 'MP_UNREACH_NLRI',
-    16: 'EXTENDED_COMMUNITIES',
-    17: 'AS4_PATH',
-    18: 'AS4_AGGREGATOR',
-    22: 'PMSI_TUNNEL',
-    23: 'TUNNEL_ENCAPSULATION',
-    25: 'IPV6_EXTENDED_COMMUNITIES',
-    29: 'BGP_LS',
-    32: 'LARGE_COMMUNITIES',
-    35: 'OTC',
-    40: 'PREFIX_SID'
+    [ATTR.ORIGIN]: 'ORIGIN',
+    [ATTR.AS_PATH]: 'AS_PATH',
+    [ATTR.NEXT_HOP]: 'NEXT_HOP',
+    [ATTR.MED]: 'MULTI_EXIT_DISC',
+    [ATTR.LOCAL_PREF]: 'LOCAL_PREF',
+    [ATTR.ATOMIC_AGGREGATE]: 'ATOMIC_AGGREGATE',
+    [ATTR.AGGREGATOR]: 'AGGREGATOR',
+    [ATTR.COMMUNITY]: 'COMMUNITIES',
+    [ATTR.ORIGINATOR_ID]: 'ORIGINATOR_ID',
+    [ATTR.CLUSTER_LIST]: 'CLUSTER_LIST',
+    [ATTR.MP_REACH_NLRI]: 'MP_REACH_NLRI',
+    [ATTR.MP_UNREACH_NLRI]: 'MP_UNREACH_NLRI',
+    [ATTR.EXTENDED_COMMUNITIES]: 'EXTENDED_COMMUNITIES',
+    [ATTR.AS4_PATH]: 'AS4_PATH',
+    [ATTR.AS4_AGGREGATOR]: 'AS4_AGGREGATOR',
+    [ATTR.PMSI_TUNNEL]: 'PMSI_TUNNEL',
+    [ATTR.TUNNEL_ENCAPSULATION]: 'TUNNEL_ENCAPSULATION',
+    [ATTR.IPV6_EXTENDED_COMMUNITIES]: 'IPV6_EXTENDED_COMMUNITIES',
+    [ATTR.BGP_LS]: 'BGP_LS',
+    [ATTR.LARGE_COMMUNITIES]: 'LARGE_COMMUNITIES',
+    [ATTR.PATH_OTC]: 'OTC',
+    [ATTR.PREFIX_SID]: 'PREFIX_SID'
 };
 
 const ATTRIBUTE_KEYS = new Set([
@@ -277,10 +298,10 @@ export function flattenRouteDetailFields(value, prefix = '', group = '') {
             : formatRouteDetailValue(entry);
         if (field.startsWith('pathAttributes[') && leaf === 'flags' && Number.isInteger(entry)) {
             const names = [
-                [0x80, '可选'],
-                [0x40, '可传递'],
-                [0x20, '部分'],
-                [0x10, '扩展长度']
+                [FLAGS.OPTIONAL, '可选'],
+                [FLAGS.TRANSITIVE, '可传递'],
+                [FLAGS.PARTIAL, '部分'],
+                [FLAGS.EXTENDED_LENGTH, '扩展长度']
             ]
                 .filter(([bit]) => (entry & bit) !== 0)
                 .map(([, name]) => name);
@@ -308,9 +329,10 @@ export function buildRouteDetailModel(value) {
     const isRouteAttribute = key =>
         ATTRIBUTE_KEYS.has(key) ||
         (routeFamily(route) === AF.L2VPN_EVPN &&
-            ((key === 'esi' && [2, 5].includes(nlriType)) ||
-                (key === 'flags' && [6, 7, 8].includes(nlriType)) ||
-                (key === 'reserved' && nlriType === 8)));
+            ((key === 'esi' && [EVPN.MAC_IP, EVPN.IP_PREFIX].includes(nlriType)) ||
+                (key === 'flags' &&
+                    [EVPN.SELECTIVE_MULTICAST, EVPN.MEMBERSHIP_REPORT, EVPN.LEAVE_SYNC].includes(nlriType)) ||
+                (key === 'reserved' && nlriType === EVPN.LEAVE_SYNC)));
     for (const [key, entry] of Object.entries(route)) {
         if (key === 'nlriDetail' && entry && typeof entry === 'object') {
             for (const [field, data] of Object.entries(entry)) {
@@ -359,28 +381,28 @@ export function buildRouteDetailModel(value) {
 }
 
 const READABLE_ATTRIBUTE_NAMES = {
-    1: '路由来源',
-    2: 'AS 路径',
-    3: '下一跳',
-    4: '出口优先级（MED）',
-    5: '本地优先级',
-    6: '路由聚合提示',
-    7: '聚合信息',
-    8: '标准 Community',
-    9: '路由发起者',
-    10: '路由反射路径',
-    14: '多协议可达路由',
-    15: '多协议路由撤销',
-    16: '扩展 Community',
-    17: 'AS4 路径',
-    18: '四字节 AS 聚合信息',
-    22: '组播隧道（PMSI）',
-    23: '隧道封装',
-    25: 'IPv6 扩展 Community',
-    29: '链路状态属性（BGP-LS）',
-    32: 'Large Community',
-    35: '仅向客户传播（OTC）',
-    40: '分段路由（Prefix SID）'
+    [ATTR.ORIGIN]: '路由来源',
+    [ATTR.AS_PATH]: 'AS 路径',
+    [ATTR.NEXT_HOP]: '下一跳',
+    [ATTR.MED]: '出口优先级（MED）',
+    [ATTR.LOCAL_PREF]: '本地优先级',
+    [ATTR.ATOMIC_AGGREGATE]: '路由聚合提示',
+    [ATTR.AGGREGATOR]: '聚合信息',
+    [ATTR.COMMUNITY]: '标准 Community',
+    [ATTR.ORIGINATOR_ID]: '路由发起者',
+    [ATTR.CLUSTER_LIST]: '路由反射路径',
+    [ATTR.MP_REACH_NLRI]: '多协议可达路由',
+    [ATTR.MP_UNREACH_NLRI]: '多协议路由撤销',
+    [ATTR.EXTENDED_COMMUNITIES]: '扩展 Community',
+    [ATTR.AS4_PATH]: 'AS4 路径',
+    [ATTR.AS4_AGGREGATOR]: '四字节 AS 聚合信息',
+    [ATTR.PMSI_TUNNEL]: '组播隧道（PMSI）',
+    [ATTR.TUNNEL_ENCAPSULATION]: '隧道封装',
+    [ATTR.IPV6_EXTENDED_COMMUNITIES]: 'IPv6 扩展 Community',
+    [ATTR.BGP_LS]: '链路状态属性（BGP-LS）',
+    [ATTR.LARGE_COMMUNITIES]: 'Large Community',
+    [ATTR.PATH_OTC]: '仅向客户传播（OTC）',
+    [ATTR.PREFIX_SID]: '分段路由（Prefix SID）'
 };
 const BUSINESS_LABELS = {
     ...FIELD_LABELS,
@@ -498,35 +520,35 @@ const HIDDEN_BUSINESS_FIELDS = new Set([
     'tunnelTypes'
 ]);
 const FLOW_COMPONENT_LABELS = {
-    1: '目标地址',
-    2: '源地址',
-    3: 'IP 协议',
-    4: '任一端口',
-    5: '目标端口',
-    6: '源端口',
-    7: 'ICMP 类型',
-    8: 'ICMP 代码',
-    9: 'TCP 标志',
-    10: '报文长度',
-    11: 'DSCP',
-    12: '分片条件',
-    13: 'IPv6 流标签'
+    [FLOW.DST_PREFIX]: '目标地址',
+    [FLOW.SRC_PREFIX]: '源地址',
+    [FLOW.IP_PROTOCOL]: 'IP 协议',
+    [FLOW.PORT]: '任一端口',
+    [FLOW.DST_PORT]: '目标端口',
+    [FLOW.SRC_PORT]: '源端口',
+    [FLOW.ICMP_TYPE]: 'ICMP 类型',
+    [FLOW.ICMP_CODE]: 'ICMP 代码',
+    [FLOW.TCP_FLAGS]: 'TCP 标志',
+    [FLOW.PACKET_LENGTH]: '报文长度',
+    [FLOW.DSCP]: 'DSCP',
+    [FLOW.FRAGMENT]: '分片条件',
+    [FLOW.FLOW_LABEL]: 'IPv6 流标签'
 };
 const LS_DESCRIPTOR_LABELS = {
-    256: '本地节点',
-    257: '远端节点',
-    258: '本地 / 远端链路标识',
-    259: '本地 IPv4 接口',
-    260: '邻居 IPv4 地址',
-    261: '本地 IPv6 接口',
-    262: '邻居 IPv6 地址',
-    263: '多拓扑标识',
-    264: 'OSPF 路由类型',
-    265: '可达前缀',
-    512: '自治系统',
-    513: 'BGP-LS 标识',
-    514: 'OSPF 区域',
-    515: 'IGP 路由器标识'
+    [TLV.LOCAL_NODE]: '本地节点',
+    [TLV.REMOTE_NODE]: '远端节点',
+    [TLV.LINK_IDS]: '本地 / 远端链路标识',
+    [TLV.IPV4_INTERFACE]: '本地 IPv4 接口',
+    [TLV.IPV4_NEIGHBOR]: '邻居 IPv4 地址',
+    [TLV.IPV6_INTERFACE]: '本地 IPv6 接口',
+    [TLV.IPV6_NEIGHBOR]: '邻居 IPv6 地址',
+    [TLV.MULTI_TOPOLOGY]: '多拓扑标识',
+    [TLV.OSPF_ROUTE_TYPE]: 'OSPF 路由类型',
+    [TLV.IP_REACHABILITY]: '可达前缀',
+    [TLV.AUTONOMOUS_SYSTEM]: '自治系统',
+    [TLV.BGP_LS_ID]: 'BGP-LS 标识',
+    [TLV.OSPF_AREA_ID]: 'OSPF 区域',
+    [TLV.IGP_ROUTER_ID]: 'IGP 路由器标识'
 };
 const ORIGIN_LABELS = {
     0: 'IGP（本 AS 内部起源）',
@@ -538,13 +560,13 @@ const ORIGIN_LABELS = {
 };
 // RFC 6514 MCAST-VPN route types; route bodies can remain opaque in old DTOs.
 const MVPN_ROUTE_NAMES = {
-    1: 'AS 内组播自动发现（I-PMSI）',
-    2: '跨 AS 组播自动发现（I-PMSI）',
-    3: '选择性组播自动发现（S-PMSI）',
-    4: '叶节点自动发现',
-    5: '活跃组播源通告',
-    6: '共享组播树加入',
-    7: '源组播树加入'
+    [MVPN.INTRA_AS_I_PMSI_AD]: 'AS 内组播自动发现（I-PMSI）',
+    [MVPN.INTER_AS_I_PMSI_AD]: '跨 AS 组播自动发现（I-PMSI）',
+    [MVPN.S_PMSI_AD]: '选择性组播自动发现（S-PMSI）',
+    [MVPN.LEAF_AD]: '叶节点自动发现',
+    [MVPN.SOURCE_ACTIVE_AD]: '活跃组播源通告',
+    [MVPN.SHARED_TREE_JOIN]: '共享组播树加入',
+    [MVPN.SOURCE_TREE_JOIN]: '源组播树加入'
 };
 const hasReadableValue = value => value !== undefined && value !== null && value !== '';
 const readableScalar = value => (typeof value === 'boolean' ? (value ? '是' : '否') : String(value));
@@ -648,13 +670,13 @@ export function formatReadableAsPath(segments) {
         .map(segment => {
             const values = (Array.isArray(segment.asNumbers) ? segment.asNumbers : []).map(readableScalar);
             switch (Number(segment.type)) {
-                case 1:
+                case AS_PATH.AS_SET:
                     return `{${values.join(', ')}}`;
-                case 2:
+                case AS_PATH.AS_SEQUENCE:
                     return values.join(' → ');
-                case 3:
+                case AS_PATH.AS_CONFED_SEQUENCE:
                     return `(${values.join(' → ')})`;
-                case 4:
+                case AS_PATH.AS_CONFED_SET:
                     return `[${values.join(', ')}]`;
                 default:
                     return values.join(', ');
@@ -667,27 +689,33 @@ function communityText(entry) {
     if (entry === null || entry === undefined) return '';
     const raw = typeof entry === 'object' ? (entry.formatted ?? entry.value) : entry;
     if (!hasReadableValue(raw) || !['number', 'string'].includes(typeof raw)) return '';
-    if (typeof raw === 'number' && (!Number.isInteger(raw) || raw < 0 || raw > 0xffffffff)) return '';
+    if (typeof raw === 'number' && (!Number.isInteger(raw) || raw < 0 || raw > UINT32_MAX)) return '';
     try {
         const community = parseStandardCommunity(raw);
         return community.name ? `${community.display}（${community.description}）` : community.formatted;
     } catch (_error) {
-        return typeof raw === 'number' ? `${Math.floor(raw / 65536)}:${raw % 65536}` : String(raw);
+        return typeof raw === 'number'
+            ? `${Math.floor(raw / COMMUNITY_COMPONENT_BASE)}:${raw % COMMUNITY_COMPONENT_BASE}`
+            : String(raw);
     }
 }
 
 function ipv4Words(raw, single = false) {
     const bytes = hexBytes(raw);
-    if (!bytes || !bytes.length || bytes.length % 4 || (single && bytes.length !== 4)) return [];
-    return Array.from({ length: bytes.length / 4 }, (_, index) => bytes.slice(index * 4, index * 4 + 4).join('.'));
+    if (!bytes || !bytes.length || bytes.length % IPV4_BYTES || (single && bytes.length !== IPV4_BYTES)) return [];
+    return Array.from({ length: bytes.length / IPV4_BYTES }, (_, index) =>
+        bytes.slice(index * IPV4_BYTES, (index + 1) * IPV4_BYTES).join('.')
+    );
 }
 
 function largeCommunityWords(raw) {
     // RFC 8092: each value is three unsigned, network-order 32-bit words.
     const bytes = hexBytes(raw);
-    if (!bytes || !bytes.length || bytes.length % 12) return [];
-    return Array.from({ length: bytes.length / 12 }, (_, index) =>
-        [0, 4, 8].map(offset => unsignedBytes(bytes, index * 12 + offset, 4)).join(':')
+    if (!bytes || !bytes.length || bytes.length % LARGE_COMMUNITY_BYTES) return [];
+    return Array.from({ length: bytes.length / LARGE_COMMUNITY_BYTES }, (_, index) =>
+        Array.from({ length: LARGE_COMMUNITY_WORDS }, (_, word) =>
+            unsignedBytes(bytes, index * LARGE_COMMUNITY_BYTES + word * UINT32_BYTES, UINT32_BYTES)
+        ).join(':')
     );
 }
 
@@ -699,7 +727,7 @@ function largeCommunityText(entry) {
             : String(entry);
     return typeof value === 'string' &&
         /^\d+:\d+:\d+$/u.test(value) &&
-        value.split(':').every(part => Number(part) <= 0xffffffff)
+        value.split(':').every(part => Number(part) <= UINT32_MAX)
         ? value
         : '';
 }
@@ -919,19 +947,20 @@ export function readableAttributeCards(attribute, index, route = {}) {
     if (attribute.rawValueHex !== undefined) group.raw = attribute.rawValueHex;
     const bytes = hexBytes(attribute.rawValueHex || '');
     switch (type) {
-        case 1: {
+        case ATTR.ORIGIN: {
             const origin = attribute.origin ?? (bytes?.length === 1 ? bytes[0] : null);
             group.description = '说明这条路由最初如何进入 BGP。';
             addItem(group, '起源', ORIGIN_LABELS[origin] || `未知起源（${origin ?? '未解析'}）`);
             break;
         }
-        case 2:
-        case 17: {
+        case ATTR.AS_PATH:
+        case ATTR.AS4_PATH: {
             group.description =
-                type === 17
+                type === ATTR.AS4_PATH
                     ? '补充四字节 AS 号，用于还原有效 AS 路径。'
                     : '按报文顺序展示经过的自治系统；花括号表示集合，圆括号和方括号表示联邦路径。';
-            const reconstructed = type === 2 && route.as4Path !== undefined && route.asPath !== route.wireAsPath;
+            const reconstructed =
+                type === ATTR.AS_PATH && route.as4Path !== undefined && route.asPath !== route.wireAsPath;
             addItem(
                 group,
                 reconstructed ? '有效路径' : '路径',
@@ -959,39 +988,39 @@ export function readableAttributeCards(attribute, index, route = {}) {
             }
             break;
         }
-        case 3:
+        case ATTR.NEXT_HOP:
             group.description = '用于到达该路由的下一跳地址。';
             addItem(group, '地址', formatReadableNextHop(attribute.nextHop), 'code');
             break;
-        case 4:
+        case ATTR.MED:
             group.description = '向相邻 AS 表达入口偏好；满足比较条件时，数值越小越优先。';
             addItem(group, 'MED', attribute.med ?? unsignedBytes(bytes, 0, 4));
             break;
-        case 5:
+        case ATTR.LOCAL_PREF:
             group.description = '本 AS 内的选路优先级，数值越大越优先。';
             addItem(group, 'Local Preference', attribute.localPref ?? unsignedBytes(bytes, 0, 4));
             break;
-        case 6:
+        case ATTR.ATOMIC_AGGREGATE:
             group.description = '该路由经过聚合，部分原始 AS 路径信息可能已经省略。';
             addItem(group, '聚合标记', '已携带 ATOMIC_AGGREGATE');
             break;
-        case 7:
-        case 18:
+        case ATTR.AGGREGATOR:
+        case ATTR.AS4_AGGREGATOR:
             group.description = '发起路由聚合的自治系统和路由器。';
             addItem(
                 group,
                 '聚合 AS',
-                attribute.aggregatorAs === 23456
+                attribute.aggregatorAs === AS_TRANS
                     ? '23456（AS_TRANS，四字节 AS 占位）'
                     : (attribute.aggregatorAs ?? attribute.aggregator?.as)
             );
             addItem(group, '聚合路由器', attribute.aggregatorIp ?? attribute.aggregator?.ip, 'code');
             break;
-        case 8:
+        case ATTR.COMMUNITY:
             group.description = '用于匹配路由策略；普通数值的具体含义由运营者定义。';
             group.tags = splitLegacyCommunities(attribute.communities).map(communityText).filter(Boolean);
             break;
-        case 9:
+        case ATTR.ORIGINATOR_ID:
             // RFC 4456: ORIGINATOR_ID is exactly one four-byte BGP Identifier.
             group.description = '路由反射时记录的原始 BGP 路由器标识，用于避免反射环路。';
             addItem(
@@ -1001,38 +1030,38 @@ export function readableAttributeCards(attribute, index, route = {}) {
                 'code'
             );
             break;
-        case 10:
+        case ATTR.CLUSTER_LIST:
             group.description = '这条路由经过的路由反射器集群，按收到的顺序展示。';
             addItem(group, 'Cluster List', attribute.clusterList || ipv4Words(attribute.rawValueHex), 'list');
             break;
-        case 14:
-        case 15: {
+        case ATTR.MP_REACH_NLRI:
+        case ATTR.MP_UNREACH_NLRI: {
             const mp = attribute.mpReach || attribute.mpUnreach || {};
             group.description =
-                type === 14
+                type === ATTR.MP_REACH_NLRI
                     ? '该地址族的下一跳信息。当前这条路由的可达信息在 NLRI 分组展示。'
                     : '该地址族携带路由撤销信息。当前这条路由的可达信息在 NLRI 分组展示。';
             addItem(group, '地址族', readableFamily(mp.afi, mp.safi));
             addItem(group, '下一跳', formatReadableNextHop(mp.nextHop), 'code');
             break;
         }
-        case 16:
+        case ATTR.EXTENDED_COMMUNITIES:
             return extendedCommunityCards(attribute, key);
-        case 22: {
+        case ATTR.PMSI_TUNNEL: {
             const pmsi = attribute.pmsiTunnel || {};
             group.description = '组播分发使用的隧道和标签信息。';
             addItem(group, '隧道类型', pmsi.tunnelTypeName);
             addItem(group, '转发标签', labelText(pmsi.label), 'code');
             const endpointBytes = hexBytes(pmsi.tunnelIdentifierHex || '');
             const endpoint =
-                pmsi.tunnelType === 6 && [4, 16].includes(endpointBytes?.length)
+                pmsi.tunnelType === PMSI_INGRESS_REPLICATION && [IPV4_BYTES, IPV6_BYTES].includes(endpointBytes?.length)
                     ? ipaddr.fromByteArray(endpointBytes).toString()
                     : null;
             addItem(group, '隧道端点', endpoint, 'code');
             if (pmsi.tunnelIdentifierHex && !endpoint && group.raw === undefined) group.raw = pmsi.tunnelIdentifierHex;
             break;
         }
-        case 23:
+        case ATTR.TUNNEL_ENCAPSULATION:
             group.description = '该路由支持的隧道封装类型。';
             (attribute.tunnelEncapsulation?.tlvs || []).forEach(tunnel => {
                 addItem(group, '封装', tunnel.tunnelTypeName || `隧道 ${tunnel.tunnelType}`);
@@ -1043,17 +1072,17 @@ export function readableAttributeCards(attribute, index, route = {}) {
                 }
             });
             break;
-        case 32:
+        case ATTR.LARGE_COMMUNITIES:
             group.description = '格式为“管理员:本地值1:本地值2”，三个部分均为四字节数值；本地值由管理员定义。';
             group.tags = attribute.largeCommunities
                 ? splitLegacyCommunities(attribute.largeCommunities).map(largeCommunityText).filter(Boolean)
                 : largeCommunityWords(attribute.rawValueHex);
             break;
-        case 35:
+        case ATTR.PATH_OTC:
             group.description = '记录仅允许沿客户方向传播的路由，帮助检测路由泄漏。';
             addItem(group, '携带该标记的 AS', attribute.otc ?? unsignedBytes(bytes, 0, 4));
             break;
-        case 40:
+        case ATTR.PREFIX_SID:
             group.description = '标签索引、全局标签块和 SRv6 服务信息。';
             prefixSidItems(group, attribute.prefixSid);
             break;
@@ -1072,47 +1101,67 @@ export function readableAttributeCards(attribute, index, route = {}) {
 
 function legacyReadableAttributes(route) {
     const descriptors = [
-        [1, 'origin'],
-        [2, 'asPath'],
-        [3, 'nextHop'],
-        [4, 'med'],
-        [5, 'localPref'],
-        [17, 'as4Path'],
-        [9, 'originatorId'],
-        [10, 'clusterList'],
-        [35, 'otc']
+        [ATTR.ORIGIN, 'origin'],
+        [ATTR.AS_PATH, 'asPath'],
+        [ATTR.NEXT_HOP, 'nextHop'],
+        [ATTR.MED, 'med'],
+        [ATTR.LOCAL_PREF, 'localPref'],
+        [ATTR.AS4_PATH, 'as4Path'],
+        [ATTR.ORIGINATOR_ID, 'originatorId'],
+        [ATTR.CLUSTER_LIST, 'clusterList'],
+        [ATTR.PATH_OTC, 'otc']
     ]
         .filter(([, field]) => hasReadableValue(route[field]))
-        .map(([typeCode, field]) => ({ typeCode, [typeCode === 17 ? 'asPath' : field]: route[field] }));
+        .map(([typeCode, field]) => ({ typeCode, [typeCode === ATTR.AS4_PATH ? 'asPath' : field]: route[field] }));
     const communityValues = splitLegacyCommunities(route.communities);
     const extended = communityValues.filter(entry => typeof entry === 'string' && /^(?:RT|SOO)\s/iu.test(entry));
     const standard = communityValues.filter(entry => !extended.includes(entry));
-    if (standard.length) descriptors.push({ typeCode: 8, communities: standard });
+    if (standard.length) descriptors.push({ typeCode: ATTR.COMMUNITY, communities: standard });
     if (extended.length || route.extendedCommunities?.length)
-        descriptors.push({ typeCode: 16, extCommunities: [...extended, ...(route.extendedCommunities || [])] });
-    if (route.largeCommunities?.length) descriptors.push({ typeCode: 32, largeCommunities: route.largeCommunities });
-    if (route.atomicAggregate) descriptors.push({ typeCode: 6 });
-    if (route.aggregator) descriptors.push({ typeCode: 7, aggregator: route.aggregator });
-    if (route.as4Aggregator) descriptors.push({ typeCode: 18, aggregator: route.as4Aggregator });
+        descriptors.push({
+            typeCode: ATTR.EXTENDED_COMMUNITIES,
+            extCommunities: [...extended, ...(route.extendedCommunities || [])]
+        });
+    if (route.largeCommunities?.length)
+        descriptors.push({ typeCode: ATTR.LARGE_COMMUNITIES, largeCommunities: route.largeCommunities });
+    if (route.atomicAggregate) descriptors.push({ typeCode: ATTR.ATOMIC_AGGREGATE });
+    if (route.aggregator) descriptors.push({ typeCode: ATTR.AGGREGATOR, aggregator: route.aggregator });
+    if (route.as4Aggregator) descriptors.push({ typeCode: ATTR.AS4_AGGREGATOR, aggregator: route.as4Aggregator });
     const pmsiTunnel = route.pmsiTunnel ?? route.nlriDetail?.pmsiTunnel;
-    if (pmsiTunnel) descriptors.push({ typeCode: 22, pmsiTunnel });
+    if (pmsiTunnel) descriptors.push({ typeCode: ATTR.PMSI_TUNNEL, pmsiTunnel });
     const srv6Services = route.nlriDetail?.srv6Services;
     const prefixSid = srv6Services?.length && typeof route.prefixSid !== 'object' ? { srv6Services } : route.prefixSid;
-    if (hasReadableValue(prefixSid)) descriptors.push({ typeCode: 40, prefixSid });
-    if (route.tunnelEncapsulation) descriptors.push({ typeCode: 23, tunnelEncapsulation: route.tunnelEncapsulation });
+    if (hasReadableValue(prefixSid)) descriptors.push({ typeCode: ATTR.PREFIX_SID, prefixSid });
+    if (route.tunnelEncapsulation)
+        descriptors.push({ typeCode: ATTR.TUNNEL_ENCAPSULATION, tunnelEncapsulation: route.tunnelEncapsulation });
     return descriptors.flatMap((descriptor, index) => readableAttributeCards(descriptor, index, route));
 }
+
+const IP_SUBFAMILY_NAMES = {
+    [BGP_SAFI_TYPE.SAFI_UNICAST]: '单播',
+    [BGP_SAFI_TYPE.SAFI_MULTICAST]: '组播',
+    [BGP_SAFI_TYPE.SAFI_LABEL_UNICAST]: '标签单播',
+    [BGP_SAFI_TYPE.SAFI_MVPN]: '组播 VPN（MVPN）',
+    [BGP_SAFI_TYPE.SAFI_VPN_MULTICAST]: 'VPN 组播',
+    [BGP_SAFI_TYPE.SAFI_SR_POLICY]: 'SR Policy',
+    [BGP_SAFI_TYPE.SAFI_RTC]: '路由目标约束',
+    [BGP_SAFI_TYPE.SAFI_FLOW_SPEC]: 'FlowSpec',
+    [BGP_SAFI_TYPE.SAFI_VPN_FLOW_SPEC]: 'VPN FlowSpec',
+    [BGP_SAFI_TYPE.SAFI_QP]: 'QP'
+};
 
 function readableFamily(afi, safi, fallback = '') {
     const family = Number(afi);
     const subfamily = Number(safi);
-    if (family === 25 && subfamily === 70) return 'EVPN（以太网 VPN）';
-    if (family === 25 && subfamily === 65) return 'VPLS';
-    if (family === 16388) return subfamily === 72 ? 'BGP-LS VPN（链路状态 VPN）' : 'BGP-LS（链路状态）';
-    const ip = family === 1 ? 'IPv4' : family === 2 ? 'IPv6' : '';
+    if (family === BGP_AFI_TYPE.AFI_L2VPN && subfamily === BGP_SAFI_TYPE.SAFI_EVPN) return 'EVPN（以太网 VPN）';
+    if (family === BGP_AFI_TYPE.AFI_L2VPN && subfamily === BGP_SAFI_TYPE.SAFI_VPLS) return 'VPLS';
+    if (family === BGP_AFI_TYPE.AFI_BGP_LS)
+        return subfamily === BGP_SAFI_TYPE.SAFI_BGP_LS_VPN ? 'BGP-LS VPN（链路状态 VPN）' : 'BGP-LS（链路状态）';
+    const ip = family === BGP_AFI_TYPE.AFI_IPV4 ? 'IPv4' : family === BGP_AFI_TYPE.AFI_IPV6 ? 'IPv6' : '';
     if (ip) {
-        if (subfamily === 128) return family === 1 ? 'VPNv4（IPv4 VPN）' : 'VPNv6（IPv6 VPN）';
-        return `${ip} ${{ 1: '单播', 2: '组播', 4: '标签单播', 5: '组播 VPN（MVPN）', 129: 'VPN 组播', 73: 'SR Policy', 132: '路由目标约束', 133: 'FlowSpec', 134: 'VPN FlowSpec', 241: 'QP' }[subfamily] || '路由'}`;
+        if (subfamily === BGP_SAFI_TYPE.SAFI_VPN)
+            return family === BGP_AFI_TYPE.AFI_IPV4 ? 'VPNv4（IPv4 VPN）' : 'VPNv6（IPv6 VPN）';
+        return `${ip} ${IP_SUBFAMILY_NAMES[subfamily] || '路由'}`;
     }
     return fallback || '未识别的地址族';
 }
@@ -1126,17 +1175,17 @@ function readableLsDescriptorValue(descriptor) {
     const isIp = family =>
         value.includes(family === 'ipv4' ? '.' : ':') && ipaddr.isValid(value) && ipaddr.parse(value).kind() === family;
     switch (type) {
-        case 512:
-        case 513:
+        case TLV.AUTONOMOUS_SYSTEM:
+        case TLV.BGP_LS_ID:
             return hasLength(4) && /^\d+$/u.test(value) ? value : '';
-        case 514:
-        case 259:
-        case 260:
+        case TLV.OSPF_AREA_ID:
+        case TLV.IPV4_INTERFACE:
+        case TLV.IPV4_NEIGHBOR:
             return hasLength(4) && isIp('ipv4') ? value : '';
-        case 261:
-        case 262:
+        case TLV.IPV6_INTERFACE:
+        case TLV.IPV6_NEIGHBOR:
             return hasLength(16) && isIp('ipv6') ? value : '';
-        case 515:
+        case TLV.IGP_ROUTER_ID:
             if ((length === null || length === 4) && isIp('ipv4')) return value;
             // IS-IS system IDs and pseudonode IDs are meaningful IGP identifiers, not opaque TLV payloads.
             return [12, 14, 16].includes(value.length) &&
@@ -1144,13 +1193,13 @@ function readableLsDescriptorValue(descriptor) {
                 (length === null || length * 2 === value.length)
                 ? value
                 : '';
-        case 258:
+        case TLV.LINK_IDS:
             return hasLength(8) && /^\d+->\d+$/u.test(value) ? value : '';
-        case 263:
+        case TLV.MULTI_TOPOLOGY:
             return hasLength(2) && /^\d+$/u.test(value) ? value : '';
-        case 264:
+        case TLV.OSPF_ROUTE_TYPE:
             return hasLength(1) && /^\d+$/u.test(value) ? value : '';
-        case 265: {
+        case TLV.IP_REACHABILITY: {
             const match = /^(.*)\/(\d+)$/u.exec(value);
             if (!match || !ipaddr.isValid(match[1])) return '';
             const bits = ipaddr.parse(match[1]).kind() === 'ipv6' ? 128 : 32;
@@ -1173,7 +1222,7 @@ function lsDescriptorItems(group, descriptors, parent = '') {
                 group,
                 title,
                 parsed || `类型 ${descriptor.type ?? '未知'}：尚未解析`,
-                Number(descriptor.type) === 515 ? 'code' : 'text'
+                Number(descriptor.type) === TLV.IGP_ROUTER_ID ? 'code' : 'text'
             );
         }
     });
@@ -1182,7 +1231,7 @@ function lsDescriptorItems(group, descriptors, parent = '') {
 function flowCondition(component) {
     if (!component || typeof component !== 'object') return '';
     if (
-        [1, 2].includes(Number(component.type)) &&
+        [FLOW.DST_PREFIX, FLOW.SRC_PREFIX].includes(Number(component.type)) &&
         typeof component.prefix === 'string' &&
         ipaddr.isValid(component.prefix) &&
         Number.isInteger(component.length)
@@ -1206,7 +1255,9 @@ function flowCondition(component) {
                 .replace(/true/gu, '任意值')
                 .replace(/false/gu, '无匹配');
             const protocol =
-                component.type === 3 ? { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 58: 'ICMPv6' }[operation.value] : '';
+                component.type === FLOW.IP_PROTOCOL
+                    ? { 1: 'ICMP', 6: 'TCP', 17: 'UDP', 58: 'ICMPv6' }[operation.value]
+                    : '';
             return `${op} ${operation.value}${protocol ? `（${protocol}）` : ''}`;
         })
         .join(' 或 ')
@@ -1218,38 +1269,43 @@ export function formatReadableRouteIdentity(value) {
     const nlri = route.nlriDetail || {};
     const afi = Number(route.afi);
     const safi = Number(route.safi);
-    if (afi === 25 && safi === 70) {
+    if (afi === BGP_AFI_TYPE.AFI_L2VPN && safi === BGP_SAFI_TYPE.SAFI_EVPN) {
         const type = Number(nlri.routeType ?? route.routeType);
         const names = {
-            1: '以太网自动发现',
-            2: 'MAC/IP',
-            3: '组播成员',
-            4: '以太网段',
-            5: 'IP 前缀',
-            6: '选择性组播',
-            7: '组播成员同步',
-            8: '组播离开同步',
-            9: '区域组播',
-            10: 'S-PMSI',
-            11: '叶节点自动发现'
+            [EVPN.AUTO_DISCOVERY]: '以太网自动发现',
+            [EVPN.MAC_IP]: 'MAC/IP',
+            [EVPN.INCLUSIVE_MULTICAST]: '组播成员',
+            [EVPN.ETHERNET_SEGMENT]: '以太网段',
+            [EVPN.IP_PREFIX]: 'IP 前缀',
+            [EVPN.SELECTIVE_MULTICAST]: '选择性组播',
+            [EVPN.MEMBERSHIP_REPORT]: '组播成员同步',
+            [EVPN.LEAVE_SYNC]: '组播离开同步',
+            [EVPN.PER_REGION_I_PMSI_AD]: '区域组播',
+            [EVPN.S_PMSI_AD]: 'S-PMSI',
+            [EVPN.LEAF_AD]: '叶节点自动发现'
         };
         const parts =
-            type === 2
+            type === EVPN.MAC_IP
                 ? [nlri.macAddress, nlri.ipAddress]
-                : type === 5
+                : type === EVPN.IP_PREFIX
                   ? [nlri.ipPrefix && `${nlri.ipPrefix}/${nlri.prefixLength}`]
                   : [nlri.originatingRouterIp || nlri.originatorRouterIp, nlri.groupAddress];
         if (!parts.some(hasReadableValue))
-            parts.push(([1, 4, 7, 8].includes(type) && nlri.esi) || undefined, nlri.regionId);
+            parts.push(
+                ([EVPN.AUTO_DISCOVERY, EVPN.ETHERNET_SEGMENT, EVPN.MEMBERSHIP_REPORT, EVPN.LEAVE_SYNC].includes(type) &&
+                    nlri.esi) ||
+                    undefined,
+                nlri.regionId
+            );
         return {
             title: names[type] ? `EVPN ${names[type]} 路由` : 'EVPN 路由',
             summary: parts.filter(hasReadableValue).join(' · ')
         };
     }
-    if ([133, 134].includes(safi)) {
+    if ([BGP_SAFI_TYPE.SAFI_FLOW_SPEC, BGP_SAFI_TYPE.SAFI_VPN_FLOW_SPEC].includes(safi)) {
         const components = Array.isArray(nlri.components) ? nlri.components : [];
         return {
-            title: `${afi === 2 ? 'IPv6' : 'IPv4'} FlowSpec 路由`,
+            title: `${afi === BGP_AFI_TYPE.AFI_IPV6 ? 'IPv6' : 'IPv4'} FlowSpec 路由`,
             summary: components
                 .slice(0, 3)
                 .map(component => {
@@ -1260,24 +1316,31 @@ export function formatReadableRouteIdentity(value) {
                 .join(' · ')
         };
     }
-    if (afi === 16388) {
+    if (afi === BGP_AFI_TYPE.AFI_BGP_LS) {
         const descriptors = Array.isArray(nlri.descriptors) ? nlri.descriptors : [];
         const nodeId = type =>
             descriptors
                 .find(descriptor => Number(descriptor.type) === type)
-                ?.children?.find(descriptor => Number(descriptor.type) === 515);
+                ?.children?.find(descriptor => Number(descriptor.type) === TLV.IGP_ROUTER_ID);
         const endpoints = [nodeId(256), nodeId(257)]
             .map(readableLsDescriptorValue)
             .filter(hasReadableValue)
             .join(' → ');
-        const reachability = readableLsDescriptorValue(descriptors.find(descriptor => Number(descriptor.type) === 265));
-        const objectName = { 1: '节点', 2: '链路', 3: 'IPv4 前缀', 4: 'IPv6 前缀' }[nlri.routeType];
+        const reachability = readableLsDescriptorValue(
+            descriptors.find(descriptor => Number(descriptor.type) === TLV.IP_REACHABILITY)
+        );
+        const objectName = {
+            [NLRI.NODE]: '节点',
+            [NLRI.LINK]: '链路',
+            [NLRI.IPV4_PREFIX]: 'IPv4 前缀',
+            [NLRI.IPV6_PREFIX]: 'IPv6 前缀'
+        }[nlri.routeType];
         return {
             title: objectName ? `BGP-LS ${objectName}路由` : 'BGP-LS 路由',
             summary: [nlri.protocol, reachability || endpoints].filter(hasReadableValue).join(' · ')
         };
     }
-    if (safi === 5)
+    if (safi === BGP_SAFI_TYPE.SAFI_MVPN)
         return {
             title: '组播 VPN 路由',
             summary: MVPN_ROUTE_NAMES[nlri.routeType ?? route.routeType] || nlri.routeTypeName || ''
@@ -1292,36 +1355,36 @@ const routeFamily = route =>
 // Route Type and RD scope these fields. Received and generated EVPN routes use
 // different property names for the Type 5 IP prefix.
 const evpnPrefixFields = {
-    1: ['esi', 'ethernetTagId'],
-    2: ['ethernetTagId', 'macAddress', 'ipAddress'],
-    3: ['ethernetTagId', 'originatingRouterIp'],
-    4: ['esi', 'originatingRouterIp'],
-    5: ['ethernetTagId', 'ipPrefix'],
-    6: ['ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
-    7: ['esi', 'ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
-    8: ['esi', 'ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
-    9: ['ethernetTagId', 'regionId'],
-    10: ['ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
-    11: ['routeKeyPrefix', 'originatorRouterIp']
+    [EVPN.AUTO_DISCOVERY]: ['esi', 'ethernetTagId'],
+    [EVPN.MAC_IP]: ['ethernetTagId', 'macAddress', 'ipAddress'],
+    [EVPN.INCLUSIVE_MULTICAST]: ['ethernetTagId', 'originatingRouterIp'],
+    [EVPN.ETHERNET_SEGMENT]: ['esi', 'originatingRouterIp'],
+    [EVPN.IP_PREFIX]: ['ethernetTagId', 'ipPrefix'],
+    [EVPN.SELECTIVE_MULTICAST]: ['ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
+    [EVPN.MEMBERSHIP_REPORT]: ['esi', 'ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
+    [EVPN.LEAVE_SYNC]: ['esi', 'ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
+    [EVPN.PER_REGION_I_PMSI_AD]: ['ethernetTagId', 'regionId'],
+    [EVPN.S_PMSI_AD]: ['ethernetTagId', 'sourceAddress', 'groupAddress', 'originatorRouterIp'],
+    [EVPN.LEAF_AD]: ['routeKeyPrefix', 'originatorRouterIp']
 };
 const mvpnPrefixFields = {
-    1: ['originatingRouterIp'],
-    2: ['sourceAs'],
-    3: ['sourceIp', 'groupIp', 'originatingRouterIp'],
-    4: ['leafRouteKey', 'originatingRouterIp'],
-    5: ['sourceIp', 'groupIp'],
-    6: ['sourceAs', 'sourceIp', 'groupIp'],
-    7: ['sourceAs', 'sourceIp', 'groupIp']
+    [MVPN.INTRA_AS_I_PMSI_AD]: ['originatingRouterIp'],
+    [MVPN.INTER_AS_I_PMSI_AD]: ['sourceAs'],
+    [MVPN.S_PMSI_AD]: ['sourceIp', 'groupIp', 'originatingRouterIp'],
+    [MVPN.LEAF_AD]: ['leafRouteKey', 'originatingRouterIp'],
+    [MVPN.SOURCE_ACTIVE_AD]: ['sourceIp', 'groupIp'],
+    [MVPN.SHARED_TREE_JOIN]: ['sourceAs', 'sourceIp', 'groupIp'],
+    [MVPN.SOURCE_TREE_JOIN]: ['sourceAs', 'sourceIp', 'groupIp']
 };
 
 function getRouteFields(route, family) {
     const nlri = route.nlriDetail || route;
     if (![AF.IPV4_MVPN, AF.IPV6_MVPN].includes(family)) return nlri;
-    const afi = family === AF.IPV6_MVPN ? 2 : 1;
+    const afi = family === AF.IPV6_MVPN ? BGP_AFI_TYPE.AFI_IPV6 : BGP_AFI_TYPE.AFI_IPV4;
     const decoded = nlri.mvpnKey ?? mvpnKey.decodeMvpnKey(Number(nlri.routeType), nlri.rawNlri ?? route.rawNlri, afi);
     if (decoded) return { ...nlri, ...decoded };
     const leaf = nlri.leafRouteKey;
-    if (Number(nlri.routeType) === 4 && typeof leaf === 'string' && !nlri.leafRoute) {
+    if (Number(nlri.routeType) === MVPN.LEAF_AD && typeof leaf === 'string' && !nlri.leafRoute) {
         const leafRoute = mvpnKey.decodeMvpnKey(parseInt(leaf.slice(0, 2), 16), leaf.slice(4), afi);
         if (leafRoute) return { ...nlri, leafRoute, rd: leafRoute.rd };
     }
@@ -1355,12 +1418,20 @@ export function getRoutePrefixFields(route, routeTypeLabel) {
         if (key === 'routeType')
             value = routeTypeLabel || nlri.routeTypeName || (Number.isInteger(type) ? `Type ${type}` : null);
         if (family === AF.IPV4_MDT) label = key === 'groupIp' ? 'MDT Group' : 'PE Address';
-        if (key === 'sourceIp' && type === 6) label = 'C-RP 地址';
+        if (key === 'sourceIp' && type === MVPN.SHARED_TREE_JOIN) label = 'C-RP 地址';
         if (key === 'leafRouteKey' && nlri.leafRoute)
-            value = formatRouteDetailPrefix({ ...nlri.leafRoute, afi: family === AF.IPV6_MVPN ? 2 : 1, safi: 5 });
+            value = formatRouteDetailPrefix({
+                ...nlri.leafRoute,
+                afi: family === AF.IPV6_MVPN ? BGP_AFI_TYPE.AFI_IPV6 : BGP_AFI_TYPE.AFI_IPV4,
+                safi: BGP_SAFI_TYPE.SAFI_MVPN
+            });
         if (key === 'routeKeyPrefix')
             value = nlri.routeKeyPrefix
-                ? formatRouteDetailPrefix({ afi: 25, safi: 70, ip: nlri.routeKeyPrefix })
+                ? formatRouteDetailPrefix({
+                      afi: BGP_AFI_TYPE.AFI_L2VPN,
+                      safi: BGP_SAFI_TYPE.SAFI_EVPN,
+                      ip: nlri.routeKeyPrefix
+                  })
                 : nlri.routeKeyHex;
         if (key === 'ipPrefix') {
             const ip = nlri.ipPrefix ?? nlri.ip;
@@ -1383,7 +1454,7 @@ export function getRouteSupplementalCards(route) {
     const vpn =
         [AF.VPNV4, AF.VPNV6, AF.L2VPN_EVPN, AF.IPV4_MDT, AF.IPV4_MVPN, AF.IPV6_MVPN, AF.LINK_STATE_VPN].includes(
             family
-        ) || [129, 134].includes(Number(route.safi));
+        ) || [BGP_SAFI_TYPE.SAFI_VPN_MULTICAST, BGP_SAFI_TYPE.SAFI_VPN_FLOW_SPEC].includes(Number(route.safi));
     if (vpn || rd !== '0:0') addItem(rdCard, 'RD', rd, 'code');
     const extra = card('route-data', '路由附带字段');
     const labels = nlri.labels ?? route.labels;
@@ -1395,10 +1466,11 @@ export function getRouteSupplementalCards(route) {
         addItem(extra, 'VNI 2', nlri.vni2);
     }
     if (family === AF.L2VPN_EVPN) {
-        if ([2, 5].includes(type)) addItem(extra, friendlyLabel('esi'), nlri.esi, 'code');
-        if (type === 5) addItem(extra, friendlyLabel('gatewayIp'), nlri.gatewayIp, 'code');
-        if ([6, 7, 8].includes(type)) addItem(extra, 'Flags', nlri.flags);
-        if (type === 8) {
+        if ([EVPN.MAC_IP, EVPN.IP_PREFIX].includes(type)) addItem(extra, friendlyLabel('esi'), nlri.esi, 'code');
+        if (type === EVPN.IP_PREFIX) addItem(extra, friendlyLabel('gatewayIp'), nlri.gatewayIp, 'code');
+        if ([EVPN.SELECTIVE_MULTICAST, EVPN.MEMBERSHIP_REPORT, EVPN.LEAVE_SYNC].includes(type))
+            addItem(extra, 'Flags', nlri.flags);
+        if (type === EVPN.LEAVE_SYNC) {
             addItem(extra, '保留字段', nlri.reserved);
             addItem(extra, friendlyLabel('maximumResponseTime'), nlri.maximumResponseTime);
         }
@@ -1431,17 +1503,22 @@ function readableNlriCards(route, prefix) {
     const family = routeFamily(route);
     addItem(group, '地址族', readableFamily(afi, safi, route.addrFamilyType || route.addressFamily));
     if (family === AF.L2VPN_EVPN) group.title = 'EVPN 路由';
-    else if (afi === 16388) {
+    else if (afi === BGP_AFI_TYPE.AFI_BGP_LS) {
         group.title = '链路状态路由';
         addItem(
             group,
             '拓扑对象',
-            { 1: '节点', 2: '链路', 3: 'IPv4 前缀', 4: 'IPv6 前缀' }[nlri.routeType] || nlri.routeTypeName
+            {
+                [NLRI.NODE]: '节点',
+                [NLRI.LINK]: '链路',
+                [NLRI.IPV4_PREFIX]: 'IPv4 前缀',
+                [NLRI.IPV6_PREFIX]: 'IPv6 前缀'
+            }[nlri.routeType] || nlri.routeTypeName
         );
         addItem(group, 'IGP 协议', nlri.protocol);
         addItem(group, '拓扑标识', nlri.identifier, 'code');
         lsDescriptorItems(group, nlri.descriptors);
-    } else if ([133, 134].includes(safi)) {
+    } else if ([BGP_SAFI_TYPE.SAFI_FLOW_SPEC, BGP_SAFI_TYPE.SAFI_VPN_FLOW_SPEC].includes(safi)) {
         group.title = 'FlowSpec 流量匹配';
         group.description = '以下条件共同描述要匹配的流量；处置动作由相关 Community 和路由策略决定。';
         (nlri.components || []).forEach(component => {
@@ -1453,13 +1530,13 @@ function readableNlriCards(route, prefix) {
                 'code'
             );
         });
-    } else if (safi === 5) group.title = '组播 VPN 路由';
-    else if ([128, 129].includes(safi)) group.title = 'VPN 路由';
+    } else if (safi === BGP_SAFI_TYPE.SAFI_MVPN) group.title = '组播 VPN 路由';
+    else if ([BGP_SAFI_TYPE.SAFI_VPN, BGP_SAFI_TYPE.SAFI_VPN_MULTICAST].includes(safi)) group.title = 'VPN 路由';
     else if (isSrPolicyFamily(family) || isUnreachabilityFamily(family)) group.title = ADDRESS_FAMILY_NAME[family];
 
     for (const { label, value } of getRoutePrefixFields(
         route,
-        safi === 5 ? MVPN_ROUTE_NAMES[nlri.routeType ?? route.routeType] : undefined
+        safi === BGP_SAFI_TYPE.SAFI_MVPN ? MVPN_ROUTE_NAMES[nlri.routeType ?? route.routeType] : undefined
     ))
         addItem(group, label, value, 'code');
     addItem(group, '前缀', prefix, 'code');
@@ -1488,7 +1565,7 @@ function readableTlvCards(route) {
                     group,
                     '设备时间',
                     formatRouteDetailTimestamp(
-                        Number(decoded.seconds) * 1000 + Number(decoded.microseconds || 0) / 1000
+                        Number(decoded.seconds) * MS_PER_SECOND + Number(decoded.microseconds || 0) / US_PER_MS
                     )
                 );
             addItem(group, '关联路由序号', decoded.indexes);
@@ -1575,7 +1652,7 @@ export function buildReadableRouteDetailModel(value) {
     const prefix =
         formatted !== '-' &&
         route.nlriDetail?.valid !== false &&
-        !(Number(route.afi) === 16388 && /Unknown\s*\(|:type-\d+:0x/iu.test(formatted))
+        !(Number(route.afi) === BGP_AFI_TYPE.AFI_BGP_LS && /Unknown\s*\(|:type-\d+:0x/iu.test(formatted))
             ? formatted
             : '';
     const pathAttributes = Array.isArray(route.pathAttributes)

@@ -6,7 +6,8 @@ export const DHCP_EVT_TYPES = {
 // DHCP子事件类型
 export const DHCP_SUB_EVT_TYPES = {
     DHCP_SUB_EVT_LEASE: 1, // 租约变更（add/remove/update）
-    DHCP_SUB_EVT_LOG: 2 // 日志事件
+    DHCP_SUB_EVT_LOG: 2, // 日志事件
+    SERVER_STATUS: 3
 };
 
 // 默认配置值（DHCPv4）

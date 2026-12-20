@@ -5,7 +5,9 @@
             :description="
                 automaticUpdatesSupported
                     ? '查看当前版本，检查、下载并安装可用更新。'
-                    : 'Linux 使用 GitHub Releases 发布的 .deb 安装包手动更新。'
+                    : session
+                      ? '查看当前版本、更新状态和发布说明。'
+                      : 'Linux 使用 GitHub Releases 发布的 .deb 安装包手动更新。'
             "
         >
             <nn-row class="version-info">
@@ -18,7 +20,7 @@
             </nn-row>
 
             <nn-alert
-                v-if="!automaticUpdatesSupported"
+                v-if="!automaticUpdatesSupported && updatePolicy.message"
                 class="manual-update-notice"
                 type="info"
                 show-icon
@@ -30,32 +32,53 @@
                 :description="
                     automaticUpdatesSupported
                         ? '手动检查版本，发现更新后可下载并重启安装'
-                        : '打开版本发布页下载匹配架构的 .deb 安装包'
+                        : session
+                          ? '打开版本发布页下载适用于当前系统的安装包'
+                          : '打开版本发布页下载匹配架构的 .deb 安装包'
                 "
                 class="update-actions"
             >
                 <template #actions>
                     <nn-space wrap>
                         <nn-button @click="emit('open-changelog', currentVersion)">查看更新日志</nn-button>
+                        <nn-button v-if="loadFailed" type="primary" :loading="pending" @click="refreshDesktopUpdates()">
+                            重新加载
+                        </nn-button>
                         <nn-button
+                            v-else
                             type="primary"
                             :loading="isChecking"
-                            :disabled="!automaticUpdatesSupported || isDownloading"
+                            :disabled="controlsDisabled || isDownloading"
                             @click="checkForUpdates"
                         >
                             检查更新
                         </nn-button>
-                        <nn-button v-if="!automaticUpdatesSupported" type="primary" @click="openReleasesPage">
+                        <nn-button
+                            v-if="!automaticUpdatesSupported && !pending"
+                            type="primary"
+                            @click="openReleasesPage"
+                        >
                             打开 GitHub Releases
+                        </nn-button>
+                        <nn-button v-if="releaseInfo" @click="emit('open-changelog', releaseInfo.version, releaseInfo)">
+                            更新内容
                         </nn-button>
                         <nn-button
                             v-if="updateAvailable && !isDownloading && !updateDownloaded"
+                            :disabled="controlsDisabled"
                             type="default"
                             @click="downloadUpdate"
                         >
                             下载更新
                         </nn-button>
-                        <nn-button v-if="updateDownloaded" type="danger" @click="installUpdate">重启并安装</nn-button>
+                        <nn-button
+                            v-if="updateDownloaded"
+                            :disabled="controlsDisabled"
+                            type="danger"
+                            @click="installUpdate"
+                        >
+                            重启并安装
+                        </nn-button>
                     </nn-space>
                 </template>
             </nn-settings-item>
@@ -66,30 +89,38 @@
             :description="
                 automaticUpdatesSupported
                     ? '自动检查和下载更新，安装仍由用户确认。'
-                    : 'Linux .deb 不启用应用内自动检查、下载或安装。'
+                    : session
+                      ? '当前版本未启用应用内自动更新。'
+                      : 'Linux .deb 不启用应用内自动检查、下载或安装。'
             "
             class="auto-update-settings"
         >
-            <nn-settings-item title="启动时检查更新" description="启用后，应用启动时会自动检查更新" align="center">
+            <nn-settings-item
+                title="启动时检查更新"
+                :description="session && !automaticUpdatesSupported ? '' : '启用后，应用启动时会自动检查更新'"
+                align="center"
+            >
                 <template #actions>
                     <nn-switch
                         v-model:checked="updateSettings.autoCheckOnStartup"
                         aria-label="启动时检查更新"
-                        :disabled="!automaticUpdatesSupported"
+                        :disabled="controlsDisabled"
                         @change="saveAutoUpdateSettings"
                     />
                 </template>
             </nn-settings-item>
             <nn-settings-item
                 title="自动下载更新"
-                description="启用后，发现更新时会自动下载（仍需手动安装）"
+                :description="
+                    session && !automaticUpdatesSupported ? '' : '启用后，发现更新时会自动下载（仍需手动安装）'
+                "
                 align="center"
             >
                 <template #actions>
                     <nn-switch
                         v-model:checked="updateSettings.autoDownload"
                         aria-label="自动下载更新"
-                        :disabled="!automaticUpdatesSupported"
+                        :disabled="controlsDisabled || (!!session && !updateSettings.autoCheckOnStartup)"
                         @change="saveAutoUpdateSettings"
                     />
                 </template>
@@ -99,7 +130,8 @@
 </template>
 
 <script setup>
-    import { computed, ref, onMounted, onActivated, onDeactivated } from 'vue';
+    import { computed, inject, ref, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue';
+    import { updateView } from '../../platform/updates';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
     import { TOOLS_EVENT_PAGE_ID } from '../../const/toolsConst';
@@ -111,26 +143,107 @@
     const emit = defineEmits(['open-changelog']);
 
     // 响应式数据
-    const currentVersion = ref(appVersion);
+    const session = inject('rustSession', null);
+    const currentVersion = ref(session ? session.status.value.version : appVersion);
     const updateAvailable = ref(false);
     const updateDownloaded = ref(false);
+    const releaseInfo = ref(null);
+    const confirming = ref(false);
     const isChecking = ref(false);
     const isDownloading = ref(false);
     const downloadProgress = ref({});
-    const updateStatusText = ref('未检查');
+    const updateStatusText = ref(session ? '正在读取…' : '未检查');
     const updatePolicy = ref({
         platform: '',
         mode: 'automatic',
-        automaticUpdatesSupported: true,
+        automaticUpdatesSupported: !session,
         message: '',
         releasesUrl: ''
     });
     const automaticUpdatesSupported = computed(() => updatePolicy.value.automaticUpdatesSupported !== false);
 
     const updateSettings = ref({
-        autoCheckOnStartup: true,
+        autoCheckOnStartup: !session,
         autoDownload: false
     });
+
+    const DESKTOP_UPDATE_POLL_MS = 1000;
+    const pending = ref(Boolean(session));
+    const loadFailed = ref(false);
+    const controlsDisabled = computed(
+        () =>
+            !automaticUpdatesSupported.value ||
+            pending.value ||
+            loadFailed.value ||
+            Boolean(session && (isChecking.value || isDownloading.value || confirming.value))
+    );
+    let visible = false;
+    let pollTimer;
+    let requestId = 0;
+
+    const displayProgress = progress => {
+        if (!progress || progress.phase === 'idle') return;
+        const state = updateView(progress);
+        updateStatusText.value = state.statusText;
+        isChecking.value = state.checking;
+        isDownloading.value = state.downloading;
+        updateAvailable.value = state.available;
+        updateDownloaded.value = state.downloaded;
+        confirming.value = state.confirming;
+        releaseInfo.value = state.info;
+    };
+    if (session) {
+        watch(session.settings.updateProgress, progress => {
+            displayProgress(progress);
+            if (visible && progress?.phase === 'failed') {
+                notify.error('更新过程中发生错误: ' + progress.statusText);
+            }
+        });
+    }
+
+    // Snapshot on open. Fall back to polling only while the event stream is unavailable.
+    const refreshDesktopUpdates = async action => {
+        if (!visible) return;
+        clearTimeout(pollTimer);
+        const id = ++requestId;
+        pending.value = true;
+        try {
+            const state = await (action ? action() : session.settings.getUpdates());
+            if (id !== requestId) return;
+            loadFailed.value = false;
+            updatePolicy.value = state;
+            updateStatusText.value = state.statusText;
+            isChecking.value = state.busy;
+            displayProgress(session.settings.updateProgress.value);
+            updateSettings.value = {
+                autoCheckOnStartup: state.autoCheckOnStartup,
+                autoDownload: state.autoDownload
+            };
+            if (state.busy && !session.online.value)
+                pollTimer = setTimeout(refreshDesktopUpdates, DESKTOP_UPDATE_POLL_MS);
+        } catch (error) {
+            if (id !== requestId) return;
+            notify.error(error.message || '获取更新状态失败');
+            // Reload the persisted preferences and revision after a rejected change.
+            if (action) return refreshDesktopUpdates();
+            isChecking.value = false;
+            loadFailed.value = true;
+            updateStatusText.value = '读取失败';
+        } finally {
+            if (id === requestId) pending.value = false;
+        }
+    };
+
+    const resumeBackgroundWork = () => {
+        if (session?.status.value?.mode !== 'desktop' || visible) return;
+        visible = true;
+        refreshDesktopUpdates();
+    };
+    const pauseBackgroundWork = () => {
+        visible = false;
+        requestId++;
+        clearTimeout(pollTimer);
+    };
 
     const loadUpdatePolicy = async () => {
         if (!window.updaterApi?.getUpdatePolicy) return;
@@ -163,6 +276,7 @@
 
     // 检查更新
     const checkForUpdates = async () => {
+        if (session) return refreshDesktopUpdates(session.settings.checkForUpdates);
         if (!automaticUpdatesSupported.value) {
             notify.info(updatePolicy.value.message);
             return;
@@ -195,6 +309,7 @@
 
     // 下载更新
     const downloadUpdate = async () => {
+        if (session) return refreshDesktopUpdates(session.settings.downloadUpdate);
         if (!automaticUpdatesSupported.value) {
             notify.info(updatePolicy.value.message);
             return;
@@ -218,6 +333,7 @@
 
     // 安装更新
     const installUpdate = async () => {
+        if (session) return refreshDesktopUpdates(session.settings.requestInstall);
         if (!automaticUpdatesSupported.value) {
             notify.info(updatePolicy.value.message);
             return;
@@ -237,6 +353,10 @@
     };
 
     const openReleasesPage = async () => {
+        if (session) {
+            window.open('https://github.com/jihuaib/NetNexus/releases', '_blank', 'noopener,noreferrer');
+            return;
+        }
         if (!window.updaterApi?.openReleasesPage) {
             notify.warning(updatePolicy.value.message);
             return;
@@ -314,7 +434,11 @@
                 autoDownload: updateSettings.value.autoDownload
             };
 
-            // 这里可以保存到本地设置
+            if (session) {
+                return refreshDesktopUpdates(() =>
+                    session.settings.saveUpdateSettings(settings, updatePolicy.value.revision)
+                );
+            }
             window.commonApi.saveUpdateSettings(settings);
             notify.success('设置已保存');
         } catch (error) {
@@ -338,19 +462,25 @@
     };
 
     onActivated(() => {
+        if (session) return resumeBackgroundWork();
         // 监听更新状态
         EventBus.on('updater:update-status', TOOLS_EVENT_PAGE_ID.PAGE_ID_TOOLS_UPDATE_SETTINGS, handleUpdateStatus);
     });
 
     onDeactivated(() => {
+        if (session) return pauseBackgroundWork();
         EventBus.off('updater:update-status', TOOLS_EVENT_PAGE_ID.PAGE_ID_TOOLS_UPDATE_SETTINGS);
     });
 
     // 组件挂载时初始化
     onMounted(async () => {
+        if (session) return resumeBackgroundWork();
         await loadUpdatePolicy();
         await Promise.all([getCurrentVersion(), loadAutoUpdateSettings()]);
     });
+
+    onBeforeUnmount(pauseBackgroundWork);
+    defineExpose({ pauseBackgroundWork, resumeBackgroundWork });
 </script>
 
 <style scoped>

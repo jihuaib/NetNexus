@@ -8,8 +8,11 @@ use super::process::{Registry, Worker};
 use axum::{extract::Request, http::Method, response::Response};
 use netnexus_contracts::{process::ROUTING_RUNTIME, Kind};
 use netnexus_core::Runtime;
+use netnexus_log::Logger;
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
+
+const TRANSITION_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(super) struct Workers {
     registry: Registry,
@@ -32,9 +35,17 @@ impl Workers {
         directory: &Path,
         syslog_loopback: bool,
         transfer_loopback: bool,
+        services_loopback: bool,
+        logger: Logger,
     ) -> Arc<Self> {
         Arc::new(Self {
-            registry: Registry::for_instance(directory, syslog_loopback, transfer_loopback),
+            registry: Registry::for_instance(
+                directory,
+                syslog_loopback,
+                transfer_loopback,
+                services_loopback,
+                logger,
+            ),
             bgp: routing::Owner::default(),
             bmp: routing::Owner::default(),
         })
@@ -44,15 +55,27 @@ impl Workers {
         self.registry.attach(state);
     }
 
+    pub(super) async fn sync_logging(&self) -> anyhow::Result<()> {
+        self.registry.sync_logging().await
+    }
+
     pub(super) fn get(&self, kind: Kind) -> &Worker {
         self.registry.get(kind)
     }
 
     pub(super) async fn running(&self) -> bool {
         // Socket tools may stay idle after a connection closes.
-        if [Kind::Ftp, Kind::Tftp, Kind::Syslog]
-            .into_iter()
-            .any(|kind| self.get(kind).pid().is_some())
+        if [
+            Kind::Ftp,
+            Kind::Tftp,
+            Kind::Syslog,
+            Kind::Rpki,
+            Kind::Yang,
+            Kind::Grpc,
+        ]
+        .into_iter()
+        .chain(netnexus_core::NetworkProtocol::ALL.map(netnexus_core::NetworkProtocol::kind))
+        .any(|kind| self.get(kind).pid().is_some())
         {
             return true;
         }

@@ -163,7 +163,11 @@
 
                             <nn-form-item v-if="draft.authMethod === 'privateKey'" label="私钥路径" required>
                                 <div class="private-key-picker">
-                                    <nn-input v-model:value="draft.privateKeyPath" placeholder="本机私钥文件绝对路径" />
+                                    <nn-input
+                                        v-model:value="draft.privateKeyPath"
+                                        :readonly="keyUpload"
+                                        :placeholder="keyUpload ? '请选择本机私钥文件' : '本机私钥文件绝对路径'"
+                                    />
                                     <nn-button :loading="privateKeySelecting" @click="selectPrivateKey">
                                         选择文件
                                     </nn-button>
@@ -413,9 +417,11 @@
         unwrapArray
     } from './yangUiUtils';
     import { useYangProfileContext } from './useYangProfileContext';
+    import { usesKeyUpload } from '../../platform/yang';
 
     defineOptions({ name: 'YangConnection' });
 
+    const keyUpload = usesKeyUpload();
     const labelCol = { style: { width: '108px' } };
     const sessionColumns = [
         { title: 'Profile', dataIndex: 'profileName', key: 'profileName', width: 120, ellipsis: true },
@@ -1021,7 +1027,10 @@
             const { data } = await invokeBridge('netconfApi', 'selectPrivateKey');
             if (!profileContextMatches(profileId, requestContextRevision)) return;
             const filePath = typeof data === 'string' ? data : data?.filePath || data?.path || '';
-            if (filePath) draft.value.privateKeyPath = filePath;
+            if (filePath) {
+                draft.value.privateKeyPath = filePath;
+                if (data?.selectionId) draft.value.privateKeySelection = data.selectionId;
+            }
         } catch (error) {
             if (profileContextMatches(profileId, requestContextRevision)) {
                 notify.error(`选择私钥失败：${error.message}`);
@@ -1056,6 +1065,10 @@
             const target = saved.id || clonePlain(saved);
             const { data } = await invokeBridge('netconfApi', 'connect', target);
             if (!profileContextMatches(targetProfileId, targetContextRevision)) return;
+            if (data?.hostKeyFingerprint && !saved.hostKeyFingerprint && !isDirty.value) {
+                saved.hostKeyFingerprint = data.hostKeyFingerprint;
+                applyDraft(saved);
+            }
             session.value = {
                 ...session.value,
                 ...(data || {}),

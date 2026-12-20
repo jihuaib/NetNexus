@@ -1,8 +1,11 @@
 //! Structured fields of multiprotocol routes. The wire key remains lossless
 //! even if descriptors or components are unknown to this version.
-use crate::Nlri;
+use crate::{
+    afi, evpn, flow_spec as flow, link_nlri, link_protocol, link_tlv as ls, safi, Nlri, IPV4_BITS,
+    IPV4_LEN, IPV6_BITS, IPV6_LEN, OCTET_BITS, RD_LEN, SR_POLICY_IPV4_LEN, SR_POLICY_IPV6_LEN,
+};
 use anyhow::{bail, ensure, Result};
-use netnexus_wire::{number, take, word};
+use netnexus_wire::{network::ethernet::MAC_LEN, number, take, word};
 use serde::Serialize;
 use std::{
     fmt::Write,
@@ -29,55 +32,95 @@ pub(super) fn hex(bytes: &[u8], separator: &str) -> String {
 
 pub(super) fn ip(input: &mut &[u8], v6: bool) -> Result<IpAddr> {
     Ok(if v6 {
-        Ipv6Addr::from(number::<16>(input)?).into()
+        Ipv6Addr::from(number::<IPV6_LEN>(input)?).into()
     } else {
-        Ipv4Addr::from(number::<4>(input)?).into()
+        Ipv4Addr::from(number::<IPV4_LEN>(input)?).into()
     })
 }
 
-fn evpn(mut data: &[u8]) -> Result<String> {
+/// EVPN forwarding data alongside the canonical route text. Label words are
+/// left intact because the encapsulation determines whether they carry VNIs.
+pub struct Evpn<'a> {
+    pub prefix: String,
+    pub rd: [u8; RD_LEN],
+    pub esi: String,
+    pub tag: u32,
+    pub gateway: Option<(IpAddr, u8)>,
+    pub labels: &'a [u8],
+}
+
+fn evpn(mut data: &[u8]) -> Result<Evpn<'_>> {
     let [kind, len] = number(&mut data)?;
     ensure!(data.len() == usize::from(len), "invalid EVPN route length");
-    take(&mut data, 8)?; // RD is part of the route identity.
-    let esi = if matches!(kind, 1 | 2 | 4 | 5) {
-        hex(take(&mut data, 10)?, ":")
+    let rd = number(&mut data)?;
+    let esi = if matches!(
+        kind,
+        evpn::AUTO_DISCOVERY | evpn::MAC_IP | evpn::ETHERNET_SEGMENT | evpn::IP_PREFIX
+    ) {
+        hex(take(&mut data, evpn::ESI_LEN)?, ":")
     } else {
         String::new()
     };
-    let tag = if kind != 4 {
+    let tag = if kind != evpn::ETHERNET_SEGMENT {
         u32::from_be_bytes(number(&mut data)?)
     } else {
         0
     };
-    Ok(match kind {
-        1 => format!("evpn:ad:esi={esi}:tag={tag}"),
-        2 => {
-            ensure!(number::<1>(&mut data)? == [48], "invalid MAC length");
-            let mac = hex(take(&mut data, 6)?, ":");
+    let mut gateway = None;
+    let prefix = match kind {
+        evpn::AUTO_DISCOVERY => format!("evpn:ad:esi={esi}:tag={tag}"),
+        evpn::MAC_IP => {
+            ensure!(
+                number::<1>(&mut data)? == [MAC_LEN as u8 * u8::BITS as u8],
+                "invalid MAC length"
+            );
+            let mac = hex(take(&mut data, MAC_LEN)?, ":");
             let [bits] = number(&mut data)?;
-            ensure!(matches!(bits, 0 | 32 | 128), "invalid IP length");
+            ensure!(
+                matches!(bits, evpn::NO_IP_BITS | IPV4_BITS | IPV6_BITS),
+                "invalid IP length"
+            );
             let mut out = format!("evpn:mac-ip:tag={tag}:mac={mac}");
-            if bits != 0 {
-                write!(out, ":ip={}", ip(&mut data, bits == 128)?)?;
+            if bits != evpn::NO_IP_BITS {
+                write!(out, ":ip={}", ip(&mut data, bits == IPV6_BITS)?)?;
             }
             out
         }
-        3 | 4 => {
+        evpn::INCLUSIVE_MULTICAST | evpn::ETHERNET_SEGMENT => {
             let [bits] = number(&mut data)?;
-            ensure!(matches!(bits, 32 | 128), "invalid IP length");
-            let origin = ip(&mut data, bits == 128)?;
-            if kind == 3 {
+            ensure!(matches!(bits, IPV4_BITS | IPV6_BITS), "invalid IP length");
+            let origin = ip(&mut data, bits == IPV6_BITS)?;
+            if kind == evpn::INCLUSIVE_MULTICAST {
                 format!("evpn:imet:tag={tag}:origin={origin}")
             } else {
                 format!("evpn:es:esi={esi}:origin={origin}")
             }
         }
-        5 => {
-            ensure!(matches!(len, 34 | 58), "invalid EVPN IP prefix length");
+        evpn::IP_PREFIX => {
+            ensure!(
+                matches!(len, evpn::IPV4_PREFIX_LEN | evpn::IPV6_PREFIX_LEN),
+                "invalid EVPN IP prefix length"
+            );
             let [bits] = number(&mut data)?;
-            Nlri::ip(ip(&mut data, len == 58)?, bits)?.to_string()
+            let v6 = len == evpn::IPV6_PREFIX_LEN;
+            let network = Nlri::ip(ip(&mut data, v6)?, bits)?;
+            gateway = Some((ip(&mut data, v6)?, bits));
+            network.to_string()
         }
         _ => bail!("unsupported EVPN route"),
+    };
+    let labels = if matches!(kind, evpn::AUTO_DISCOVERY | evpn::MAC_IP | evpn::IP_PREFIX) {
+        data
+    } else {
+        &[]
+    };
+    Ok(Evpn {
+        prefix,
+        rd,
+        esi,
+        tag,
+        gateway,
+        labels,
     })
 }
 
@@ -89,14 +132,15 @@ fn prefix(data: &mut &[u8], v6: bool, offset_field: bool) -> Result<String> {
         0
     };
     ensure!(
-        offset <= bits && bits <= if v6 { 128 } else { 32 },
+        offset <= bits && bits <= if v6 { IPV6_BITS } else { IPV4_BITS },
         "invalid prefix offset or length"
     );
-    let pattern = take(data, usize::from(bits - offset).div_ceil(8))?;
-    let mut bytes = [0u8; 16];
+    let pattern = take(data, usize::from(bits - offset).div_ceil(OCTET_BITS))?;
+    let mut bytes = [0u8; IPV6_LEN];
+    let shift = |bit: usize| OCTET_BITS - 1 - bit % OCTET_BITS;
     for i in 0..usize::from(bits - offset) {
         let j = i + usize::from(offset);
-        bytes[j / 8] |= ((pattern[i / 8] >> (7 - i % 8)) & 1) << (7 - j % 8);
+        bytes[j / OCTET_BITS] |= ((pattern[i / OCTET_BITS] >> shift(i)) & 1) << shift(j);
     }
     let mut text = format!("{}/{bits}", ip(&mut bytes.as_slice(), v6)?);
     if offset != 0 {
@@ -107,11 +151,11 @@ fn prefix(data: &mut &[u8], v6: bool, offset_field: bool) -> Result<String> {
 
 fn flow(mut data: &[u8], v6: bool, vpn: bool) -> Result<String> {
     let [len] = number(&mut data)?;
-    if len >= 240 {
+    if len >= flow::EXTENDED_LENGTH {
         take(&mut data, 1)?;
     }
     if vpn {
-        take(&mut data, 8)?;
+        take(&mut data, RD_LEN)?;
     }
     let names = [
         "",
@@ -134,27 +178,30 @@ fn flow(mut data: &[u8], v6: bool, vpn: bool) -> Result<String> {
     let mut components = Vec::new();
     while !data.is_empty() {
         let [kind] = number(&mut data)?;
-        ensure!((1..=13).contains(&kind), "invalid FlowSpec component");
+        ensure!(
+            (flow::DST_PREFIX..=flow::FLOW_LABEL).contains(&kind),
+            "invalid FlowSpec component"
+        );
         let mut text = names[usize::from(kind)].to_owned();
-        if kind <= 2 {
+        if kind <= flow::SRC_PREFIX {
             write!(text, "={}", prefix(&mut data, v6, true)?)?;
         } else {
             loop {
                 let [op] = number(&mut data)?;
-                let size = 1usize << ((op >> 4) & 3);
+                let size = 1usize << ((op >> flow::LENGTH_SHIFT) & flow::LENGTH_MASK);
                 let value = take(&mut data, size)?
                     .iter()
-                    .fold(0u64, |n, &b| (n << 8) | u64::from(b));
-                if op & 0x40 != 0 {
+                    .fold(0u64, |n, &b| (n << u8::BITS) | u64::from(b));
+                if op & flow::AND != 0 {
                     text.push_str(" and");
                 }
-                let symbol = if matches!(kind, 9 | 12) {
-                    mask[usize::from(op & 3)]
+                let symbol = if matches!(kind, flow::TCP_FLAGS | flow::FRAGMENT) {
+                    mask[usize::from(op & flow::BITMASK_OPERATOR)]
                 } else {
-                    cmp[usize::from(op & 7)]
+                    cmp[usize::from(op & flow::NUMERIC_OPERATOR)]
                 };
                 write!(text, " {symbol} {value}")?;
-                if op & 128 != 0 {
+                if op & flow::END != 0 {
                     break;
                 }
             }
@@ -175,52 +222,74 @@ pub fn ls_tlv<'a>(bytes: &mut &'a [u8]) -> Result<(usize, &'a [u8])> {
 
 pub fn descriptor_name(kind: usize) -> Option<&'static str> {
     Some(match kind {
-        256 => "Local Node Descriptors",
-        257 => "Remote Node Descriptors",
-        258 => "Link Local/Remote IDs",
-        259 => "IPv4 Interface Address",
-        260 => "IPv4 Neighbor Address",
-        261 => "IPv6 Interface Address",
-        262 => "IPv6 Neighbor Address",
-        263 => "Multi-Topology ID",
-        264 => "OSPF Route Type",
-        265 => "IP Reachability",
-        512 => "Autonomous System",
-        513 => "BGP-LS Identifier",
-        514 => "OSPF Area ID",
-        515 => "IGP Router ID",
-        516 => "BGP Router-ID",
-        517 => "Member-AS Number",
-        518 => "SRv6 SID Information",
-        1028 => "IPv4 Router-ID",
-        1029 => "IPv6 Router-ID",
+        ls::LOCAL_NODE => "Local Node Descriptors",
+        ls::REMOTE_NODE => "Remote Node Descriptors",
+        ls::LINK_IDS => "Link Local/Remote IDs",
+        ls::IPV4_INTERFACE => "IPv4 Interface Address",
+        ls::IPV4_NEIGHBOR => "IPv4 Neighbor Address",
+        ls::IPV6_INTERFACE => "IPv6 Interface Address",
+        ls::IPV6_NEIGHBOR => "IPv6 Neighbor Address",
+        ls::MULTI_TOPOLOGY => "Multi-Topology ID",
+        ls::OSPF_ROUTE_TYPE => "OSPF Route Type",
+        ls::IP_REACHABILITY => "IP Reachability",
+        ls::AUTONOMOUS_SYSTEM => "Autonomous System",
+        ls::BGP_LS_ID => "BGP-LS Identifier",
+        ls::OSPF_AREA_ID => "OSPF Area ID",
+        ls::IGP_ROUTER_ID => "IGP Router ID",
+        ls::BGP_ROUTER_ID => "BGP Router-ID",
+        ls::MEMBER_AS => "Member-AS Number",
+        ls::SRV6_SID_INFO => "SRv6 SID Information",
+        ls::IPV4_ROUTER_ID => "IPv4 Router-ID",
+        ls::IPV6_ROUTER_ID => "IPv6 Router-ID",
         _ => return None,
     })
 }
 
-fn descriptors(mut data: &[u8], v6: bool, child: bool) -> Result<Vec<String>> {
+fn descriptors(mut data: &[u8], v6: bool, child: bool, include_raw: bool) -> Result<Vec<String>> {
     let mut out = Vec::new();
     while !data.is_empty() {
         let (kind, mut body) = ls_tlv(&mut data)?;
         let len = body.len();
+        let opaque = |bytes: &[u8]| {
+            if include_raw {
+                hex(bytes, "")
+            } else {
+                format!("len={}", bytes.len())
+            }
+        };
         let Some(name) = descriptor_name(kind) else {
-            out.push(format!("Unknown ({kind})={}", hex(body, "")));
+            out.push(format!("Unknown ({kind})={}", opaque(body)));
             continue;
         };
         let value = match kind {
-            256 | 257 if !child => descriptors(body, v6, true)?.join(", "),
-            258 => format!(
+            ls::LOCAL_NODE | ls::REMOTE_NODE if !child => {
+                descriptors(body, v6, true, include_raw)?.join(", ")
+            }
+            ls::LINK_IDS => format!(
                 "{}->{}",
                 u32::from_be_bytes(number(&mut body)?),
                 u32::from_be_bytes(number(&mut body)?)
             ),
-            259 | 260 | 514..=516 | 1028 if len == 4 => ip(&mut body, false)?.to_string(),
-            261 | 262 | 518 | 1029 if len == 16 => ip(&mut body, true)?.to_string(),
-            263 => (word(&mut body)? & 4095).to_string(),
-            264 => number::<1>(&mut body)?[0].to_string(),
-            265 => prefix(&mut body, v6, false)?,
-            512 | 513 | 517 => u32::from_be_bytes(number(&mut body)?).to_string(),
-            _ => hex(body, ""),
+            ls::IPV4_INTERFACE
+            | ls::IPV4_NEIGHBOR
+            | ls::OSPF_AREA_ID..=ls::BGP_ROUTER_ID
+            | ls::IPV4_ROUTER_ID
+                if len == IPV4_LEN =>
+            {
+                ip(&mut body, false)?.to_string()
+            }
+            ls::IPV6_INTERFACE | ls::IPV6_NEIGHBOR | ls::SRV6_SID_INFO | ls::IPV6_ROUTER_ID
+                if len == IPV6_LEN =>
+            {
+                ip(&mut body, true)?.to_string()
+            }
+            ls::MULTI_TOPOLOGY => (word(&mut body)? & ls::MULTI_TOPOLOGY_MASK).to_string(),
+            ls::OSPF_ROUTE_TYPE => number::<1>(&mut body)?[0].to_string(),
+            ls::IP_REACHABILITY => prefix(&mut body, v6, false)?,
+            ls::AUTONOMOUS_SYSTEM | ls::BGP_LS_ID | ls::MEMBER_AS => {
+                u32::from_be_bytes(number(&mut body)?).to_string()
+            }
+            _ => opaque(body),
         };
         out.push(format!("{name}={value}"));
     }
@@ -229,13 +298,34 @@ fn descriptors(mut data: &[u8], v6: bool, child: bool) -> Result<Vec<String>> {
 
 pub struct LinkState<'a> {
     pub kind: usize,
-    pub rd: Option<[u8; 8]>,
+    pub rd: Option<[u8; RD_LEN]>,
     pub protocol: u8,
     pub identifier: u64,
     pub descriptors: &'a [u8],
 }
 
 impl<'a> LinkState<'a> {
+    /// RFC 9857 candidate-path descriptor. Endpoint and originator addresses
+    /// have independent address-family flags.
+    pub fn policy_descriptor(mut value: &[u8]) -> Result<String> {
+        let [origin, flags, _, _] = number(&mut value)?;
+        let endpoint = ip(
+            &mut value,
+            flags & crate::link_field::POLICY_ENDPOINT_IPV6 != 0,
+        )?;
+        let color = u32::from_be_bytes(number(&mut value)?);
+        let asn = u32::from_be_bytes(number(&mut value)?);
+        let originator = ip(
+            &mut value,
+            flags & crate::link_field::POLICY_ORIGINATOR_IPV6 != 0,
+        )?;
+        let discriminator = u32::from_be_bytes(number(&mut value)?);
+        ensure!(
+            value.is_empty(),
+            "SR Policy Candidate Path Descriptor length does not match E/O flags"
+        );
+        Ok(format!("{endpoint} · Color {color} · Discriminator {discriminator} · Origin {origin} · AS {asn} {originator}"))
+    }
     pub fn read(mut data: &'a [u8], vpn: bool) -> Result<Self> {
         let kind = word(&mut data)?;
         let len = word(&mut data)?;
@@ -253,7 +343,7 @@ impl<'a> LinkState<'a> {
     }
 }
 
-fn link_state(data: &[u8], vpn: bool) -> Result<String> {
+fn link_state(data: &[u8], vpn: bool, include_raw: bool) -> Result<String> {
     let LinkState {
         kind,
         protocol: proto,
@@ -262,23 +352,23 @@ fn link_state(data: &[u8], vpn: bool) -> Result<String> {
         ..
     } = LinkState::read(data, vpn)?;
     let name = match kind {
-        1 => "Node",
-        2 => "Link",
-        3 => "IPv4 Prefix",
-        4 => "IPv6 Prefix",
-        5 => "SR Policy Candidate Path",
-        6 => "SRv6 SID",
+        link_nlri::NODE => "Node",
+        link_nlri::LINK => "Link",
+        link_nlri::IPV4_PREFIX => "IPv4 Prefix",
+        link_nlri::IPV6_PREFIX => "IPv6 Prefix",
+        link_nlri::SR_POLICY => "SR Policy Candidate Path",
+        link_nlri::SRV6_SID => "SRv6 SID",
         _ => bail!("unsupported BGP-LS NLRI"),
     };
     let protocol = match proto {
-        1 => "IS-IS L1",
-        2 => "IS-IS L2",
-        3 => "OSPFv2",
-        4 => "Direct",
-        5 => "Static",
-        6 => "OSPFv3",
-        7 => "BGP",
-        9 => "Segment Routing",
+        link_protocol::ISIS_L1 => "IS-IS L1",
+        link_protocol::ISIS_L2 => "IS-IS L2",
+        link_protocol::OSPF_V2 => "OSPFv2",
+        link_protocol::DIRECT => "Direct",
+        link_protocol::STATIC => "Static",
+        link_protocol::OSPF_V3 => "OSPFv3",
+        link_protocol::BGP => "BGP",
+        link_protocol::SEGMENT_ROUTING => "Segment Routing",
         _ => bail!("unknown protocol"),
     };
     let label = if vpn { "bgp-ls-vpn" } else { "bgp-ls" };
@@ -286,39 +376,64 @@ fn link_state(data: &[u8], vpn: bool) -> Result<String> {
         format!("{label}:{name}"),
         format!("{protocol} id=0x{identifier:016x}"),
     ];
-    parts.extend(descriptors(data, kind == 4, false)?);
+    parts.extend(descriptors(
+        data,
+        kind == link_nlri::IPV6_PREFIX,
+        false,
+        include_raw,
+    )?);
     Ok(parts.join(" · "))
 }
 
 impl Nlri {
+    pub fn evpn(&self) -> Option<Evpn<'_>> {
+        (self.family.afi == afi::L2VPN && self.family.safi == safi::EVPN)
+            .then(|| evpn(&self.raw).ok())
+            .flatten()
+    }
+
     pub fn sr_policy(&self) -> Option<SrPolicy> {
         let mut data = self.raw.as_slice();
-        if self.family.safi != 73 || !matches!((self.family.afi, data.len()), (1, 13) | (2, 25)) {
+        if self.family.safi != safi::SR_POLICY
+            || !matches!(
+                (self.family.afi, data.len()),
+                (afi::IPV4, SR_POLICY_IPV4_LEN) | (afi::IPV6, SR_POLICY_IPV6_LEN)
+            )
+        {
             return None;
         }
         let [bits] = number(&mut data).ok()?;
-        if usize::from(bits) != data.len() * 8 {
+        if usize::from(bits) != data.len() * OCTET_BITS {
             return None;
         }
         Some(SrPolicy {
             distinguisher: u32::from_be_bytes(number(&mut data).ok()?),
             color: u32::from_be_bytes(number(&mut data).ok()?),
-            endpoint: ip(&mut data, self.family.afi == 2).ok()?,
+            endpoint: ip(&mut data, self.family.afi == afi::IPV6).ok()?,
         })
     }
 
     /// Canonical route text. Keep Display as the lossless opaque key.
     pub fn display_prefix(&self) -> String {
+        self.structured_prefix(true)
+            .unwrap_or_else(|| self.to_string())
+    }
+
+    pub(super) fn structured_prefix(&self, include_raw: bool) -> Option<String> {
         let f = self.family;
         if let Some(detail) = self.detail() {
-            return detail.text();
+            return Some(detail.text());
         }
         let parsed = match (f.afi, f.safi) {
-            (25, 70) => evpn(&self.raw),
-            (1 | 2, 133 | 134) => flow(&self.raw, f.afi == 2, f.safi == 134),
-            (16388, 71 | 72) => link_state(&self.raw, f.safi == 72),
-            _ => return self.to_string(),
+            (afi::L2VPN, safi::EVPN) => evpn(&self.raw).map(|details| details.prefix),
+            (afi::IPV4 | afi::IPV6, safi::FLOWSPEC | safi::VPN_FLOWSPEC) => {
+                flow(&self.raw, f.afi == afi::IPV6, f.safi == safi::VPN_FLOWSPEC)
+            }
+            (afi::LINK_STATE, safi::LINK_STATE | safi::LINK_STATE_VPN) => {
+                link_state(&self.raw, f.safi == safi::LINK_STATE_VPN, include_raw)
+            }
+            _ => return None,
         };
-        parsed.unwrap_or_else(|_| self.to_string())
+        parsed.ok()
     }
 }

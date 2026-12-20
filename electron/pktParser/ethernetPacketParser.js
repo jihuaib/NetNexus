@@ -4,11 +4,11 @@
  * Parses Ethernet protocol packets from raw buffers and returns structured data.
  * Based on IEEE 802.3 standard.
  */
+const { U16_BYTES, ETH_MAC_LEN } = require('./wireFields');
 
 const ETH_HEADER_LEN = 14; // 6 bytes dest MAC + 6 bytes src MAC + 2 bytes type
 const ETH_MIN_LEN = 60; // Minimum Ethernet frame length
 const ETH_MAX_LEN = 1514; // Maximum Ethernet frame length (excluding FCS)
-const ETH_MAC_LEN = 6;
 
 // Ethernet Type/Length field values
 const ETH_TYPE = {
@@ -78,7 +78,7 @@ function parseEthernetPacket(buffer, tree, offset = 0) {
             name: 'Destination MAC',
             offset: curOffset,
             length: ETH_MAC_LEN,
-            value: formatMacAddress(buffer.subarray(curOffset, curOffset + 6)),
+            value: formatMacAddress(buffer.subarray(curOffset, curOffset + ETH_MAC_LEN)),
             children: []
         };
         curOffset += ETH_MAC_LEN;
@@ -89,7 +89,7 @@ function parseEthernetPacket(buffer, tree, offset = 0) {
             name: 'Source MAC',
             offset: curOffset,
             length: ETH_MAC_LEN,
-            value: formatMacAddress(buffer.subarray(curOffset, curOffset + 6)),
+            value: formatMacAddress(buffer.subarray(curOffset, curOffset + ETH_MAC_LEN)),
             children: []
         };
         curOffset += ETH_MAC_LEN;
@@ -100,11 +100,11 @@ function parseEthernetPacket(buffer, tree, offset = 0) {
         const typeNode = {
             name: 'Type/Length',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `0x${type.toString(16).padStart(4, '0')} (${getEthernetTypeName(type)})`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(typeNode);
 
         // Parse Payload

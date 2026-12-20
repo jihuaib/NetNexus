@@ -50,14 +50,14 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated } from 'vue';
+    import { useService } from '../../platform/services';
+
     import { notify } from '../../utils/notify';
     import { DHCP_SUB_EVT_TYPES, DHCP_EVENT_PAGE_ID } from '../../const/dhcpConst';
-    import EventBus from '../../utils/eventBus';
+    import { useListenerList } from '../../platform/listenerList';
 
     defineOptions({ name: 'DhcpLeaseList' });
-
-    const leaseList = ref([]);
+    const { api } = useService('dhcp');
 
     const columns = [
         { title: '版本', key: 'version', width: 70 },
@@ -81,24 +81,13 @@
         { title: '操作', key: 'action', width: 80 }
     ];
 
-    const loadLeaseList = async () => {
-        try {
-            const result = await window.dhcpApi.getLeaseList();
-            if (result.status === 'success') {
-                leaseList.value = result.data || [];
-            }
-        } catch (error) {
-            console.error('加载租约列表失败:', error);
-        }
-    };
-
     const releaseLease = async record => {
         try {
             let result;
             if (record.version === 6) {
-                result = await window.dhcpApi.releaseDhcp6Lease(record.duid);
+                result = await api.releaseDhcp6Lease(record.duid);
             } else {
-                result = await window.dhcpApi.releaseLease(record.macAddr);
+                result = await api.releaseLease(record.macAddr);
             }
             if (result.status === 'success') {
                 notify.success(`租约 ${record.id} 已释放`);
@@ -117,29 +106,25 @@
         if (data.type === DHCP_SUB_EVT_TYPES.DHCP_SUB_EVT_LEASE) {
             const version = data.version || 4;
             const lease = { ...data.data, version, id: version === 6 ? data.data.duid : data.data.macAddr };
-            if (data.opType === 'add') {
-                leaseList.value = [...leaseList.value, lease];
-            } else if (data.opType === 'remove') {
-                leaseList.value = leaseList.value.filter(l => !(l.id === lease.id && l.version === version));
-            } else if (data.opType === 'update') {
-                const idx = leaseList.value.findIndex(l => l.id === lease.id && l.version === version);
-                if (idx !== -1) {
-                    const newList = [...leaseList.value];
-                    newList[idx] = lease;
-                    leaseList.value = newList;
-                }
+            const idx = leaseList.value.findIndex(l => l.id === lease.id && l.version === version);
+            if (data.opType === 'remove') {
+                if (idx !== -1) leaseList.value.splice(idx, 1);
+            } else if (data.opType === 'add' || data.opType === 'update') {
+                if (idx === -1) leaseList.value.push(lease);
+                else leaseList.value[idx] = lease;
             }
+        } else if (data.type === DHCP_SUB_EVT_TYPES.SERVER_STATUS && data.data.status === 'stopped') {
+            leaseList.value = [];
         }
     };
 
-    onActivated(async () => {
-        EventBus.on('dhcp:event', DHCP_EVENT_PAGE_ID.PAGE_ID_DHCP_LEASE, onDhcpEvt);
-        await loadLeaseList();
-    });
-
-    onDeactivated(() => {
-        EventBus.off('dhcp:event', DHCP_EVENT_PAGE_ID.PAGE_ID_DHCP_LEASE);
-    });
+    const { rows: leaseList, refresh: loadLeaseList } = useListenerList(
+        'dhcp',
+        DHCP_EVENT_PAGE_ID.PAGE_ID_DHCP_LEASE,
+        api.getLeaseList,
+        onDhcpEvt,
+        '获取租约列表失败'
+    );
 </script>
 
 <style scoped>

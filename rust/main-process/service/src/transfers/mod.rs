@@ -89,7 +89,7 @@ impl Transfers {
         match listener {
             Listener::Ftp => events.publish_transfer("ftp:event", &self.ftp_seq, data),
             Listener::Tftp => events.publish_transfer("tftp:event", &self.tftp_seq, data),
-            Listener::Syslog => unreachable!(),
+            Listener::Rpki | Listener::Syslog | Listener::Service(_) => unreachable!(),
         }
     }
 

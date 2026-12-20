@@ -267,7 +267,7 @@ fn resolve_scope(
         .zip(number(&owner["safi"]))
         .filter(|_| instance);
     let rib = if instance {
-        0
+        u64::from(topology::rib_type::LOCAL)
     } else {
         number(&input["ribType"]).context("无效的 RIB")?
     };
@@ -276,6 +276,15 @@ fn resolve_scope(
         .filter(|s| !s.is_empty());
     // The same printed RD can have distinct binary encodings. The raw RD
     // disambiguates them. If omitted, require exactly one matching owner.
+    mod column {
+        pub(super) const ID: usize = 0;
+        pub(super) const ACTIVE: usize = 1;
+        pub(super) const STALE: usize = 2;
+        pub(super) const FAMILY: usize = 3;
+        pub(super) const RIB: usize = 4;
+        pub(super) const AFI: usize = 5;
+        pub(super) const SAFI: usize = 6;
+    }
     let mut statement = db.prepare(
         "SELECT s.id,s.active,s.stale,s.af,s.rib,s.afi,s.safi FROM owners o JOIN scopes s USING(src,owner)
          WHERE o.src=?1 AND o.instance=?2
@@ -298,18 +307,21 @@ fn resolve_scope(
     while let Some(row) = rows.next()? {
         found_owner = true;
         if let Some(pair) = family {
-            if (row.get(5)?, row.get(6)?) != pair {
+            if (row.get(column::AFI)?, row.get(column::SAFI)?) != pair {
                 continue;
             }
-        } else if row.get::<_, u64>(3)? != af {
+        } else if row.get::<_, u64>(column::FAMILY)? != af {
             continue;
         }
         found_af = true;
-        if row.get::<_, u64>(4)? != rib {
+        if row.get::<_, u64>(column::RIB)? != rib {
             continue;
         }
         ensure!(selected.is_none(), "RD 不唯一，请提供原始 RD");
-        selected = Some((row.get(0)?, topology::summary(row.get(1)?, row.get(2)?)));
+        selected = Some((
+            row.get(column::ID)?,
+            topology::summary(row.get(column::ACTIVE)?, row.get(column::STALE)?),
+        ));
     }
     if let Some(scope) = selected {
         return Ok(scope);
@@ -344,7 +356,10 @@ pub(super) fn project(
             text.into()
         };
     }
-    route["parserValid"] = (number(&route["parseStatus"]).unwrap_or(0) & 2 == 0).into();
+    route["parserValid"] = (number(&route["parseStatus"]).unwrap_or(routes::parse_status::OK)
+        & routes::parse_status::ERROR
+        == 0)
+        .into();
     for name in ["parseErrors", "parseWarnings"] {
         if let Some(items) = route[name].as_array() {
             route[name] = items
@@ -408,7 +423,12 @@ pub(super) fn project(
         return Ok(());
     }
     map.entry("staleEpoch").or_insert(Value::Null);
-    map.entry("summary").or_insert(Value::Null);
+    // Live totals belong to the page, never to an individual route detail.
+    if matches!(view, routes::View::Detail) {
+        map.remove("summary");
+    } else {
+        map.entry("summary").or_insert(Value::Null);
+    }
     route["pathStatusTlvs"] = Value::Array(
         route["routeTlvs"]
             .as_array()
@@ -424,8 +444,10 @@ pub(super) fn project(
         json!([{"reasonCode":route["pathStatusReason"], "reasonName":route["pathStatusReasonName"],
             "reasonText":route["pathStatusReasonText"]}])
     };
-    route["source"] = serde_json::from_str(&row.get::<_, String>("public_source")?)?;
-    route["peer"] = serde_json::from_str(&row.get::<_, String>("public_peer")?)?;
-    route["persistentConnectionId"] = row.get::<_, Option<String>>("public_connection")?.into();
+    route["source"] = serde_json::from_str(&row.get::<_, String>(routes::public_column::SOURCE)?)?;
+    route["peer"] = serde_json::from_str(&row.get::<_, String>(routes::public_column::PEER)?)?;
+    route["persistentConnectionId"] = row
+        .get::<_, Option<String>>(routes::public_column::CONNECTION)?
+        .into();
     Ok(())
 }

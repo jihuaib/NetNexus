@@ -1,0 +1,69 @@
+module netnexus-mock-device {
+  yang-version 1.1;
+  namespace "urn:netnexus:params:xml:ns:yang:mock-device";
+  prefix nnmd;
+
+  import netnexus-mock-types {
+    prefix nnmt;
+    revision-date 2026-07-18;
+  }
+
+  revision 2026-07-18 {
+    description "Stateful device model served by npm run mock:netconf.";
+  }
+
+  feature interface-counters {
+    description "Expose deterministic mock interface counters.";
+  }
+
+  container system {
+    leaf hostname { type string; }
+    leaf location { type string; }
+    leaf contact { type string; }
+  }
+
+  container interfaces {
+    list interface {
+      key "name";
+      leaf name { type nnmt:interface-name; }
+      leaf description { type string; }
+      leaf enabled { type boolean; default "true"; }
+      leaf mtu { type nnmt:mtu; default "1500"; }
+      leaf oper-status {
+        config false;
+        type enumeration {
+          enum up;
+          enum down;
+        }
+      }
+      leaf packets {
+        if-feature interface-counters;
+        config false;
+        type uint64;
+      }
+    }
+  }
+
+  container state {
+    config false;
+    leaf uptime { type uint64; units "seconds"; }
+    leaf session-count { type uint32; }
+    leaf datastore-revision { type uint64; }
+    leaf last-operation { type string; }
+  }
+
+  rpc reboot {
+    input {
+      leaf delay { type uint16; units "seconds"; default "0"; }
+    }
+    output {
+      leaf accepted { type boolean; }
+      leaf reboot-count { type uint32; }
+    }
+  }
+
+  notification mock-event {
+    leaf message { type string; }
+    leaf datastore-revision { type uint64; }
+  }
+}

@@ -1,12 +1,5 @@
 const BgpConst = require('../../const/bgpConst');
-
-const MIN_PACKET_LENGTH = {
-    [BgpConst.BGP_PACKET_TYPE.OPEN]: 29,
-    [BgpConst.BGP_PACKET_TYPE.UPDATE]: 23,
-    [BgpConst.BGP_PACKET_TYPE.NOTIFICATION]: 21,
-    [BgpConst.BGP_PACKET_TYPE.KEEPALIVE]: 19,
-    [BgpConst.BGP_PACKET_TYPE.ROUTE_REFRESH]: 23
-};
+const { MINIMUM_MESSAGE_LENGTHS, MARKER_BYTE, MESSAGE_TYPE_OFFSET } = require('./bgpWire');
 
 /**
  * Validate framing without interpreting or rebuilding the supplied BGP body.
@@ -35,21 +28,21 @@ function parseBgpRawPacket(packetHex) {
             throw new Error(`${packetLabel}头部不完整，至少需要 ${BgpConst.BGP_HEAD_LEN} 字节`);
         }
         for (let index = 0; index < BgpConst.BGP_MARKER_LEN; index += 1) {
-            if (buffer[offset + index] !== 0xff) {
+            if (buffer[offset + index] !== MARKER_BYTE) {
                 throw new Error(`${packetLabel}的 Marker 必须为 16 字节 FF`);
             }
         }
 
         const length = buffer.readUInt16BE(offset + BgpConst.BGP_MARKER_LEN);
-        const type = buffer[offset + BgpConst.BGP_MARKER_LEN + 2];
+        const type = buffer[offset + MESSAGE_TYPE_OFFSET];
         if (length < BgpConst.BGP_HEAD_LEN || length > BgpConst.BGP_MAX_PKT_SIZE) {
             throw new Error(`${packetLabel}的 Length 必须在 19 至 ${BgpConst.BGP_MAX_PKT_SIZE} 字节之间`);
         }
-        if (!Object.prototype.hasOwnProperty.call(MIN_PACKET_LENGTH, type)) {
+        if (!Object.prototype.hasOwnProperty.call(MINIMUM_MESSAGE_LENGTHS, type)) {
             throw new Error(`${packetLabel}的 Type ${type} 无效，仅支持 1 至 5`);
         }
-        if (length < MIN_PACKET_LENGTH[type]) {
-            throw new Error(`${packetLabel}类型 ${type} 的长度至少为 ${MIN_PACKET_LENGTH[type]} 字节`);
+        if (length < MINIMUM_MESSAGE_LENGTHS[type]) {
+            throw new Error(`${packetLabel}类型 ${type} 的长度至少为 ${MINIMUM_MESSAGE_LENGTHS[type]} 字节`);
         }
         if (type === BgpConst.BGP_PACKET_TYPE.KEEPALIVE && length !== BgpConst.BGP_HEAD_LEN) {
             throw new Error(`${packetLabel}为 KEEPALIVE，长度必须为 19 字节`);

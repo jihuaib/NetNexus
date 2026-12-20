@@ -8,14 +8,27 @@ const MibRegistry = require('../../utils/mibRegistry');
 const { createIpv6OnlyDgramModule } = require('../../utils/ipv6OnlyDgram');
 const { LOG_REQ_TYPES } = require('../../const/toolsConst');
 
-const SNMP_TRAP_OID = '1.3.6.1.6.3.1.1.4.1.0';
+const { SNMP_TRAP_OID, MAX_PORT } = require('../../utils/snmpUtils');
+const MAX_TRAP_HISTORY = 100000;
+const DEFAULT_TRAP_PAGE_SIZE = 20;
+const TRAP_FLUSH_INTERVAL_MS = 1000;
+const TRAP_BIND_TIMEOUT_MS = 200;
+const TRAP_CLOSE_TIMEOUT_MS = 500;
+const RECENT_TRAP_WINDOW_MS = 60 * 60 * 1000;
+const MAX_INSTANCE_ROWS = 500;
+const MAX_WALK_ROWS = 1000;
+const DEFAULT_WALK_ROWS = 100;
+const DEFAULT_BULK_REPETITIONS = 20;
+const MAX_BULK_REPETITIONS = 50;
+const BULK_NON_REPEATERS = 0;
+
 const GENERIC_TRAP_OIDS = {
-    0: '1.3.6.1.6.3.1.1.5.1',
-    1: '1.3.6.1.6.3.1.1.5.2',
-    2: '1.3.6.1.6.3.1.1.5.3',
-    3: '1.3.6.1.6.3.1.1.5.4',
-    4: '1.3.6.1.6.3.1.1.5.5',
-    5: '1.3.6.1.6.3.1.1.5.6'
+    [snmp.TrapType.ColdStart]: '1.3.6.1.6.3.1.1.5.1',
+    [snmp.TrapType.WarmStart]: '1.3.6.1.6.3.1.1.5.2',
+    [snmp.TrapType.LinkDown]: '1.3.6.1.6.3.1.1.5.3',
+    [snmp.TrapType.LinkUp]: '1.3.6.1.6.3.1.1.5.4',
+    [snmp.TrapType.AuthenticationFailure]: '1.3.6.1.6.3.1.1.5.5',
+    [snmp.TrapType.EgpNeighborLoss]: '1.3.6.1.6.3.1.1.5.6'
 };
 
 class SnmpWorker {
@@ -40,7 +53,7 @@ class SnmpWorker {
         this.pendingTrapLatestTrap = null;
         this.pendingTrapSourceIps = new Set();
         this.trapUpdateFlushTimer = null;
-        this.trapUpdateFlushIntervalMs = 1000;
+        this.trapUpdateFlushIntervalMs = TRAP_FLUSH_INTERVAL_MS;
         this.mibRegistry = new MibRegistry();
         this.mibWorker = null;
         this.mibProgressHandler = null;
@@ -222,7 +235,7 @@ class SnmpWorker {
             // Trap 控制只能改变 Trap 自身参数。查询目标、版本与认证始终以
             // START_SNMP 时的运行快照为准，避免 Trap 启动污染 manager session 配置。
             const requestedPort = Number(config.port ?? this.snmpConfig?.port ?? SnmpConst.DEFAULT_SNMP_SETTINGS.port);
-            if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65535) {
+            if (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > MAX_PORT) {
                 throw new Error('SNMP Trap端口必须是1到65535之间的整数');
             }
             const requestedHistory = Number(
@@ -232,7 +245,7 @@ class SnmpWorker {
             );
             const maxTrapHistory =
                 Number.isFinite(requestedHistory) && requestedHistory > 0
-                    ? Math.min(100000, Math.floor(requestedHistory))
+                    ? Math.min(MAX_TRAP_HISTORY, Math.floor(requestedHistory))
                     : SnmpConst.DEFAULT_SNMP_SETTINGS.maxTrapHistory;
             const trapConfig = {
                 ...(this.snmpConfig || {}),
@@ -316,7 +329,7 @@ class SnmpWorker {
             const timer = setTimeout(() => {
                 done = true;
                 resolve();
-            }, 200);
+            }, TRAP_BIND_TIMEOUT_MS);
 
             const settle = () => {
                 if (done) {
@@ -510,7 +523,11 @@ class SnmpWorker {
 
     getTrapOid(pdu) {
         if (pdu.type === snmp.PduType.Trap) {
-            if (pdu.generic === 6 && pdu.enterprise && Number.isFinite(Number(pdu.specific))) {
+            if (
+                pdu.generic === snmp.TrapType.EnterpriseSpecific &&
+                pdu.enterprise &&
+                Number.isFinite(Number(pdu.specific))
+            ) {
                 // RFC 2576 section 3.1 maps enterprise-specific traps to enterprise.0.specific.
                 return `${pdu.enterprise}.0.${pdu.specific}`;
             }
@@ -614,7 +631,7 @@ class SnmpWorker {
     getTrapStats() {
         const now = new Date();
         const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        const recentStart = now.getTime() - 60 * 60 * 1000;
+        const recentStart = now.getTime() - RECENT_TRAP_WINDOW_MS;
         const sourceIps = new Set();
         let todayTraps = 0;
         let recentTraps = 0;
@@ -647,7 +664,7 @@ class SnmpWorker {
 
     getTrapList(messageId, query = {}) {
         if (!this.requireRuntime(messageId)) return;
-        const pageSize = Math.max(1, Number(query.pageSize) || 20);
+        const pageSize = Math.max(1, Number(query.pageSize) || DEFAULT_TRAP_PAGE_SIZE);
         const totalList = this.filterTrapHistory(query);
         const total = totalList.length;
         const maxPage = Math.max(1, Math.ceil(total / pageSize));
@@ -950,9 +967,12 @@ class SnmpWorker {
         try {
             const label = instanceMode ? '实例枚举OID' : 'WALK起始OID';
             const context = this.createQueryContext(payload, label);
-            const limitMax = instanceMode ? 500 : 1000;
-            const limit = Math.max(1, Math.min(Number(context.request.limit) || 100, limitMax));
-            const maxRepetitions = Math.max(1, Math.min(Number(context.request.maxRepetitions) || 20, 50));
+            const limitMax = instanceMode ? MAX_INSTANCE_ROWS : MAX_WALK_ROWS;
+            const limit = Math.max(1, Math.min(Number(context.request.limit) || DEFAULT_WALK_ROWS, limitMax));
+            const maxRepetitions = Math.max(
+                1,
+                Math.min(Number(context.request.maxRepetitions) || DEFAULT_BULK_REPETITIONS, MAX_BULK_REPETITIONS)
+            );
             session = this.createSession(context);
             const summary =
                 context.version === 'v2c'
@@ -1039,7 +1059,7 @@ class SnmpWorker {
             const groups = await this.sendGetBulkOids(
                 session,
                 [currentOid],
-                0,
+                BULK_NON_REPEATERS,
                 Math.min(maxRepetitions, limit - rows.length)
             );
             const varbinds = Array.isArray(groups[0]) ? groups[0] : groups;
@@ -1272,7 +1292,7 @@ class SnmpWorker {
                 return;
             }
 
-            const timer = setTimeout(finish, 500);
+            const timer = setTimeout(finish, TRAP_CLOSE_TIMEOUT_MS);
             const markClosed = () => {
                 closedCount++;
                 if (closedCount >= socketCount) {

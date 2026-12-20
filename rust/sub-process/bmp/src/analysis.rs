@@ -1,18 +1,37 @@
 //! Route Lens and Route Assurance operate on the same committed scopes as the
 //! route tables. Missing observations are distinct from reported policy drops.
-use crate::catalog::SourceFile;
+use crate::{catalog::SourceFile, topology::rib_type};
 use crate::{
     number, routes,
     store::{id, now},
 };
 use anyhow::{ensure, Result};
 use ipnet::IpNet;
+use netnexus_bgp_codec::safi;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
 };
 
+const MIN_EGRESS_PEERS: usize = 2;
+const MAX_EVIDENCE_SAMPLES: usize = 25;
+const LENS_DEFAULT_RESULTS: u64 = 500;
+const LENS_MAX_RESULTS: u64 = 2_000;
+const MAX_MATRIX_PAGE: u64 = 1_000_000;
+const MATRIX_PAGE_SIZE: u64 = 20;
+const MATRIX_MAX_PAGE_SIZE: u64 = 200;
+
+// Path Marking flags from BMP_PATH_STATUS.
+const NONSELECTED: u64 = 0x0004;
+const FILTERED_INBOUND: u64 = 0x0100;
+const FILTERED_OUTBOUND: u64 = 0x0200;
+
+const PRE_IN: usize = 0;
+const POST_IN: usize = 1;
+const LOC_RIB: usize = 2;
+const PRE_OUT: usize = 3;
+const POST_OUT: usize = 4;
 const STAGES: [&str; 5] = ["preIn", "postIn", "locRib", "preOut", "postOut"];
 const FIELDS: [&str; 9] = [
     "origin",
@@ -27,13 +46,32 @@ const FIELDS: [&str; 9] = [
 ];
 
 fn stage(r: &Value) -> &'static str {
-    match number(&r["ribType"]) {
-        Some(1) => STAGES[0],
-        Some(2) => STAGES[1],
-        Some(4) => STAGES[3],
-        Some(5) => STAGES[4],
-        _ => STAGES[2],
+    match number(&r["ribType"]).and_then(|v| u8::try_from(v).ok()) {
+        Some(rib_type::PRE_IN) => STAGES[PRE_IN],
+        Some(rib_type::POST_IN) => STAGES[POST_IN],
+        Some(rib_type::PRE_OUT) => STAGES[PRE_OUT],
+        Some(rib_type::POST_OUT) => STAGES[POST_OUT],
+        _ => STAGES[LOC_RIB],
     }
+}
+
+// QP shares the same IP prefix across multiple distinct DQPNs. The
+// canonical identity must preserve an absent DQPN and the explicit 0/0.
+fn qp_identity(route: &Value) -> Option<String> {
+    if route["safi"] != safi::QP {
+        return None;
+    }
+    let dqpn = match (route["dqpn"].as_u64(), route["dqpnBits"].as_u64()) {
+        (Some(n), Some(bits)) => format!("{n}/{bits}"),
+        (Some(n), None) => format!("{n}/unknown"),
+        _ => "absent".to_owned(),
+    };
+    Some(format!(
+        "qp:{}:{}/{};dqpn={dqpn}",
+        route["afi"],
+        route["ip"].as_str()?,
+        route["mask"]
+    ))
 }
 
 fn query(input: &str, state: &str) -> Result<(Value, Value)> {
@@ -43,7 +81,11 @@ fn query(input: &str, state: &str) -> Result<(Value, Value)> {
         filters["prefixFilter"] = json!(prefix);
         ("exact", prefix)
     } else if let Ok(ip) = input.parse::<IpAddr>() {
-        let bits = if ip.is_ipv4() { 32 } else { 128 };
+        let bits = if ip.is_ipv4() {
+            u32::BITS as u8
+        } else {
+            u128::BITS as u8
+        };
         let cidrs: Vec<_> = (0..=bits)
             .map(|n| IpNet::new(ip, n).unwrap().trunc().to_string())
             .collect();
@@ -56,7 +98,20 @@ fn query(input: &str, state: &str) -> Result<(Value, Value)> {
                 .is_some_and(|(ip, _)| ip.parse::<IpAddr>().is_ok()),
             "CIDR 前缀格式无效"
         );
-        if !input.is_empty() {
+        if let Some((afi, (net, dqpn))) = input
+            .strip_prefix("qp:")
+            .and_then(|s| s.split_once(':'))
+            .and_then(|(afi, t)| Some((afi.parse::<u16>().ok()?, t.split_once(";dqpn=")?)))
+        {
+            let net = net.parse::<IpNet>()?.trunc();
+            filters["afi"] = json!(afi);
+            filters["safi"] = json!(safi::QP);
+            filters["qpDisplayPrefix"] = if dqpn == "absent" {
+                json!(net.to_string())
+            } else {
+                json!(format!("{net} · DQPN {dqpn}"))
+            };
+        } else if !input.is_empty() {
             filters["routeIdentityText"] = json!(input);
         }
         ("text", input.to_lowercase())
@@ -78,7 +133,9 @@ pub(crate) fn lens(dbs: &[SourceFile], input: &Value, state: Option<&Value>) -> 
         .unwrap_or("")
         .trim();
     ensure!(!text.is_empty(), "请输入有效的 Prefix、IP 或 NLRI 标识");
-    let limit = number(&input["maxResults"]).unwrap_or(500).clamp(1, 2000) as usize;
+    let limit = number(&input["maxResults"])
+        .unwrap_or(LENS_DEFAULT_RESULTS)
+        .clamp(1, LENS_MAX_RESULTS) as usize;
     let state = state.and_then(Value::as_str).unwrap_or("active");
     let (filter, parsed) = query(text, state)?;
     let mut stages = STAGES
@@ -116,6 +173,9 @@ pub(crate) fn lens(dbs: &[SourceFile], input: &Value, state: Option<&Value>) -> 
             "match":{"matchType":parsed["mode"],"displayPrefix":route["displayPrefix"],"prefixLength":route["mask"]},
             "correlationKey":correlation
         });
+        if let Some(identity) = qp_identity(&route) {
+            entry["match"]["routeIdentity"] = json!(identity);
+        }
         entry["route"] = route;
         entry[if loc { "instance" } else { "session" }] = owner;
         stages.get_mut(stage).unwrap().push(entry);
@@ -124,8 +184,8 @@ pub(crate) fn lens(dbs: &[SourceFile], input: &Value, state: Option<&Value>) -> 
     let mut diffs = json!({});
     let mut counts = json!({"total":0,"modified":0,"unchanged":0,"missingAfter":0,"missingAfterReported":0,"missingAfterInferred":0,"postOnly":0});
     for (direction, pre, post, flag) in [
-        ("inbound", "preIn", "postIn", 256),
-        ("outbound", "preOut", "postOut", 512),
+        ("inbound", "preIn", "postIn", FILTERED_INBOUND),
+        ("outbound", "preOut", "postOut", FILTERED_OUTBOUND),
     ] {
         let mut pairs = BTreeMap::<&str, [Option<&Value>; 2]>::new();
         for (idx, entries) in [&stages[pre], &stages[post]].iter().enumerate() {
@@ -234,18 +294,18 @@ pub(crate) fn assurance(dbs: &[SourceFile], filters: &Value, enabled: bool) -> R
 }
 
 const CATEGORIES: [(&str, &str, u64); 5] = [
-    ("inbound-gap", "入站阶段缺口", 256),
-    ("not-selected", "未进入 Loc-RIB", 4),
-    ("not-exported", "未生成出站路由", 512),
-    ("outbound-gap", "出站阶段缺口", 512),
+    ("inbound-gap", "入站阶段缺口", FILTERED_INBOUND),
+    ("not-selected", "未进入 Loc-RIB", NONSELECTED),
+    ("not-exported", "未生成出站路由", FILTERED_OUTBOUND),
+    ("outbound-gap", "出站阶段缺口", FILTERED_OUTBOUND),
     ("multi-egress-inconsistent", "多出口属性不一致", 0),
 ];
 
 #[derive(Default)]
 struct Matrix {
-    funnel: [usize; 5],
-    path_counts: [usize; 5],
-    categories: [usize; 5],
+    funnel: [usize; STAGES.len()],
+    path_counts: [usize; STAGES.len()],
+    categories: [usize; CATEGORIES.len()],
     total: usize,
     groups: usize,
     facets: BTreeMap<&'static str, BTreeMap<String, Value>>,
@@ -261,6 +321,28 @@ fn accepts(filter: &Value, v: &str) -> bool {
     }
 }
 
+fn matches_client(filter: &Value, client: &Value) -> bool {
+    let key = client["clientKey"].as_str().unwrap_or("");
+    if accepts(filter, key) {
+        return true;
+    }
+    let Some(filter) = filter.as_str() else {
+        return false;
+    };
+    let needle = filter.trim().to_lowercase();
+    let field = |key: &str| client[key].as_str().unwrap_or("");
+    [key, field("sysName"), field("localIp"), field("remoteIp")]
+        .iter()
+        .any(|s| s.to_lowercase().contains(&needle))
+        || [("localIp", "localPort"), ("remoteIp", "remotePort")]
+            .iter()
+            .any(|&(address, port)| {
+                format!("{}:{}", field(address), client[port])
+                    .to_lowercase()
+                    .contains(&needle)
+            })
+}
+
 struct Entry {
     route: Value,
     client: Value,
@@ -271,7 +353,6 @@ struct Entry {
 /// Keep an actual conflict in bounded evidence, including a differing
 /// Add-Path value that would otherwise fall beyond the first 25 samples.
 fn egress_difference(entries: &[&Entry], field: &str) -> Option<Value> {
-    const LIMIT: usize = 25;
     let mut by_peer = BTreeMap::<&str, Vec<&Entry>>::new();
     for e in entries {
         by_peer
@@ -279,7 +360,7 @@ fn egress_difference(entries: &[&Entry], field: &str) -> Option<Value> {
             .or_default()
             .push(e);
     }
-    if by_peer.len() < 2 {
+    if by_peer.len() < MIN_EGRESS_PEERS {
         return None;
     }
     let peers = by_peer.into_values().collect::<Vec<_>>();
@@ -293,9 +374,9 @@ fn egress_difference(entries: &[&Entry], field: &str) -> Option<Value> {
         })
         .collect::<Vec<_>>();
     let conflict = keys.iter().position(|set| *set != keys[0])?;
-    let mut indexes = (0..peers.len().min(LIMIT)).collect::<Vec<_>>();
-    if conflict >= LIMIT {
-        indexes[LIMIT - 1] = conflict;
+    let mut indexes = (0..peers.len().min(MAX_EVIDENCE_SAMPLES)).collect::<Vec<_>>();
+    if conflict >= MAX_EVIDENCE_SAMPLES {
+        indexes[MAX_EVIDENCE_SAMPLES - 1] = conflict;
     }
     let mut values = Vec::new();
     for i in indexes {
@@ -310,29 +391,29 @@ fn egress_difference(entries: &[&Entry], field: &str) -> Option<Value> {
             let key = v.to_string();
             let sample = json!({"pathId":p.route["pathId"],"value":v});
             let keep = Some(&key) == witness && !unique.contains(&key);
-            if path_values.len() < LIMIT {
+            if path_values.len() < MAX_EVIDENCE_SAMPLES {
                 path_values.push(sample);
             } else if keep {
-                path_values[LIMIT - 1] = sample;
+                path_values[MAX_EVIDENCE_SAMPLES - 1] = sample;
             }
             if unique.insert(key) {
-                if samples.len() < LIMIT {
+                if samples.len() < MAX_EVIDENCE_SAMPLES {
                     samples.push(v);
                 } else if keep {
-                    samples[LIMIT - 1] = v;
+                    samples[MAX_EVIDENCE_SAMPLES - 1] = v;
                 }
             }
         }
         let peer = &paths[0].peer;
         values.push(json!({
             "peerIp":peer["ip"],"peerAs":peer["as"],"peer":peer,
-            "pathCount":paths.len(),"pathValues":path_values,"pathValuesTruncated":paths.len()>LIMIT,
-            "valueCount":unique.len(),"valueTruncated":unique.len()>LIMIT,
+            "pathCount":paths.len(),"pathValues":path_values,"pathValuesTruncated":paths.len()>MAX_EVIDENCE_SAMPLES,
+            "valueCount":unique.len(),"valueTruncated":unique.len()>MAX_EVIDENCE_SAMPLES,
             "value":if samples.len()==1 {samples[0].clone()}else{json!(samples)}
         }));
     }
     Some(
-        json!({"field":field,"values":values,"peerCount":peers.len(),"valuesTruncated":peers.len()>LIMIT}),
+        json!({"field":field,"values":values,"peerCount":peers.len(),"valuesTruncated":peers.len()>MAX_EVIDENCE_SAMPLES}),
     )
 }
 
@@ -372,7 +453,7 @@ impl Matrix {
     fn group(&mut self, entries: &[Entry], filters: &Value, offset: usize, size: usize) {
         let Some(first) = entries.first() else { return };
         self.groups += 1;
-        let mut stages: [Vec<&Entry>; 5] = Default::default();
+        let mut stages: [Vec<&Entry>; STAGES.len()] = Default::default();
         let mut peers = BTreeMap::new();
         for e in entries {
             let i = STAGES.iter().position(|s| *s == stage(&e.route)).unwrap();
@@ -389,18 +470,19 @@ impl Matrix {
         }
         for (idx, (category, label, flag)) in CATEGORIES.into_iter().enumerate() {
             let mut differences = Vec::new();
+            // A category is indexed by the source stage of the transition.
             let evidence: Vec<&Entry> = match idx {
-                0 | 3 => missing(&stages[idx], &stages[idx + 1]),
-                1 | 2 if stages[idx + 1].is_empty() => stages[idx].clone(),
-                4 if stages[4].len() > 1 => {
+                PRE_IN | PRE_OUT => missing(&stages[idx], &stages[idx + 1]),
+                POST_IN | LOC_RIB if stages[idx + 1].is_empty() => stages[idx].clone(),
+                POST_OUT if stages[POST_OUT].len() >= MIN_EGRESS_PEERS => {
                     differences = FIELDS
                         .iter()
-                        .filter_map(|name| egress_difference(&stages[4], name))
+                        .filter_map(|name| egress_difference(&stages[POST_OUT], name))
                         .collect();
                     if differences.is_empty() {
                         continue;
                     }
-                    stages[4].clone()
+                    stages[POST_OUT].clone()
                 }
                 _ => continue,
             };
@@ -409,10 +491,6 @@ impl Matrix {
             }
             self.categories[idx] += 1;
             if !accepts(&filters["category"], category) {
-                continue;
-            }
-            self.total += 1;
-            if self.total <= offset || self.issues.len() >= size {
                 continue;
             }
             let reported = evidence
@@ -424,7 +502,7 @@ impl Matrix {
                     "high",
                     "设备 Path Marking 明确上报了该路径状态。",
                 )
-            } else if idx == 4 {
+            } else if idx == POST_OUT {
                 (
                     "observed",
                     "high",
@@ -437,6 +515,21 @@ impl Matrix {
                     "当前 BMP 快照缺少后续阶段观测，不能据此确定设备的选路或过滤原因。",
                 )
             };
+            self.count("evidenceTypes", kind, kind);
+            self.total += 1;
+            if self.total <= offset || self.issues.len() >= size {
+                continue;
+            }
+            let egress;
+            let issue_peers = if idx == POST_OUT {
+                egress = stages[POST_OUT]
+                    .iter()
+                    .filter_map(|entry| Some((entry.route["ownerKey"].as_str()?, &entry.peer)))
+                    .collect::<BTreeMap<_, _>>();
+                &egress
+            } else {
+                &peers
+            };
             let route = &first.route;
             let identity = json!([
                 route["sourceId"],
@@ -447,7 +540,7 @@ impl Matrix {
                 first.vrf
             ])
             .to_string();
-            let sample=evidence.iter().take(25).map(|e|json!({
+            let sample=evidence.iter().take(MAX_EVIDENCE_SAMPLES).map(|e|json!({
                 "stage":stage(&e.route),"peer":e.peer,"entryId":e.route["routeId"],"pathId":e.route["pathId"],
                 "pathStatus":e.route["pathStatus"],"pathStatusText":e.route["pathStatusText"]
             })).collect::<Vec<_>>();
@@ -458,7 +551,7 @@ impl Matrix {
                 "nlri":{"key":identity,"displayPrefix":route["displayPrefix"],"afi":route["afi"],"safi":route["safi"],
                     "af":route["addrFamilyType"],"afLabel":route["addrFamilyName"],"rd":route["rd"]},
                 "client":first.client,"prefix":route["displayPrefix"],"vrfTableNames":first.vrf,"differences":differences,
-                "peerCount":peers.len(),"peers":peers.values().take(25).collect::<Vec<_>>(),
+                "peerCount":peers.len(),"peers":issue_peers.values().take(MAX_EVIDENCE_SAMPLES).collect::<Vec<_>>(),
                 "evidenceCount":evidence.len(),"evidence":sample,
                 "routeLensQuery":{"q":route["displayPrefix"],"state":route["routeState"]}}));
         }
@@ -466,8 +559,12 @@ impl Matrix {
 }
 
 fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
-    let page = number(&filters["page"]).unwrap_or(1).clamp(1, 1_000_000) as usize;
-    let size = number(&filters["pageSize"]).unwrap_or(20).clamp(1, 200) as usize;
+    let page = number(&filters["page"])
+        .unwrap_or(1)
+        .clamp(1, MAX_MATRIX_PAGE) as usize;
+    let size = number(&filters["pageSize"])
+        .unwrap_or(MATRIX_PAGE_SIZE)
+        .clamp(1, MATRIX_MAX_PAGE_SIZE) as usize;
     let offset = (page - 1) * size;
     let (query, _) = query(
         filters["query"].as_str().unwrap_or("").trim(),
@@ -476,21 +573,24 @@ fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
     let mut result = Matrix::default();
     let mut entries = Vec::new();
     let mut last = String::new();
-    routes::scan_assurance(dbs, &query, |route, mut client, peer| {
-        let source = client["clientKey"].as_str().unwrap_or("");
-        let af = route["addrFamilyType"].to_string();
-        let vrfs = &peer["vrfTableNames"];
-        let mut names = vrfs
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>();
-        if names.is_empty() {
-            names.push("__global__")
-        }
-        if !accepts(&filters["client"], source)
-            || !(accepts(&filters["af"], &af)
+    let scanned = routes::scan_assurance(
+        dbs,
+        &query,
+        |client| matches_client(&filters["client"], client),
+        |route, mut client, peer| {
+            let source = client["clientKey"].as_str().unwrap_or("");
+            let af = route["addrFamilyType"].to_string();
+            let vrfs = &peer["vrfTableNames"];
+            let mut names = vrfs
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            if names.is_empty() {
+                names.push("__global__")
+            }
+            if !(accepts(&filters["af"], &af)
                 || accepts(
                     &filters["af"],
                     route["addrFamilyName"].as_str().unwrap_or(""),
@@ -503,58 +603,59 @@ fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
                     &filters["af"],
                     &format!("{}/{}", route["afi"], route["safi"]),
                 ))
-            || !names.iter().any(|v| accepts(&filters["vrf"], v))
-        {
-            return Ok(());
-        }
-        result.count(
-            "clients",
-            source,
-            client["sysName"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| client["remoteIp"].as_str().unwrap_or("")),
-        );
-        result.count(
-            "addressFamilies",
-            &af,
-            route["addrFamilyName"].as_str().unwrap_or(""),
-        );
-        for name in names {
+                || !names.iter().any(|v| accepts(&filters["vrf"], v))
+            {
+                return Ok(());
+            }
             result.count(
-                "vrfs",
-                name,
-                if name == "__global__" { "Global" } else { name },
+                "clients",
+                source,
+                client["sysName"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| client["remoteIp"].as_str().unwrap_or("")),
             );
-        }
-        let identity = json!([
-            source,
-            route["afi"],
-            route["safi"],
-            route["displayPrefix"],
-            route["rdRaw"],
-            vrfs
-        ])
-        .to_string();
-        if last != identity {
-            result.group(&entries, filters, offset, size);
-            entries.clear();
-            last = identity;
-        }
-        client["key"] = client["clientKey"].clone();
-        let owner = if stage(&route) == "locRib" {
-            Value::Null
-        } else {
-            json!({"key":route["ownerKey"],"ip":peer["sessionIp"],"as":peer["sessionAs"],"sessionIp":peer["sessionIp"],"sessionAs":peer["sessionAs"]})
-        };
-        entries.push(Entry {
-            route,
-            client,
-            peer: owner,
-            vrf: vrfs.clone(),
-        });
-        Ok(())
-    })?;
+            result.count(
+                "addressFamilies",
+                &af,
+                route["addrFamilyName"].as_str().unwrap_or(""),
+            );
+            for name in names {
+                result.count(
+                    "vrfs",
+                    name,
+                    if name == "__global__" { "Global" } else { name },
+                );
+            }
+            let identity = json!([
+                source,
+                route["afi"],
+                route["safi"],
+                route["displayPrefix"],
+                route["rdRaw"],
+                vrfs
+            ])
+            .to_string();
+            if last != identity {
+                result.group(&entries, filters, offset, size);
+                entries.clear();
+                last = identity;
+            }
+            client["key"] = client["clientKey"].clone();
+            let owner = if stage(&route) == "locRib" {
+                Value::Null
+            } else {
+                json!({"key":route["ownerKey"],"ip":peer["sessionIp"],"as":peer["sessionAs"],"sessionIp":peer["sessionIp"],"sessionAs":peer["sessionAs"]})
+            };
+            entries.push(Entry {
+                route,
+                client,
+                peer: owner,
+                vrf: vrfs.clone(),
+            });
+            Ok(())
+        },
+    )?;
     result.group(&entries, filters, offset, size);
     let funnel = STAGES
         .into_iter()
@@ -569,7 +670,7 @@ fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
         .map(|(name, _, _)| name)
         .zip(result.categories)
         .collect::<BTreeMap<_, _>>();
-    let mut facets = json!({});
+    let mut facets = json!({"evidenceTypes":[]});
     for (key, values) in result.facets {
         facets[key] = Value::Array(values.into_values().collect());
     }
@@ -578,6 +679,7 @@ fn matrix(dbs: &[SourceFile], filters: &Value) -> Result<Value> {
     Ok(
         json!({"filters":filters,"funnel":funnel,"issues":result.issues,
         "summary":{"uniqueNlriCount":result.groups,"issueCount":result.total,"stageCounts":funnel,
+            "scannedPathCount":scanned,"filteredPathCount":result.path_counts.iter().sum::<usize>(),
             "categoryCounts":categories,"stagePathCounts":path_counts,
             "totalIssueCount":result.categories.iter().sum::<usize>(),"retainedIssueCount":result.total,"truncatedCategories":[],
             "clientCount":facets["clients"].as_array().map_or(0,Vec::len),"refreshPending":false},

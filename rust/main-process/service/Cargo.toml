@@ -7,18 +7,26 @@ publish = false
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+chrono = "0.4"
 netnexus-bmp-sample.workspace = true
 netnexus-codec-packet.workspace = true
 netnexus-contracts.workspace = true
 netnexus-ftp.workspace = true
+netnexus-grpc.workspace = true
+netnexus-log.workspace = true
 netnexus-network-tools.workspace = true
 netnexus-routing.workspace = true
+netnexus-rpki.workspace = true
+netnexus-services.workspace = true
 netnexus-socket-tools.workspace = true
 netnexus-storage.workspace = true
 netnexus-syslog.workspace = true
 netnexus-tftp.workspace = true
 netnexus-tools.workspace = true
 netnexus-transfer-fs.workspace = true
+netnexus-yang.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync"] }
+uuid = { version = "1", features = ["v4"] }

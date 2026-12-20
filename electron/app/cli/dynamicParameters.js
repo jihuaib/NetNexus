@@ -1,6 +1,9 @@
+const { KEY } = require('./telnet');
+const DEFAULT_PROVIDER_TIMEOUT_MS = 3000;
+
 class DynamicParameterRegistry {
-    constructor({ timeoutMs = 3000 } = {}) {
-        this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000;
+    constructor({ timeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS } = {}) {
+        this.timeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_PROVIDER_TIMEOUT_MS;
         this.providers = new Map();
     }
 
@@ -94,7 +97,7 @@ function normalizeCandidates(values, context) {
 
 function isControlCharacter(character) {
     const code = character.charCodeAt(0);
-    return code < 32 || code === 127;
+    return code < KEY.SPACE || code === KEY.DELETE;
 }
 
 function failedResolution(provider, code, message) {

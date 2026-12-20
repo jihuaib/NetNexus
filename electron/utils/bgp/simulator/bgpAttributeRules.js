@@ -2,7 +2,7 @@ const ipaddr = require('ipaddr.js');
 const { ATTRIBUTE_BY_TYPE, ATTRIBUTE_DEFAULTS } = require('../bgpAttributeRegistry');
 const { normalizeAsPathSegmentType } = require('../bgpAsPath');
 const { formatAsPath, mapAsPathSegments } = require('../../../../shared/bgpAsPath');
-const { BGP_AS_PATH_TYPE } = require('../../../const/bgpConst');
+const { BGP_AS_PATH_TYPE, BGP_PATH_ATTR_FLAGS } = require('../../../const/bgpConst');
 const {
     normalizeRouterId,
     normalizeClusterList,
@@ -19,6 +19,8 @@ const { normalizeEvpnSrv6Parameters, validateEvpnSrv6Sid } = require('../../../.
 const { normalizeSrPolicyPath } = require('../../../../shared/bgpSrPolicy');
 const { isAttributeApplicable, isAttributeRequired } = require('../../../../shared/bgpAttributeConditions');
 
+const MAX_EXTENDED_ATTRIBUTE_BYTES = 0xffff;
+const MAX_SRV6_ENDPOINT_BEHAVIOR = 0xffff;
 const MAX_UINT32 = 0xffffffff;
 const MAX_IPV6 = (1n << 128n) - 1n;
 const SRV6_STRUCTURE_FIELDS = [
@@ -118,12 +120,12 @@ function customAttribute(rule, value) {
     const typeCode = integer(rule.typeCode, 1, 255, '自定义属性类型码');
     let flags = integer(rule.flags ?? ATTRIBUTE_DEFAULTS.custom.flags, 0, 255, '自定义属性Flags');
     const length = hex.length / 2;
-    if (length > 0xffff) throw new Error('自定义属性值长度不能超过65535字节');
-    if (length > 255) flags |= 0x10;
-    const header = Buffer.alloc(flags & 0x10 ? 4 : 3);
+    if (length > MAX_EXTENDED_ATTRIBUTE_BYTES) throw new Error('自定义属性值长度不能超过65535字节');
+    if (length > 255) flags |= BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH;
+    const header = Buffer.alloc(flags & BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH ? 4 : 3);
     header[0] = flags;
     header[1] = typeCode;
-    if (flags & 0x10) header.writeUInt16BE(length, 2);
+    if (flags & BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) header.writeUInt16BE(length, 2);
     else header[2] = length;
     return header.toString('hex') + hex;
 }
@@ -206,7 +208,7 @@ function compileRule(source, routeCount, addressFamily, config) {
                     metadata.familyDefaults?.[addressFamily]?.endpointBehavior ??
                     metadata.default.endpointBehavior,
                 0,
-                0xffff,
+                MAX_SRV6_ENDPOINT_BEHAVIOR,
                 'SRv6 Endpoint Behavior'
             );
         const srv6SidStructure =

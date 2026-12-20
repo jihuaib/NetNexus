@@ -1,6 +1,9 @@
 import { IP_TYPE } from '../const/ipConst';
 
 // 通用验证工具和常量
+export const MAX_PORT = 65535;
+const FIRST_NON_PRIVILEGED_PORT = 1024;
+const MAX_ASN = 0xffffffff;
 
 // 正则表达式
 export const REGEX = {
@@ -39,7 +42,7 @@ export const isValidPort = value => {
         return false;
     }
     const num = Number(value);
-    return num >= 1024 && num <= 65535;
+    return num >= FIRST_NON_PRIVILEGED_PORT && num <= MAX_PORT;
 };
 
 export const isASN = value => {
@@ -47,7 +50,7 @@ export const isASN = value => {
         return false;
     }
     const num = Number(value);
-    return num >= 1 && num <= 4294967295;
+    return num >= 1 && num <= MAX_ASN;
 };
 
 export const isNumber = value => {
@@ -375,7 +378,7 @@ export const createPacketDataValidationRules = () => {
         ],
         protocolPort: [
             {
-                validator: value => value === '' || validators.range(1, 65535)(value),
+                validator: value => value === '' || validators.range(1, MAX_PORT)(value),
                 message: '请输入1-65535之间的数字'
             }
         ]
@@ -393,7 +396,7 @@ export const createFtpConfigValidationRules = () => {
                 message: '请输入端口号'
             },
             {
-                validator: value => validators.range(1, 65535)(value),
+                validator: value => validators.range(1, MAX_PORT)(value),
                 message: '请输入1-65535之间的数字'
             }
         ]
@@ -576,9 +579,7 @@ export const createRpkiAspaValidationRules = () => {
                         .map(s => s.trim())
                         .filter(s => s.length > 0);
                     const providerAsns = parts.map(p => Number(p));
-                    const hasInvalidAsn = providerAsns.some(
-                        asn => !Number.isInteger(asn) || asn < 0 || asn > 4294967295
-                    );
+                    const hasInvalidAsn = providerAsns.some(asn => !Number.isInteger(asn) || asn < 0 || asn > MAX_ASN);
                     return !hasInvalidAsn;
                 },
                 message: 'Provider ASN 必须是逗号分隔的 0-4294967295 整数列表'
@@ -614,7 +615,7 @@ export const createSnmpConfigValidationRules = () => {
                 message: '请输入监听端口'
             },
             {
-                validator: value => validators.range(1, 65535)(value),
+                validator: value => validators.range(1, MAX_PORT)(value),
                 message: '端口范围1-65535'
             }
         ],
@@ -624,7 +625,7 @@ export const createSnmpConfigValidationRules = () => {
                 message: '请输入查询端口'
             },
             {
-                validator: value => validators.range(1, 65535)(value),
+                validator: value => validators.range(1, MAX_PORT)(value),
                 message: '查询端口范围1-65535'
             }
         ],

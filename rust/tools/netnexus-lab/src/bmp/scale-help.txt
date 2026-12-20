@@ -1,0 +1,18 @@
+Usage: npm run mock:bmp:scale -- [options]
+
+Options:
+  --host <ip>              BMP server host, default 127.0.0.1
+  --port <port>            BMP server port, default 1790
+  --peers <count>          BGP peers under the mock router, default 100
+  --routes <count>         routes per peer, split evenly across --families, default 10000
+  --loc-rib-routes <count> Loc-RIB routes per family, default 100000
+  --families <list>        comma separated: ipv4-unicast, ipv6-unicast, vpnv4, vpnv6
+  --batch <count>          NLRIs per UPDATE message, default 50
+  --interval <ms>          delay after each peer finishes its table, default 0
+  --unique-prefixes        every peer announces its own prefixes (default: peers share one table,
+                           like a real full-table feed, with per-peer next hop / AS path)
+  --withdraw-percent <n>   after EOR, withdraw n% of every peer's routes (default 0)
+  --sys-name <name>        BMP Initiation sysName, default netnexus-scale-router
+  --once                   close the TCP connection after sending instead of keeping it open
+  --dry-run                only count messages/bytes, do not connect
+  -h, --help               show this help

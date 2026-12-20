@@ -1,3 +1,15 @@
+const { EVPN } = require('../../../../shared/bgpRouteTypes.json');
+const {
+    OCTET_BITS,
+    EVPN_ESI_BYTES,
+    MPLS_ENTRY_BYTES,
+    MPLS_LABEL_SHIFT,
+    MPLS_BOTTOM_OF_STACK,
+    MPLS_EXP_MASK,
+    PREFIX_SID_TLV,
+    SID_INFORMATION_SUB_TLV,
+    SID_STRUCTURE_SUB_SUB_TLV
+} = require('../bgpWire');
 const SRV6_ENDPOINT_BEHAVIOR_NAMES = require('../../../../shared/bgpSrv6EndpointBehaviors.json');
 const { formatEvpnPrefix } = require('../../../../shared/bgpNlriPrefix');
 const BgpConst = require('../../../const/bgpConst');
@@ -6,18 +18,33 @@ const { rdBufferToString } = require('../bgpEncoding');
 const { formatIpAddressList } = require('./common');
 const { getBgpTunnelTypeName } = require('../../../../shared/bgpCommunityParser');
 
+const MAC_BITS = 48;
+const MAC_BYTES = MAC_BITS / OCTET_BITS;
+const REGION_ID_BYTES = 8;
+const ETHERNET_TAG_BYTES = 4;
+const ADDRESS_LENGTH_BYTES = 1;
+const SRV6_IMPLICIT_NULL = 3 << MPLS_LABEL_SHIFT;
+// Route lengths exclude the route type and length octets.
+const AUTO_DISCOVERY_BYTES = BgpConst.BGP_RD_LEN + EVPN_ESI_BYTES + ETHERNET_TAG_BYTES + MPLS_ENTRY_BYTES;
+const MULTICAST_BASE_BYTES = BgpConst.BGP_RD_LEN + ETHERNET_TAG_BYTES + ADDRESS_LENGTH_BYTES;
+const SEGMENT_BASE_BYTES = BgpConst.BGP_RD_LEN + EVPN_ESI_BYTES + ADDRESS_LENGTH_BYTES;
+const PREFIX_BASE_BYTES = AUTO_DISCOVERY_BYTES + ADDRESS_LENGTH_BYTES;
+const PREFIX_V4_BYTES = PREFIX_BASE_BYTES + 2 * BgpConst.IP_HOST_BYTE_LEN;
+const PREFIX_V6_BYTES = PREFIX_BASE_BYTES + 2 * BgpConst.IPV6_HOST_BYTE_LEN;
+const PER_REGION_BYTES = BgpConst.BGP_RD_LEN + ETHERNET_TAG_BYTES + REGION_ID_BYTES;
+
 const EVPN_ROUTE_TYPE_NAMES = {
-    1: 'Ethernet A-D',
-    2: 'MAC/IP Advertisement',
-    3: 'Inclusive Multicast Ethernet Tag',
-    4: 'Ethernet Segment',
-    5: 'IP Prefix',
-    6: 'Selective Multicast Ethernet Tag',
-    7: 'Multicast Membership Report Synch',
-    8: 'Multicast Leave Synch',
-    9: 'Per-Region I-PMSI A-D',
-    10: 'S-PMSI A-D',
-    11: 'Leaf A-D'
+    [EVPN.AUTO_DISCOVERY]: 'Ethernet A-D',
+    [EVPN.MAC_IP]: 'MAC/IP Advertisement',
+    [EVPN.INCLUSIVE_MULTICAST]: 'Inclusive Multicast Ethernet Tag',
+    [EVPN.ETHERNET_SEGMENT]: 'Ethernet Segment',
+    [EVPN.IP_PREFIX]: 'IP Prefix',
+    [EVPN.SELECTIVE_MULTICAST]: 'Selective Multicast Ethernet Tag',
+    [EVPN.MEMBERSHIP_REPORT]: 'Multicast Membership Report Synch',
+    [EVPN.LEAVE_SYNC]: 'Multicast Leave Synch',
+    [EVPN.PER_REGION_I_PMSI_AD]: 'Per-Region I-PMSI A-D',
+    [EVPN.S_PMSI_AD]: 'S-PMSI A-D',
+    [EVPN.LEAF_AD]: 'Leaf A-D'
 };
 
 const BGP_TUNNEL_TYPE = {
@@ -62,22 +89,22 @@ const EXT_COMMUNITY_SUB_TYPE_ENCAPSULATION = 0x0c;
 
 const BGP_PREFIX_SID_TLV_TYPE_NAMES = {
     0: 'Reserved',
-    1: 'Label-Index',
+    [PREFIX_SID_TLV.LABEL_INDEX]: 'Label-Index',
     2: 'Deprecated',
-    3: 'Originator SRGB',
-    4: 'SRv6-VPN SID (Deprecated)',
-    5: 'SRv6 L3 Service',
-    6: 'SRv6 L2 Service',
-    7: 'SRv6 Transport',
+    [PREFIX_SID_TLV.ORIGINATOR_SRGB]: 'Originator SRGB',
+    [PREFIX_SID_TLV.SRV6_VPN]: 'SRv6-VPN SID (Deprecated)',
+    [PREFIX_SID_TLV.SRV6_L3_SERVICE]: 'SRv6 L3 Service',
+    [PREFIX_SID_TLV.SRV6_L2_SERVICE]: 'SRv6 L2 Service',
+    [PREFIX_SID_TLV.SRV6_TRANSPORT]: 'SRv6 Transport',
     255: 'Reserved'
 };
 
 const SRV6_SERVICE_SUB_TLV_TYPE_NAMES = {
-    1: 'SRv6 SID Information'
+    [SID_INFORMATION_SUB_TLV]: 'SRv6 SID Information'
 };
 
 const SRV6_SERVICE_DATA_SUB_SUB_TLV_TYPE_NAMES = {
-    1: 'SRv6 SID Structure'
+    [SID_STRUCTURE_SUB_SUB_TLV]: 'SRv6 SID Structure'
 };
 
 function getPmsiTunnelTypeName(tunnelType) {
@@ -172,7 +199,7 @@ function formatEvpnLabel(label, labelType) {
         return mplsText;
     }
     if (labelType === 'srv6') {
-        return label.raw24 === 0x30 ? 'SRv6 Implicit NULL (3)' : `SRv6 0x${label.rawHex}`;
+        return label.raw24 === SRV6_IMPLICIT_NULL ? 'SRv6 Implicit NULL (3)' : `SRv6 0x${label.rawHex}`;
     }
     return `${mplsText}/VNI ${label.vni}`;
 }
@@ -192,15 +219,15 @@ function annotateEvpnLabel(label, encapsulation) {
 }
 
 function buildEvpnLabel(raw24) {
-    const mplsLabel = raw24 >> 4;
+    const mplsLabel = raw24 >> MPLS_LABEL_SHIFT;
     const label = {
         label: mplsLabel,
         mplsLabel,
         vni: raw24,
         raw24,
         rawHex: raw24.toString(16).padStart(6, '0'),
-        exp: (raw24 >> 1) & 0x07,
-        bottom: (raw24 & 0x01) === 1
+        exp: (raw24 >> 1) & MPLS_EXP_MASK,
+        bottom: Boolean(raw24 & MPLS_BOTTOM_OF_STACK)
     };
 
     return annotateEvpnLabel(label, null);
@@ -237,7 +264,7 @@ function readEvpnUint8(buffer, position, fieldName, errors) {
 }
 
 function readEvpnLabel(buffer, position, fieldName, errors) {
-    if (position + 3 > buffer.length) {
+    if (position + MPLS_ENTRY_BYTES > buffer.length) {
         errors.push(`EVPN ${fieldName} is truncated`);
         return {
             label: null,
@@ -245,10 +272,10 @@ function readEvpnLabel(buffer, position, fieldName, errors) {
         };
     }
 
-    const entry = (buffer[position] << 16) | (buffer[position + 1] << 8) | buffer[position + 2];
+    const entry = buffer.readUIntBE(position, MPLS_ENTRY_BYTES);
     return {
         label: buildEvpnLabel(entry),
-        position: position + 3
+        position: position + MPLS_ENTRY_BYTES
     };
 }
 
@@ -350,7 +377,7 @@ function parseEvpnIpPrefix(buffer, position, prefixLength, isIpv6, fieldName, er
 function buildEvpnRoute(routeType, routeLength, routeValue, parsed) {
     const rdRaw =
         parsed.rdRaw ||
-        (parsed.rd && routeType !== 11 && routeValue.length >= BgpConst.BGP_RD_LEN
+        (parsed.rd && routeType !== EVPN.LEAF_AD && routeValue.length >= BgpConst.BGP_RD_LEN
             ? `raw:${routeValue.subarray(0, BgpConst.BGP_RD_LEN).toString('hex')}`
             : null);
     return {
@@ -370,14 +397,14 @@ function buildEvpnRoute(routeType, routeLength, routeValue, parsed) {
 
 function parseEvpnEthernetAutoDiscoveryRoute(routeType, routeLength, routeValue) {
     const errors = [];
-    if (routeLength !== 25) {
+    if (routeLength !== AUTO_DISCOVERY_BYTES) {
         errors.push(`EVPN Ethernet A-D route length must be 25 octets: ${routeLength}`);
     }
 
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
@@ -405,26 +432,40 @@ function parseEvpnMacIpAdvertisementRoute(routeType, routeLength, routeValue) {
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
 
     const macLength = position < routeValue.length ? routeValue[position] : 0;
     position += 1;
-    if (macLength !== 48) {
+    if (macLength !== MAC_BITS) {
         errors.push(`EVPN MAC/IP Advertisement MAC length is unsupported: ${macLength}`);
     }
-    const macResult = readEvpnBytes(routeValue, position, Math.ceil(macLength / 8), 'MAC Address', errors);
+    const macResult = readEvpnBytes(routeValue, position, Math.ceil(macLength / OCTET_BITS), 'MAC Address', errors);
     position = macResult.position;
 
     const ipLength = position < routeValue.length ? routeValue[position] : 0;
     position += 1;
     const ipBytes =
-        ipLength === 0 ? 0 : ipLength === BgpConst.IP_HOST_LEN ? 4 : ipLength === BgpConst.IPV6_HOST_LEN ? 16 : null;
+        ipLength === 0
+            ? 0
+            : ipLength === BgpConst.IP_HOST_LEN
+              ? BgpConst.IP_HOST_BYTE_LEN
+              : ipLength === BgpConst.IPV6_HOST_LEN
+                ? BgpConst.IPV6_HOST_BYTE_LEN
+                : null;
     if (ipBytes !== null) {
-        const expectedLength = 8 + 10 + 4 + 1 + 6 + 1 + ipBytes + 3;
-        if (routeLength !== expectedLength && routeLength !== expectedLength + 3) {
+        const expectedLength =
+            BgpConst.BGP_RD_LEN +
+            EVPN_ESI_BYTES +
+            ETHERNET_TAG_BYTES +
+            ADDRESS_LENGTH_BYTES +
+            MAC_BYTES +
+            ADDRESS_LENGTH_BYTES +
+            ipBytes +
+            MPLS_ENTRY_BYTES;
+        if (routeLength !== expectedLength && routeLength !== expectedLength + MPLS_ENTRY_BYTES) {
             errors.push(`EVPN MAC/IP Advertisement route length is inconsistent: ${routeLength}`);
         }
     }
@@ -434,7 +475,7 @@ function parseEvpnMacIpAdvertisementRoute(routeType, routeLength, routeValue) {
     const labelResult = readEvpnLabel(routeValue, position, 'MPLS Label 1', errors);
     position = labelResult.position;
     const labels = labelResult.label ? [labelResult.label] : [];
-    if (position + 3 <= routeValue.length) {
+    if (position + MPLS_ENTRY_BYTES <= routeValue.length) {
         const label2Result = readEvpnLabel(routeValue, position, 'MPLS Label 2', errors);
         position = label2Result.position;
         if (label2Result.label) {
@@ -475,10 +516,10 @@ function parseEvpnInclusiveMulticastRoute(routeType, routeLength, routeValue) {
     position = tagResult.position;
     const ipLength = position < routeValue.length ? routeValue[position] : 0;
     position += 1;
-    if (ipLength === BgpConst.IP_HOST_LEN && routeLength !== 17) {
+    if (ipLength === BgpConst.IP_HOST_LEN && routeLength !== MULTICAST_BASE_BYTES + BgpConst.IP_HOST_BYTE_LEN) {
         errors.push(`EVPN Inclusive Multicast IPv4 route length must be 17 octets: ${routeLength}`);
     }
-    if (ipLength === BgpConst.IPV6_HOST_LEN && routeLength !== 29) {
+    if (ipLength === BgpConst.IPV6_HOST_LEN && routeLength !== MULTICAST_BASE_BYTES + BgpConst.IPV6_HOST_BYTE_LEN) {
         errors.push(`EVPN Inclusive Multicast IPv6 route length must be 29 octets: ${routeLength}`);
     }
     const originResult = parseEvpnIpByLength(routeValue, position, ipLength, 'Originating Router IP', errors);
@@ -507,14 +548,14 @@ function parseEvpnEthernetSegmentRoute(routeType, routeLength, routeValue) {
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const ipLength = position < routeValue.length ? routeValue[position] : 0;
     position += 1;
-    if (ipLength === BgpConst.IP_HOST_LEN && routeLength !== 23) {
+    if (ipLength === BgpConst.IP_HOST_LEN && routeLength !== SEGMENT_BASE_BYTES + BgpConst.IP_HOST_BYTE_LEN) {
         errors.push(`EVPN Ethernet Segment IPv4 route length must be 23 octets: ${routeLength}`);
     }
-    if (ipLength === BgpConst.IPV6_HOST_LEN && routeLength !== 35) {
+    if (ipLength === BgpConst.IPV6_HOST_LEN && routeLength !== SEGMENT_BASE_BYTES + BgpConst.IPV6_HOST_BYTE_LEN) {
         errors.push(`EVPN Ethernet Segment IPv6 route length must be 35 octets: ${routeLength}`);
     }
     const originResult = parseEvpnIpByLength(routeValue, position, ipLength, 'Originating Router IP', errors);
@@ -543,14 +584,14 @@ function parseEvpnIpPrefixRoute(routeType, routeLength, routeValue) {
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
     const prefixLength = position < routeValue.length ? routeValue[position] : 0;
     position += 1;
-    const isIpv6 = routeLength >= 58 || prefixLength > BgpConst.IP_HOST_LEN;
-    if (routeLength !== 34 && routeLength !== 58) {
+    const isIpv6 = routeLength >= PREFIX_V6_BYTES || prefixLength > BgpConst.IP_HOST_LEN;
+    if (routeLength !== PREFIX_V4_BYTES && routeLength !== PREFIX_V6_BYTES) {
         errors.push(`EVPN IP Prefix route length must be 34 or 58 octets: ${routeLength}`);
     }
     const prefixResult = parseEvpnIpPrefix(routeValue, position, prefixLength, isIpv6, 'IP Prefix', errors);
@@ -627,7 +668,7 @@ function parseEvpnMulticastMembershipReportSynchRoute(routeType, routeLength, ro
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
@@ -664,7 +705,7 @@ function parseEvpnMulticastLeaveSynchRoute(routeType, routeLength, routeValue) {
     let position = 0;
     const rdResult = readEvpnRd(routeValue, position, errors);
     position = rdResult.position;
-    const esiResult = readEvpnBytes(routeValue, position, 10, 'ESI', errors);
+    const esiResult = readEvpnBytes(routeValue, position, EVPN_ESI_BYTES, 'ESI', errors);
     position = esiResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
@@ -704,7 +745,7 @@ function parseEvpnMulticastLeaveSynchRoute(routeType, routeLength, routeValue) {
 
 function parseEvpnPerRegionIPmsiAdRoute(routeType, routeLength, routeValue) {
     const errors = [];
-    if (routeLength !== 20) {
+    if (routeLength !== PER_REGION_BYTES) {
         errors.push(`EVPN Per-Region I-PMSI A-D route length must be 20 octets: ${routeLength}`);
     }
 
@@ -713,7 +754,7 @@ function parseEvpnPerRegionIPmsiAdRoute(routeType, routeLength, routeValue) {
     position = rdResult.position;
     const tagResult = readEvpnUint32(routeValue, position, 'Ethernet Tag ID', errors);
     position = tagResult.position;
-    const regionResult = readEvpnBytes(routeValue, position, 8, 'Region ID', errors);
+    const regionResult = readEvpnBytes(routeValue, position, REGION_ID_BYTES, 'Region ID', errors);
     position = regionResult.position;
     addEvpnTrailingByteError(routeValue, position, 'Per-Region I-PMSI A-D', errors);
 
@@ -820,7 +861,7 @@ function buildEvpnLeafAdRouteKeyFields(routeKey, errors) {
         return fields;
     }
 
-    if (routeKeyRouteType !== 11) {
+    if (routeKeyRouteType !== EVPN.LEAF_AD) {
         const keyRoute = parseEvpnNlri(routeKey, 0).route;
         fields.routeKeyPrefix = keyRoute.prefix;
         fields.routeKeyRoute = {
@@ -894,57 +935,57 @@ function parseEvpnNlri(buffer, position) {
     position = routeEnd;
 
     switch (routeType) {
-        case 1:
+        case EVPN.AUTO_DISCOVERY:
             return {
                 position,
                 route: parseEvpnEthernetAutoDiscoveryRoute(routeType, routeLength, routeValue)
             };
-        case 2:
+        case EVPN.MAC_IP:
             return {
                 position,
                 route: parseEvpnMacIpAdvertisementRoute(routeType, routeLength, routeValue)
             };
-        case 3:
+        case EVPN.INCLUSIVE_MULTICAST:
             return {
                 position,
                 route: parseEvpnInclusiveMulticastRoute(routeType, routeLength, routeValue)
             };
-        case 4:
+        case EVPN.ETHERNET_SEGMENT:
             return {
                 position,
                 route: parseEvpnEthernetSegmentRoute(routeType, routeLength, routeValue)
             };
-        case 5:
+        case EVPN.IP_PREFIX:
             return {
                 position,
                 route: parseEvpnIpPrefixRoute(routeType, routeLength, routeValue)
             };
-        case 6:
+        case EVPN.SELECTIVE_MULTICAST:
             return {
                 position,
                 route: parseEvpnSelectiveMulticastEthernetTagRoute(routeType, routeLength, routeValue)
             };
-        case 7:
+        case EVPN.MEMBERSHIP_REPORT:
             return {
                 position,
                 route: parseEvpnMulticastMembershipReportSynchRoute(routeType, routeLength, routeValue)
             };
-        case 8:
+        case EVPN.LEAVE_SYNC:
             return {
                 position,
                 route: parseEvpnMulticastLeaveSynchRoute(routeType, routeLength, routeValue)
             };
-        case 9:
+        case EVPN.PER_REGION_I_PMSI_AD:
             return {
                 position,
                 route: parseEvpnPerRegionIPmsiAdRoute(routeType, routeLength, routeValue)
             };
-        case 10:
+        case EVPN.S_PMSI_AD:
             return {
                 position,
                 route: parseEvpnSPmsiAdRoute(routeType, routeLength, routeValue)
             };
-        case 11:
+        case EVPN.LEAF_AD:
             return {
                 position,
                 route: parseEvpnLeafAdRoute(routeType, routeLength, routeValue)

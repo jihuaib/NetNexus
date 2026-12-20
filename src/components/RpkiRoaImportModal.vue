@@ -12,6 +12,7 @@
         :validator="validateImport"
         width="560px"
         @request-select="selectLocalFile"
+        @files-dropped="onFilesDropped"
         @submit="handleImport"
     >
         <template #select-icon><FileSearchOutlined /></template>
@@ -33,8 +34,10 @@
 
 <script setup>
     import { ref, watch } from 'vue';
+    import { useRpkiImport } from '../platform/rpki';
     import { notify } from '../utils/notify';
     import { FileSearchOutlined } from 'netnexus-ui/icons';
+    const { selectedFilePath, selectJsonFile, onFilesDropped, importJson } = useRpkiImport('roas');
     const props = defineProps({
         open: {
             type: Boolean,
@@ -48,7 +51,6 @@
     const importing = ref(false);
     const importMode = ref('limited');
     const importLimit = ref(10000);
-    const selectedFilePath = ref('');
 
     watch(
         () => props.open,
@@ -63,7 +65,7 @@
 
     const selectLocalFile = async () => {
         try {
-            const result = await window.rpkiApi.selectRoaJsonFile();
+            const result = await selectJsonFile();
             if (result.status === 'success' && result.data) {
                 selectedFilePath.value = result.data;
             } else if (result.status === 'error') {
@@ -86,7 +88,7 @@
     const handleImport = async filePath => {
         importing.value = true;
         try {
-            const result = await window.rpkiApi.importRoaJson({
+            const result = await importJson({
                 filePath,
                 limit: importMode.value === 'limited' ? importLimit.value : null
             });

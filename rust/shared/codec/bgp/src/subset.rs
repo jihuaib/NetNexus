@@ -42,7 +42,7 @@ pub fn decode_update(input: &[u8], context: DecodeContext) -> Result<Update> {
         "expected IPv4 unicast with four-byte ASNs and no Add-Path"
     );
     ensure!(
-        frame_length(input)? == input.len() && input[18] == 2,
+        frame_length(input)? == input.len() && input[crate::TYPE_OFFSET] == crate::message::UPDATE,
         "expected UPDATE"
     );
     let update = update::decode(
@@ -56,7 +56,7 @@ pub fn decode_update(input: &[u8], context: DecodeContext) -> Result<Update> {
         "unexpected withdrawals or MP attributes"
     );
     ensure!(
-        attrs.segments.len() == 1 && attrs.segments[0].kind == 2,
+        attrs.segments.len() == 1 && attrs.segments[0].kind == crate::segment::SEQUENCE,
         "expected a single AS_SEQUENCE"
     );
     let Some(IpAddr::V4(next_hop)) = attrs.next_hop else {

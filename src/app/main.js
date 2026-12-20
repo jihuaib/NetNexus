@@ -1,3 +1,7 @@
+import { grpcModule, grpcMonitor } from '../router/grpc';
+import { yangModule, yangMonitors } from '../router/yang';
+import { snmpModule, snmpMonitor } from '../router/snmp';
+import { serviceModules } from '../router/services';
 import { createApp, nextTick } from 'vue';
 import NetNexusUi, { initializeTheme } from 'netnexus-ui';
 import 'netnexus-ui/reset.css';
@@ -15,7 +19,7 @@ import {
     syslogMonitor
 } from '../router/shared';
 import { consumeBootstrap, signalReadyAfterPaint, signalStartupError } from '../platform/windows';
-import { bgpModule, bmpModule, bmpMonitors } from '../router/routing';
+import { bgpModule, bmpModule, bmpMonitors, rpkiModule } from '../router/routing';
 import { toolsModule } from '../router/tools';
 import { ftpModule, tftpModule } from '../router/transfer';
 import { createSession } from './session';
@@ -24,7 +28,10 @@ async function mountApp() {
     const code = consumeBootstrap();
     initializeTheme();
     const router = createAppRouter([
-        { ...monitorWindow, children: [processMonitor, syslogMonitor, ...bmpMonitors] },
+        {
+            ...monitorWindow,
+            children: [processMonitor, syslogMonitor, grpcMonitor, snmpMonitor, ...bmpMonitors, ...yangMonitors]
+        },
         {
             ...mainWindow,
             children: [
@@ -32,7 +39,11 @@ async function mountApp() {
                 toolsModule,
                 syslogModule,
                 ftpModule,
+                snmpModule,
+                grpcModule,
+                yangModule,
                 tftpModule,
+                ...serviceModules,
                 bgpModule,
                 {
                     ...bmpModule,
@@ -46,6 +57,7 @@ async function mountApp() {
                         }
                     ]
                 },
+                rpkiModule,
                 { path: '/settings', component: () => import('../view/settings/AppSettings.vue') },
                 { path: '/about', component: () => import('../view/settings/AppSettings.vue') }
             ]

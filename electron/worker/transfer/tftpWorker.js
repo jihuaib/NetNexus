@@ -5,7 +5,10 @@ const WorkerMessageHandler = require('../core/workerMessageHandler');
 const TftpSession = require('./tftpSession');
 const TftpConst = require('../../const/tftpConst');
 
+const { OPCODE_BYTES, TIMEOUT_SECONDS } = require('./tftpWire');
 const OP = TftpConst.TFTP_OPCODES;
+const MAX_RETRIES = 20;
+const MAX_PORT = 65535;
 
 function buildStartErrorMessage(error, port) {
     let hint = '';
@@ -49,7 +52,7 @@ class TftpWorker {
         const timeout = Number(config.timeout);
         const retries = Number(config.retries);
 
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        if (!Number.isInteger(port) || port < 1 || port > MAX_PORT) {
             throw new Error('监听端口范围应为 1-65535');
         }
         if (
@@ -59,10 +62,10 @@ class TftpWorker {
         ) {
             throw new Error(`块大小范围应为 ${TftpConst.TFTP_BLOCK_SIZE.MIN}-${TftpConst.TFTP_BLOCK_SIZE.MAX}`);
         }
-        if (!Number.isInteger(timeout) || timeout < 1 || timeout > 255) {
+        if (!Number.isInteger(timeout) || timeout < TIMEOUT_SECONDS.MIN || timeout > TIMEOUT_SECONDS.MAX) {
             throw new Error('超时时间范围应为 1-255 秒');
         }
-        if (!Number.isInteger(retries) || retries < 0 || retries > 20) {
+        if (!Number.isInteger(retries) || retries < 0 || retries > MAX_RETRIES) {
             throw new Error('重传次数范围应为 0-20');
         }
         if (!config.rootDir) {
@@ -187,7 +190,7 @@ class TftpWorker {
     }
 
     handleRequest(msg, rinfo, family, ipVersion) {
-        if (msg.length < 2) {
+        if (msg.length < OPCODE_BYTES) {
             return;
         }
         const opcode = msg.readUInt16BE(0);

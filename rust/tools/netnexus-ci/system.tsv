@@ -1,0 +1,50 @@
+ci/arp_parser.js	covered	rust/tools/netnexus-ci/tests/system.rs#arp_parser	复用了 ARP 请求报文，校验字段、地址、长度和相对偏移。Rust 包解析器以以太网头为起点。
+ci/better_sqlite3_runtime.js	electron	-	Node 原生模块 ABI、重建锁与运行环境，Rust 使用 rusqlite。
+ci/changelog_state.js	partial	rust/main-process/tests/ci_changelog.rs#changelog_version_history|rust/main-process/tests/ci_changelog.rs#changelog_desktop_validation_and_write_failure|rust/main-process/tests/ci_changelog.rs#changelog_corrupt_and_invalid_history_at_startup	首次未读、历史版本、重复标记、启动损坏、写失败回滚。Rust 版本和配置文件独立，非字符串为 HTTP 422，错误脱敏，运行中不重读损坏文件。
+ci/cli_commands.js	partial	rust/apps/server/tests/ci_external.rs#external_api_server_and_cli_commands	真实 Telnet、ID、统计、翻页和路由详情与 HTTP 对照，尚缺补全、长路由键、异步输入和终端长度组合。
+ci/external_api_server.js	partial	rust/apps/server/tests/ci_external.rs#external_api_server_and_cli_commands|rust/apps/server/tests/ci_external_body.rs#oversized_body_and_following_status	真实 HTTP v1、错误码、413 后连续查询、分页、详情不含 summary、停服拒绝查询和重启恢复。尚缺原 EVPN 的详情组合。
+ci/gobgp_bmp_lab_cli.js	covered	scripts/rust-interop/bmp-lab-cli.spec.js	共享 CLI 的参数、错误、帮助、格式和分派。真实双栈 GoBGP 对接 Rust BMP，22 条源路由，三个视图各 22 条，合计 66 条，核对连接及停止。
+ci/log_file_rotation.js	partial	rust/tools/netnexus-ci/tests/system.rs#log_file_rotation	真实文件轮转、容量、文件数量、配置更改及日志内容，未覆盖 Electron 文件系统故障注入。
+ci/log_file_settings.js	partial	rust/tools/netnexus-ci/tests/system.rs#log_file_settings	默认值、保存和重载、单字段回退、上下限及类型校验，未覆盖全部旧版设置迁移。
+ci/major_version_data_cleanup.js	electron	-	Electron 旧版用户目录清理与升级策略，Rust 存储使用独立目录。
+ci/major_version_dialog_parent.js	electron	-	Electron 主版本变更对话框与父窗口选择。
+ci/minified_ci_workspace.js	electron	-	Electron 压缩版测试工作目录复制、隔离和清理。
+ci/monitor_window.js	partial	rust/tools/netnexus-ci/tests/system.rs#monitor_window	监控窗口一次性凭证、权限隔离和撤销，未覆盖原窗口尺寸、原生单例与重建行为。
+ci/native_routes.js	partial	rust/tools/netnexus-ci/tests/network.rs#native_routes	路由写入的协议族、前缀、网关、网卡和度量参数拒绝路径，未修改宿主机路由或复刻 Windows 命令输出。
+ci/packaged_app_detection.js	electron	-	Electron 开发路径和应用打包状态判断。
+ci/process_resource_metrics.js	partial	rust/tools/netnexus-ci/tests/system.rs#process_resource_metrics	当前 PID、去重、预热、采样缓存和内存汇总，未覆盖所有平台的渲染器及 GPU 进程样本。
+ci/protocol_process_serialization.js	partial	rust/tools/netnexus-ci/tests/transport.rs#protocol_process_serialization	HTTP/2 请求携带嵌套结构、Unicode、空值、特殊字段和 2500 条路由，超限返回错误，未复刻 JS 专属对象。
+ci/protocol_process_transport.js	partial	rust/tools/netnexus-ci/tests/transport.rs#protocol_process_transport	真实 HTTP/2 并发、状态错误、事件顺序、断开与挂起请求结束，未复刻 Electron utilityProcess 细节。
+ci/protocol_validation_rules.js	covered	rust/sub-process/bgp/src/ci_bgp/preview.rs#protocol_validation_rules|scripts/rust-e2e/shared-views.spec.js	复用原共享 Vue 校验脚本全部断言，另有 Rust BGP 字段边界测试。
+ci/release_notes.js	electron	-	原 Electron 发布说明生成及版本元数据检查。
+ci/startup_splash.js	partial	scripts/rust-e2e/splash.spec.js	真实共享启动页的可见帧、底色、进度、渲染就绪和 Tauri 窗口交接。首次显示和二次启动时机不同，未验证 Windows 原生合成。
+ci/system_developer_options_window.js	partial	rust/main-process/tests/ci_desktop_settings.rs#system_developer_options_window	真实桌面窗口凭证，拒绝未注册操作和监控窗口调用，主窗重新授权后只触发一次。未验证真实 WebView 销毁后重建和日志。
+ci/tcp_ao_settings.js	partial	rust/tools/netnexus-ci/tests/network.rs#tcp_ao_settings	定时轮换、空档、重叠、ID、算法、长度及加密持久化，未覆盖完整调度器。
+ci/tcp_auth_naming.js	partial	rust/tools/netnexus-ci/tests/system.rs#tcp_auth_naming	拒绝旧名称并验证认证配置类型，未覆盖共享 UI 文案和命名检查。
+ci/tcp_md5_settings.js	partial	rust/tools/netnexus-ci/tests/network.rs#tcp_md5_settings	地址范围、重叠、数量、配置持久化与损坏文件，未实测平台内核加载。
+ci/ui_dependency_guard.js	covered	scripts/rust-e2e/shared-views.spec.js	复用原共享 UI 依赖、版本与构建检查。
+ci/ui_local_development.js	covered	scripts/rust-e2e/shared-views.spec.js	复用原 UI 本地开发、别名、入口和优化排除项检查。
+ci/updater_linux_policy.js	partial	rust/main-process/tests/ci_desktop_settings.rs#updater_linux_policy	在桌面 HTTP 层注入禁用在线更新的原生状态，验证手工安装、禁止自动设置与下载、安装拒绝。未实测 Linux 桌面更新器的启动调度和发布页，提示及错误格式不同。
+ci/vlan_interfaces.js	partial	rust/tools/netnexus-ci/tests/network.rs#vlan_interfaces|rust/main-process/network-tools/src/ci_platform.rs#vlan_interfaces	原 macOS 清单样例、状态、VID、重复检查、双栈地址、创建、回滚与删除，另测管理入口。未验证真机授权对话框。
+ci/vlan_linux.js	partial	rust/main-process/network-tools/src/ci_platform.rs#vlan_linux	模拟 iproute2 读写、缺工具、别名冲突、双栈、失败后核对接口编号及父接口和 VID 再回滚。Rust 以服务用户执行，未覆盖旧版提权路径。
+ci/vlan_windows.js	partial	rust/main-process/network-tools/src/ci_platform.rs#vlan_windows|scripts/rust-powershell/vlan.spec.js	原 PowerShell 模拟交换机的列表、创建、双栈、地址冲突回滚、重名、非外部交换机和删除保护均通过。Rust 使用编码命令，尚未在 Windows 验证原 PowerShell 缺失提示与真实进程启动。
+ci/windows_7_runtime_policy.js	electron	-	Electron 22 的 Windows 7 兼容检查，Rust 产品不面向 Windows 7。
+ci/yang_app_integration.js	partial	rust/sub-process/yang/tests/ci_yang_tasks.rs#yang_app_integration	配置标识隔离、非法输入拒绝、部分编译诊断及重启后按需恢复。缺完整应用任务取消和缓存失效矩阵。
+ci/yang_device_model_cache.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_device_model_cache	同设备切换固件、清单重排、无效清单、失效和重启恢复。缺自动重连和并发发现竞争。
+ci/yang_execution_history_limits.js	covered	scripts/rust-e2e/yang-large-rpc.spec.js|scripts/rust-e2e/shared-views.spec.js	复用共享 Vue 历史原断言，另在 Rust 服务验证 256 KiB 上限、大回复、标记隔离与清除。
+ci/yang_libyang_metadata.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_libyang_metadata	缺依赖、子模块、重复版本警告、非法语法和原文恢复。缺旧 JS 元数据升级和外部解析器不可用状态。
+ci/yang_libyang_packaging.js	partial	scripts/rust-e2e/yang-packaging.spec.js	只复制独立服务到空目录并隔离 PATH 和用户目录，验证 libyang 版本、设备模型下载、编译及重连恢复。缺跨平台发行包安装与加载验证。
+ci/yang_libyang_runtime.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_libyang_runtime	真实内置 libyang 版本、能力和导出。缺原外部程序查找和环境变量策略。
+ci/yang_main_process_boundary.js	partial	scripts/rust-e2e/yang.spec.js	连接和编译共用独立 YANG 子进程，停服查询返回空且无子进程，断开后释放。缺原 IPC 通道、超时和异常转发矩阵。
+ci/yang_notification_history.js	covered	rust/main-process/service/tests/ci_yang_service.rs#yang_notification_history|scripts/rust-e2e/shared-views.spec.js	复用原 Vue 通知抽屉、历史、选择和导出检查，另有 Rust 双配置隔离、已读、终止和清理测试。
+ci/yang_pane_resize.js	covered	scripts/rust-e2e/yang.spec.js|scripts/rust-e2e/shared-views.spec.js	复用共享 Vue 面板原断言，并用 Rust 服务驱动真实浏览器拖动分隔条、参数面板与窄屏布局。
+ci/yang_process_lifecycle.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_process_lifecycle|scripts/rust-e2e/yang.spec.js	真实 SSH 主动断开、远端关闭与测试连接后进程停止，查询返回空，拒绝离线导入、清空、编译和校验，重连后恢复模型及 Schema。缺完整任务事件断言。
+ci/yang_registry_compile.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_registry_compile	四文件、导入和子模块、编译进度、特性开关、缓存、失效和部分编译。缺完整偏差模块与树属性矩阵。
+ci/yang_registry_repository.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_registry_repository	元数据词法、目录载荷、来源合并、散列去重、工作区隔离和清理。缺目录遍历与不可变快照。
+ci/yang_registry_worker.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_registry_worker	导入、编译、重启命中、跨配置副本、树查询、诊断和清理。缺旧 worker 消息和跨工作区缓存复用。
+ci/yang_rpc_instance_validation.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_rpc_instance_validation	布尔、typedef、范围、模式、继承命名空间、错误位置和 GET 跳过。缺完整偏差模块及外部工具参数断言。
+ci/yang_runtime_close_abort.js	partial	scripts/rust-e2e/yang-close.spec.js	在编译和恢复读文件时断开、恢复中删除当前工作区，核对 5 秒内返回、挂起请求报错、子进程退出及重连或文件清理。缺原外置 helper 的专属错误码及取消状态事件。
+ci/yang_schema_contract.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_schema_contract	原生 Schema 版本、节点关系、枚举和空串语义。缺对伪造树字段的逐项拒绝。
+ci/yang_secure_credentials.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_secure_credentials	加密落盘、随机密文、密钥权限、损坏拒绝、密码和私钥脱敏及凭据清理。缺旧密钥跨进程初始化和平台兼容矩阵。
+ci/yang_task_and_worker_client.js	partial	rust/sub-process/yang/tests/ci_yang_tasks.rs#yang_task_and_worker_client	导入进度、任务 ID、成功和失败终态以及出错后继续请求。缺原 worker 进程通信与超时。
+ci/yang_workspace_dependency_versions.js	partial	rust/sub-process/yang/tests/ci_yang_models.rs#yang_workspace_dependency_versions	传递依赖、augment、范围校验及显式不匹配版本拒绝。缺外部备用目录和完整内置模型冲突。

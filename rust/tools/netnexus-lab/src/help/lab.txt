@@ -1,0 +1,27 @@
+Usage: netnexus-lab <command> [options]
+       npm run lab -- <command> [options]
+
+Protocol tools                         Original command alias
+  tcp             TCP echo server        mock:tcp
+  udp             UDP echo server        mock:udp
+  ftp             FTP login probe        mock:ftp
+  tftp            TFTP file transfer     mock:tftp
+  syslog          Syslog samples         test:syslog
+  bgp             BGP peer               mock:bgp
+  bmp             BMP sample router      mock:bmp
+  bmp:scale       BMP route generator    mock:bmp:scale
+  radius          RADIUS client          mock:radius
+  hwtacacs        HWTACACS client        mock:hwtacacs
+  dhcp            DHCPv4/v6 client       test:dhcp
+  ntp             NTP client             test:ntp
+  grpc            Telemetry dial-out     mock:grpc
+  netconf         NETCONF SSH device     mock:netconf
+  snmp            SNMP agent             mock:snmp
+  snmp:trap       SNMP trap sender       test:snmp
+
+Other commands
+  benchmark       Native measurements and historical comparisons
+  mrt             Generate a TABLE_DUMP fixture with --output FILE
+
+Example: netnexus-lab tftp --host 127.0.0.1 --port 1069 --mode read --filename demo.txt
+See docs/RUST_LAB.md for supported options and runtime dependencies.

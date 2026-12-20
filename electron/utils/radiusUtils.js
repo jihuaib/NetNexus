@@ -11,9 +11,27 @@ const {
     RADIUS_ERROR_CAUSES
 } = RadiusConst;
 
+const MAX_OCTET = 0xff;
+const MAX_UINT32 = 0xffffffff;
+const UINT32_BYTES = 4;
+const IPV4_BYTES = 4;
+const IPV6_BYTES = 16;
+const IPV6_BITS = 128;
+const IPV6_PREFIX_HEADER_BYTES = 2; // Reserved + prefix length
+
+const HEADER = { CODE: 0, IDENTIFIER: 1, LENGTH: 2, AUTHENTICATOR: 4 };
+const AUTHENTICATOR_BYTES = 16;
 const MAX_PACKET_LENGTH = 4096;
-const MIN_PACKET_LENGTH = 20;
-const MAX_ATTRIBUTE_VALUE_LENGTH = 253;
+const MIN_PACKET_LENGTH = HEADER.AUTHENTICATOR + AUTHENTICATOR_BYTES;
+const ATTRIBUTE_HEADER_BYTES = 2;
+const MAX_ATTRIBUTE_VALUE_LENGTH = MAX_OCTET - ATTRIBUTE_HEADER_BYTES;
+const VENDOR_HEADER_BYTES = UINT32_BYTES + ATTRIBUTE_HEADER_BYTES;
+const MAX_VENDOR_PAYLOAD = MAX_ATTRIBUTE_VALUE_LENGTH - VENDOR_HEADER_BYTES;
+const MESSAGE_AUTHENTICATOR_LENGTH = ATTRIBUTE_HEADER_BYTES + AUTHENTICATOR_BYTES;
+const PASSWORD_BLOCK_BYTES = 16;
+const MAX_PASSWORD_BYTES = 128;
+const CHAP_ID_BYTES = 1;
+const CHAP_RESPONSE_BYTES = 16;
 
 const CODE_NAMES = Object.fromEntries(Object.entries(RADIUS_CODES).map(([name, value]) => [value, name]));
 const ATTRIBUTE_NAMES = Object.fromEntries(Object.entries(RADIUS_ATTRIBUTES).map(([name, value]) => [value, name]));
@@ -49,28 +67,28 @@ function stringToBuffer(value) {
 
 function numberToBuffer(value) {
     const num = Number(value);
-    if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) {
+    if (!Number.isInteger(num) || num < 0 || num > MAX_UINT32) {
         throw new Error(`RADIUS integer attribute out of range: ${value}`);
     }
-    const buffer = Buffer.alloc(4);
+    const buffer = Buffer.alloc(UINT32_BYTES);
     buffer.writeUInt32BE(num >>> 0, 0);
     return buffer;
 }
 
 function ipToBuffer(ip) {
     const parts = String(ip || '').split('.');
-    if (parts.length !== 4) {
+    if (parts.length !== IPV4_BYTES) {
         throw new Error(`Invalid IPv4 address: ${ip}`);
     }
     const octets = parts.map(part => Number(part));
-    if (octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    if (octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > MAX_OCTET)) {
         throw new Error(`Invalid IPv4 address: ${ip}`);
     }
     return Buffer.from(octets);
 }
 
 function bufferToIp(buffer) {
-    if (!Buffer.isBuffer(buffer) || buffer.length !== 4) {
+    if (!Buffer.isBuffer(buffer) || buffer.length !== IPV4_BYTES) {
         return '';
     }
     return Array.from(buffer).join('.');
@@ -90,7 +108,7 @@ function ipv6ToBuffer(ip) {
 }
 
 function bufferToIpv6(buffer) {
-    if (!Buffer.isBuffer(buffer) || buffer.length !== 16) {
+    if (!Buffer.isBuffer(buffer) || buffer.length !== IPV6_BYTES) {
         return '';
     }
     try {
@@ -118,17 +136,17 @@ function normalizeAddress(address) {
 
 function encodeAttribute(type, value) {
     const attrType = Number(type);
-    if (!Number.isInteger(attrType) || attrType < 1 || attrType > 255) {
+    if (!Number.isInteger(attrType) || attrType < 1 || attrType > MAX_OCTET) {
         throw new Error(`Invalid RADIUS attribute type: ${type}`);
     }
     const attrValue = Buffer.isBuffer(value) ? value : Buffer.from(value || []);
     if (attrValue.length > MAX_ATTRIBUTE_VALUE_LENGTH) {
         throw new Error(`RADIUS attribute ${attrType} is longer than 253 octets`);
     }
-    const attr = Buffer.alloc(2 + attrValue.length);
+    const attr = Buffer.alloc(ATTRIBUTE_HEADER_BYTES + attrValue.length);
     attr.writeUInt8(attrType, 0);
     attr.writeUInt8(attr.length, 1);
-    attrValue.copy(attr, 2);
+    attrValue.copy(attr, ATTRIBUTE_HEADER_BYTES);
     return attr;
 }
 
@@ -166,7 +184,7 @@ function ipv6Attr(type, value) {
 function ipv6PrefixAttr(type, prefix) {
     const [address, lengthText] = String(prefix || '').split('/');
     const prefixLength = Number(lengthText);
-    if (!Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > 128) {
+    if (!Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > IPV6_BITS) {
         throw new Error(`Invalid IPv6 prefix length: ${prefix}`);
     }
     const addressBuffer = ipv6ToBuffer(address);
@@ -178,20 +196,20 @@ function vendorSpecificAttr(vendorId, vendorType, value) {
     const vendor = Number(vendorId);
     const type = Number(vendorType);
     const payload = Buffer.isBuffer(value) ? value : stringToBuffer(value);
-    if (!Number.isInteger(vendor) || vendor < 1 || vendor > 0xffffffff) {
+    if (!Number.isInteger(vendor) || vendor < 1 || vendor > MAX_UINT32) {
         throw new Error(`Invalid RADIUS vendor id: ${vendorId}`);
     }
-    if (!Number.isInteger(type) || type < 1 || type > 255) {
+    if (!Number.isInteger(type) || type < 1 || type > MAX_OCTET) {
         throw new Error(`Invalid RADIUS vendor attribute type: ${vendorType}`);
     }
-    if (payload.length > 247) {
+    if (payload.length > MAX_VENDOR_PAYLOAD) {
         throw new Error('Vendor-Specific payload is longer than 247 octets');
     }
-    const buffer = Buffer.alloc(6 + payload.length);
+    const buffer = Buffer.alloc(VENDOR_HEADER_BYTES + payload.length);
     buffer.writeUInt32BE(vendor >>> 0, 0);
-    buffer.writeUInt8(type, 4);
-    buffer.writeUInt8(2 + payload.length, 5);
-    payload.copy(buffer, 6);
+    buffer.writeUInt8(type, UINT32_BYTES);
+    buffer.writeUInt8(ATTRIBUTE_HEADER_BYTES + payload.length, UINT32_BYTES + 1);
+    payload.copy(buffer, VENDOR_HEADER_BYTES);
     return attr(RADIUS_ATTRIBUTES.VENDOR_SPECIFIC, buffer);
 }
 
@@ -203,9 +221,9 @@ function parsePacket(buffer) {
         throw new Error(`RADIUS packet shorter than ${MIN_PACKET_LENGTH} octets`);
     }
 
-    const code = buffer.readUInt8(0);
-    const identifier = buffer.readUInt8(1);
-    const length = buffer.readUInt16BE(2);
+    const code = buffer.readUInt8(HEADER.CODE);
+    const identifier = buffer.readUInt8(HEADER.IDENTIFIER);
+    const length = buffer.readUInt16BE(HEADER.LENGTH);
     if (length < MIN_PACKET_LENGTH || length > MAX_PACKET_LENGTH) {
         throw new Error(`Invalid RADIUS packet length: ${length}`);
     }
@@ -214,22 +232,22 @@ function parsePacket(buffer) {
     }
 
     const raw = buffer.slice(0, length);
-    const authenticator = raw.slice(4, 20);
+    const authenticator = raw.slice(HEADER.AUTHENTICATOR, MIN_PACKET_LENGTH);
     const attributes = [];
     let offset = MIN_PACKET_LENGTH;
     while (offset < length) {
-        if (offset + 2 > length) {
+        if (offset + ATTRIBUTE_HEADER_BYTES > length) {
             throw new Error('RADIUS attribute header is truncated');
         }
         const type = raw.readUInt8(offset);
         const attrLength = raw.readUInt8(offset + 1);
-        if (attrLength < 2) {
+        if (attrLength < ATTRIBUTE_HEADER_BYTES) {
             throw new Error(`Invalid RADIUS attribute length ${attrLength} for type ${type}`);
         }
         if (offset + attrLength > length) {
             throw new Error(`RADIUS attribute ${type} extends beyond packet length`);
         }
-        const value = raw.slice(offset + 2, offset + attrLength);
+        const value = raw.slice(offset + ATTRIBUTE_HEADER_BYTES, offset + attrLength);
         attributes.push({
             type,
             name: ATTRIBUTE_NAMES[type] || `Attribute-${type}`,
@@ -267,7 +285,7 @@ function getString(packet, type) {
 
 function getInteger(packet, type) {
     const item = getFirstAttribute(packet, type);
-    if (!item || item.value.length !== 4) {
+    if (!item || item.value.length !== UINT32_BYTES) {
         return null;
     }
     return item.value.readUInt32BE(0);
@@ -285,15 +303,21 @@ function getIpv6(packet, type) {
 
 function getIpv6Prefix(packet, type) {
     const item = getFirstAttribute(packet, type);
-    if (!item || item.value.length < 2 || item.value.length > 18) {
+    if (
+        !item ||
+        item.value.length < IPV6_PREFIX_HEADER_BYTES ||
+        item.value.length > IPV6_PREFIX_HEADER_BYTES + IPV6_BYTES
+    ) {
         return '';
     }
     const prefixLength = item.value.readUInt8(1);
-    if (prefixLength > 128) {
+    if (prefixLength > IPV6_BITS) {
         return '';
     }
-    const address = Buffer.alloc(16, 0);
-    item.value.slice(2).copy(address, 0, 0, Math.min(16, item.value.length - 2));
+    const address = Buffer.alloc(IPV6_BYTES, 0);
+    item.value
+        .slice(IPV6_PREFIX_HEADER_BYTES)
+        .copy(address, 0, 0, Math.min(IPV6_BYTES, item.value.length - IPV6_PREFIX_HEADER_BYTES));
     return `${bufferToIpv6(address)}/${prefixLength}`;
 }
 
@@ -308,17 +332,17 @@ function buildPacket(code, identifier, authenticator, attributes = []) {
         throw new Error(`RADIUS packet is longer than ${MAX_PACKET_LENGTH} octets`);
     }
     const packet = Buffer.alloc(length);
-    packet.writeUInt8(code, 0);
-    packet.writeUInt8(identifier & 0xff, 1);
-    packet.writeUInt16BE(length, 2);
-    (authenticator || Buffer.alloc(16)).copy(packet, 4);
+    packet.writeUInt8(code, HEADER.CODE);
+    packet.writeUInt8(identifier & MAX_OCTET, HEADER.IDENTIFIER);
+    packet.writeUInt16BE(length, HEADER.LENGTH);
+    (authenticator || Buffer.alloc(AUTHENTICATOR_BYTES)).copy(packet, HEADER.AUTHENTICATOR);
     attrs.copy(packet, MIN_PACKET_LENGTH);
     return packet;
 }
 
 function replaceAuthenticator(packet, authenticator) {
     const copy = Buffer.from(packet);
-    authenticator.copy(copy, 4);
+    authenticator.copy(copy, HEADER.AUTHENTICATOR);
     return copy;
 }
 
@@ -328,8 +352,8 @@ function zeroMessageAuthenticator(packet) {
     while (offset < copy.length) {
         const type = copy.readUInt8(offset);
         const length = copy.readUInt8(offset + 1);
-        if (type === RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR && length === 18) {
-            copy.fill(0, offset + 2, offset + 18);
+        if (type === RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR && length === MESSAGE_AUTHENTICATOR_LENGTH) {
+            copy.fill(0, offset + ATTRIBUTE_HEADER_BYTES, offset + MESSAGE_AUTHENTICATOR_LENGTH);
         }
         offset += length;
     }
@@ -342,8 +366,8 @@ function insertMessageAuthenticator(packet, value) {
     while (offset < copy.length) {
         const type = copy.readUInt8(offset);
         const length = copy.readUInt8(offset + 1);
-        if (type === RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR && length === 18) {
-            value.copy(copy, offset + 2);
+        if (type === RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR && length === MESSAGE_AUTHENTICATOR_LENGTH) {
+            value.copy(copy, offset + ATTRIBUTE_HEADER_BYTES);
             return copy;
         }
         offset += length;
@@ -359,17 +383,17 @@ function withMessageAuthenticator(attributes = [], required = false) {
     if (!required || hasMessageAuthenticator(attributes)) {
         return attributes;
     }
-    return [...attributes, attr(RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR, Buffer.alloc(16))];
+    return [...attributes, attr(RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR, Buffer.alloc(AUTHENTICATOR_BYTES))];
 }
 
 function computeResponseAuthenticator(code, identifier, requestAuthenticator, attributes, secret) {
     const attrs = encodeAttributes(attributes);
     const length = MIN_PACKET_LENGTH + attrs.length;
     const header = Buffer.alloc(MIN_PACKET_LENGTH);
-    header.writeUInt8(code, 0);
-    header.writeUInt8(identifier & 0xff, 1);
-    header.writeUInt16BE(length, 2);
-    requestAuthenticator.copy(header, 4);
+    header.writeUInt8(code, HEADER.CODE);
+    header.writeUInt8(identifier & MAX_OCTET, HEADER.IDENTIFIER);
+    header.writeUInt16BE(length, HEADER.LENGTH);
+    requestAuthenticator.copy(header, HEADER.AUTHENTICATOR);
     return md5([header, attrs, normalizeSecret(secret)]);
 }
 
@@ -387,12 +411,12 @@ function buildResponsePacket(code, identifier, requestAuthenticator, attributes 
     const finalPacket = Buffer.from(packet);
     const finalAttrs = finalPacket.slice(MIN_PACKET_LENGTH);
     const header = Buffer.alloc(MIN_PACKET_LENGTH);
-    header.writeUInt8(code, 0);
-    header.writeUInt8(identifier & 0xff, 1);
-    header.writeUInt16BE(finalPacket.length, 2);
-    requestAuthenticator.copy(header, 4);
+    header.writeUInt8(code, HEADER.CODE);
+    header.writeUInt8(identifier & MAX_OCTET, HEADER.IDENTIFIER);
+    header.writeUInt16BE(finalPacket.length, HEADER.LENGTH);
+    requestAuthenticator.copy(header, HEADER.AUTHENTICATOR);
     const responseAuthenticator = md5([header, finalAttrs, normalizeSecret(secret)]);
-    responseAuthenticator.copy(finalPacket, 4);
+    responseAuthenticator.copy(finalPacket, HEADER.AUTHENTICATOR);
     return finalPacket;
 }
 
@@ -400,10 +424,10 @@ function computeAccountingRequestAuthenticator(code, identifier, attributes, sec
     const attrs = encodeAttributes(attributes);
     const length = MIN_PACKET_LENGTH + attrs.length;
     const header = Buffer.alloc(MIN_PACKET_LENGTH);
-    header.writeUInt8(code, 0);
-    header.writeUInt8(identifier & 0xff, 1);
-    header.writeUInt16BE(length, 2);
-    header.fill(0, 4, 20);
+    header.writeUInt8(code, HEADER.CODE);
+    header.writeUInt8(identifier & MAX_OCTET, HEADER.IDENTIFIER);
+    header.writeUInt16BE(length, HEADER.LENGTH);
+    header.fill(0, HEADER.AUTHENTICATOR, MIN_PACKET_LENGTH);
     return md5([header, attrs, normalizeSecret(secret)]);
 }
 
@@ -414,12 +438,15 @@ function buildAccountingLikeRequestPacket(code, identifier, attributes, secret, 
     let packet = buildPacket(code, identifier, requestAuth, attrs);
 
     if (includeMessageAuthenticator) {
-        const zeroAuthPacket = replaceAuthenticator(zeroMessageAuthenticator(packet), Buffer.alloc(16));
+        const zeroAuthPacket = replaceAuthenticator(
+            zeroMessageAuthenticator(packet),
+            Buffer.alloc(AUTHENTICATOR_BYTES)
+        );
         const mac = hmacMd5(normalizeSecret(secret), zeroAuthPacket);
         packet = insertMessageAuthenticator(packet, mac);
         const parsed = parsePacket(packet);
         requestAuth = computeAccountingRequestAuthenticator(code, identifier, parsed.attributes, secret);
-        requestAuth.copy(packet, 4);
+        requestAuth.copy(packet, HEADER.AUTHENTICATOR);
     }
 
     return packet;
@@ -440,20 +467,23 @@ function computeAccessMessageAuthenticator(packet, secret, requestAuthenticator 
 
 function verifyAccessMessageAuthenticator(packet, secret, requestAuthenticator = null) {
     const item = getFirstAttribute(packet, RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR);
-    if (!item || item.value.length !== 16) {
+    if (!item || item.value.length !== AUTHENTICATOR_BYTES) {
         return false;
     }
     return safeEqual(computeAccessMessageAuthenticator(packet, secret, requestAuthenticator), item.value);
 }
 
 function computeDynamicRequestMessageAuthenticator(packet, secret) {
-    const zeroed = replaceAuthenticator(zeroMessageAuthenticator(packet.raw || packet), Buffer.alloc(16));
+    const zeroed = replaceAuthenticator(
+        zeroMessageAuthenticator(packet.raw || packet),
+        Buffer.alloc(AUTHENTICATOR_BYTES)
+    );
     return hmacMd5(normalizeSecret(secret), zeroed);
 }
 
 function verifyDynamicRequestMessageAuthenticator(packet, secret) {
     const item = getFirstAttribute(packet, RADIUS_ATTRIBUTES.MESSAGE_AUTHENTICATOR);
-    if (!item || item.value.length !== 16) {
+    if (!item || item.value.length !== AUTHENTICATOR_BYTES) {
         return false;
     }
     return safeEqual(computeDynamicRequestMessageAuthenticator(packet, secret), item.value);
@@ -461,20 +491,23 @@ function verifyDynamicRequestMessageAuthenticator(packet, secret) {
 
 function encryptUserPassword(password, secret, requestAuthenticator) {
     const passwordBuffer = stringToBuffer(password);
-    if (passwordBuffer.length > 128) {
+    if (passwordBuffer.length > MAX_PASSWORD_BYTES) {
         throw new Error('RADIUS User-Password cannot exceed 128 octets');
     }
-    const paddedLength = Math.max(16, Math.ceil(passwordBuffer.length / 16) * 16);
+    const paddedLength = Math.max(
+        PASSWORD_BLOCK_BYTES,
+        Math.ceil(passwordBuffer.length / PASSWORD_BLOCK_BYTES) * PASSWORD_BLOCK_BYTES
+    );
     const padded = Buffer.alloc(paddedLength, 0);
     passwordBuffer.copy(padded);
 
     const secretBuffer = normalizeSecret(secret);
     const blocks = [];
     let previous = requestAuthenticator;
-    for (let offset = 0; offset < padded.length; offset += 16) {
+    for (let offset = 0; offset < padded.length; offset += PASSWORD_BLOCK_BYTES) {
         const digest = md5([secretBuffer, previous]);
-        const cipher = Buffer.alloc(16);
-        for (let i = 0; i < 16; i++) {
+        const cipher = Buffer.alloc(PASSWORD_BLOCK_BYTES);
+        for (let i = 0; i < PASSWORD_BLOCK_BYTES; i++) {
             cipher[i] = padded[offset + i] ^ digest[i];
         }
         blocks.push(cipher);
@@ -484,17 +517,22 @@ function encryptUserPassword(password, secret, requestAuthenticator) {
 }
 
 function decryptUserPassword(encrypted, secret, requestAuthenticator) {
-    if (!Buffer.isBuffer(encrypted) || encrypted.length < 16 || encrypted.length > 128 || encrypted.length % 16 !== 0) {
+    if (
+        !Buffer.isBuffer(encrypted) ||
+        encrypted.length < PASSWORD_BLOCK_BYTES ||
+        encrypted.length > MAX_PASSWORD_BYTES ||
+        encrypted.length % PASSWORD_BLOCK_BYTES !== 0
+    ) {
         throw new Error('Invalid RADIUS User-Password attribute length');
     }
     const secretBuffer = normalizeSecret(secret);
     const blocks = [];
     let previous = requestAuthenticator;
-    for (let offset = 0; offset < encrypted.length; offset += 16) {
-        const cipher = encrypted.slice(offset, offset + 16);
+    for (let offset = 0; offset < encrypted.length; offset += PASSWORD_BLOCK_BYTES) {
+        const cipher = encrypted.slice(offset, offset + PASSWORD_BLOCK_BYTES);
         const digest = md5([secretBuffer, previous]);
-        const plain = Buffer.alloc(16);
-        for (let i = 0; i < 16; i++) {
+        const plain = Buffer.alloc(PASSWORD_BLOCK_BYTES);
+        for (let i = 0; i < PASSWORD_BLOCK_BYTES; i++) {
             plain[i] = cipher[i] ^ digest[i];
         }
         blocks.push(plain);
@@ -505,11 +543,11 @@ function decryptUserPassword(encrypted, secret, requestAuthenticator) {
 
 function verifyChapPassword(packet, clearTextPassword) {
     const chap = getFirstAttribute(packet, RADIUS_ATTRIBUTES.CHAP_PASSWORD);
-    if (!chap || chap.value.length !== 17) {
+    if (!chap || chap.value.length !== CHAP_ID_BYTES + CHAP_RESPONSE_BYTES) {
         return false;
     }
-    const chapId = chap.value.slice(0, 1);
-    const chapResponse = chap.value.slice(1);
+    const chapId = chap.value.slice(0, CHAP_ID_BYTES);
+    const chapResponse = chap.value.slice(CHAP_ID_BYTES);
     const challengeAttr = getFirstAttribute(packet, RADIUS_ATTRIBUTES.CHAP_CHALLENGE);
     const challenge = challengeAttr ? challengeAttr.value : packet.authenticator;
     const expected = md5([chapId, stringToBuffer(clearTextPassword), challenge]);
@@ -517,7 +555,7 @@ function verifyChapPassword(packet, clearTextPassword) {
 }
 
 function buildChapPassword(chapId, clearTextPassword, challenge) {
-    const id = Buffer.from([Number(chapId) & 0xff]);
+    const id = Buffer.from([Number(chapId) & MAX_OCTET]);
     const response = md5([id, stringToBuffer(clearTextPassword), challenge]);
     return Buffer.concat([id, response]);
 }
@@ -554,7 +592,7 @@ function summarizeAttributes(packet) {
                 RADIUS_ATTRIBUTES.ACCT_STATUS_TYPE,
                 RADIUS_ATTRIBUTES.ERROR_CAUSE
             ].includes(item.type) &&
-            item.value.length === 4
+            item.value.length === UINT32_BYTES
         ) {
             value = item.value.readUInt32BE(0);
         } else if (
@@ -563,10 +601,10 @@ function summarizeAttributes(packet) {
                 RADIUS_ATTRIBUTES.FRAMED_IP_ADDRESS,
                 RADIUS_ATTRIBUTES.FRAMED_IP_NETMASK
             ].includes(item.type) &&
-            item.value.length === 4
+            item.value.length === IPV4_BYTES
         ) {
             value = bufferToIp(item.value);
-        } else if ([RADIUS_ATTRIBUTES.NAS_IPV6_ADDRESS].includes(item.type) && item.value.length === 16) {
+        } else if ([RADIUS_ATTRIBUTES.NAS_IPV6_ADDRESS].includes(item.type) && item.value.length === IPV6_BYTES) {
             value = bufferToIpv6(item.value);
         } else if ([RADIUS_ATTRIBUTES.FRAMED_IPV6_PREFIX].includes(item.type)) {
             value = getIpv6Prefix({ attributes: [item] }, item.type) || value;

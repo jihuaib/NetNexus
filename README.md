@@ -23,7 +23,9 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 
 ## 快速开始
 
-**Rust 试用版**可用 `npm run dev:desktop` 启动 Tauri 桌面端，也可用 `npm run dev:server` 启动无界面服务。两个入口共用原有的八项开发工具以及 FTP、TFTP、Syslog、BGP 和 BMP 页面。五项协议服务和 TCP、UDP 工具分别在独立子进程中运行，可在进程资源管理器中查看各自的资源占用。详见 [Rust 桌面版与 Linux 服务](docs/RUST_M1.md) 和 [按进程查找代码](rust/README.md)。下方命令启动原 Electron 版。
+**从 5.0.9 升级到 6.x** 请先阅读[打包与升级说明](docs/RUST_RELEASE.md)。6.x 桌面使用 Rust 和 Tauri 2，安装后不会自动迁移 5.x 配置、数据库和凭据。
+
+**Rust 试用版**可用 `npm run dev:desktop` 启动 Tauri 桌面端，也可用 `npm run dev:server` 启动无界面服务。两个入口共用原有的八项开发工具以及 FTP、TFTP、Syslog、DHCP、NTP、RADIUS、HWTACACS+、[SNMP](docs/SNMP_MANAGER.md)、BGP、BMP 和 RPKI-RTR 页面。各协议服务和 TCP、UDP 工具分别在独立子进程中运行，可在进程资源管理器中查看各自的资源占用。详见 [Rust 桌面版与 Linux 服务](docs/RUST_M1.md) 和 [按进程查找代码](rust/README.md)。下方命令启动原 Electron 版。
 
 ```bash
 npm install
@@ -45,7 +47,7 @@ npm run dist:linux:arm64
 sudo apt install ./release/NetNexus-*-linux-*.deb
 ```
 
-项目仅发布 `.deb`；通过 `sudo apt install` 安装时，APT 会自动安装 `fonts-noto-cjk` 和 `libcap2-bin`，安装脚本会把 Electron 的 `chrome-sandbox` 设置为 `root:root 4755`，并授予 NetNexus 监听 BGP 179 等低位端口所需的 `CAP_NET_BIND_SERVICE`，无需用 root 启动应用。NetNexus 是 Electron 桌面应用，运行界面需要有效的 X11 或 Wayland 图形会话；Linux 会自动创建本地凭据密钥文件，X11 转发环境无需额外初始化。Electron 版不支持在无桌面环境的 Linux 后台运行协议服务、再从另一台机器用浏览器打开前端的分离部署方式。安装、内核检查和 TCP 认证配置方法见[开发与运行](https://jihuaib.github.io/NetNexus/DEVELOPMENT.html#ubuntu-24-04-与-tcp-认证)、[TCP-AO 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-ao-设置)和 [TCP MD5 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-md5-设置)。
+Electron 版在 Linux 仅发布 `.deb`；通过 `sudo apt install` 安装时，APT 会自动安装 `fonts-noto-cjk` 和 `libcap2-bin`，安装脚本会把 Electron 的 `chrome-sandbox` 设置为 `root:root 4755`，并授予 NetNexus 监听 BGP 179 等低位端口所需的 `CAP_NET_BIND_SERVICE`，无需用 root 启动应用。NetNexus 是 Electron 桌面应用，运行界面需要有效的 X11 或 Wayland 图形会话；Linux 会自动创建本地凭据密钥文件，X11 转发环境无需额外初始化。Electron 版不支持在无桌面环境的 Linux 后台运行协议服务、再从另一台机器用浏览器打开前端的分离部署方式。安装、内核检查和 TCP 认证配置方法见[开发与运行](https://jihuaib.github.io/NetNexus/DEVELOPMENT.html#ubuntu-24-04-与-tcp-认证)、[TCP-AO 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-ao-设置)和 [TCP MD5 设置](https://jihuaib.github.io/NetNexus/SETTINGS.html#tcp-md5-设置)。
 
 ## License
 

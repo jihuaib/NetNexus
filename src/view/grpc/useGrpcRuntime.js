@@ -1,5 +1,6 @@
 import { reactive } from 'vue';
 import { GRPC_RUNTIME_CHANGED_EVENT } from '../../const/grpcConst';
+import { useGrpcStateReader } from '../../platform/grpc';
 import EventBus from '../../utils/eventBus';
 
 const GRPC_RUNTIME_EVENT_LISTENER_ID = 'grpc-runtime-store';
@@ -12,6 +13,7 @@ const runtimeState = reactive({
     runtimeRevision: 0
 });
 
+let readRuntime;
 let listenerInstalled = false;
 let stateRequestRevision = 0;
 let stateLoadPromise = null;
@@ -41,7 +43,7 @@ export function applyGrpcRuntimeState(payload) {
 export function refreshGrpcRuntimeState({ force = false } = {}) {
     if (!force && runtimeState.initialized) return Promise.resolve(runtimeState);
     if (stateLoadPromise) return stateLoadPromise;
-    if (typeof window.grpcApi?.getRuntimeState !== 'function') {
+    if (typeof readRuntime !== 'function') {
         runtimeState.initialized = true;
         return Promise.resolve(runtimeState);
     }
@@ -49,7 +51,7 @@ export function refreshGrpcRuntimeState({ force = false } = {}) {
     const requestRevision = ++stateRequestRevision;
     let pending;
     pending = Promise.resolve()
-        .then(() => window.grpcApi.getRuntimeState())
+        .then(readRuntime)
         .then(result => {
             if (requestRevision !== stateRequestRevision) return runtimeState;
             if (result?.status === 'success') applyGrpcRuntimeState(result);
@@ -74,6 +76,7 @@ export function useGrpcRuntime() {
         EventBus.on(GRPC_RUNTIME_CHANGED_EVENT, GRPC_RUNTIME_EVENT_LISTENER_ID, applyGrpcRuntimeState);
         listenerInstalled = true;
     }
+    readRuntime = useGrpcStateReader();
     void refreshGrpcRuntimeState();
     return runtimeState;
 }

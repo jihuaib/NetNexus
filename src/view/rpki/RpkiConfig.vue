@@ -70,12 +70,13 @@
                                         @change="clearAuthenticationError"
                                     >
                                         <nn-radio value="none">无认证</nn-radio>
-                                        <nn-radio value="tcp-ao">TCP-AO</nn-radio>
-                                        <nn-radio value="tcp-md5">TCP MD5</nn-radio>
+                                        <nn-radio value="tcp-ao" :disabled="authUnavailable">TCP-AO</nn-radio>
+                                        <nn-radio value="tcp-md5" :disabled="authUnavailable">TCP MD5</nn-radio>
                                     </nn-radio-group>
-                                    <div class="nn-helper-text">
-                                        TCP-AO 与 TCP MD5 仅在支持相应能力的 Linux 内核上生效；密钥统一在设置中的对应
-                                        Profile 页面保存到本机。
+                                    <div v-if="authUnavailable" class="nn-helper-text">当前系统不支持 TCP 认证。</div>
+                                    <div v-else class="nn-helper-text">
+                                        TCP-AO 与 TCP MD5 仅在支持相应能力的 Linux
+                                        内核上生效。密钥由运行服务的主机保存。
                                     </div>
                                 </nn-form-item>
                             </nn-col>
@@ -207,7 +208,7 @@
                                     type="primary"
                                     html-type="submit"
                                     :loading="serverLoading"
-                                    :disabled="serverRunning"
+                                    :disabled="serverRunning || !configReady || disconnected"
                                 >
                                     启动服务器
                                 </nn-button>
@@ -215,7 +216,8 @@
                                     data-testid="rpki-stop-button"
                                     type="primary"
                                     danger
-                                    :disabled="!serverRunning"
+                                    :disabled="!serverRunning || stopping || disconnected"
+                                    :loading="stopping"
                                     @click="stopRpki"
                                 >
                                     停止服务器
@@ -291,6 +293,7 @@
         RPKI_ASPA_FORMAT,
         RPKI_RUNTIME_CHANGED_EVENT
     } from '../../const/rpkiConst';
+    import { useRpkiConfig } from '../../platform/rpki';
     import EventBus from '../../utils/eventBus';
 
     defineOptions({
@@ -299,6 +302,8 @@
 
     const emit = defineEmits(['open-settings']);
 
+    const { api, session, disconnected, configReady, observe } = useRpkiConfig();
+    const authUnavailable = session && !session.status.value.tcpAuthentication;
     const RPKI_AUTH_TYPE = Object.freeze({
         NONE: 'none',
         TCP_AO: 'tcp-ao',
@@ -365,6 +370,7 @@
     });
 
     const serverLoading = ref(false);
+    const stopping = ref(false);
     const serverRunning = ref(false);
     const runtimeFailureMessage = ref('');
 
@@ -485,7 +491,7 @@
         sndId: Number(keyItem?.sndId),
         rcvId: Number(keyItem?.rcvId),
         macLength: Number(keyItem?.macLength),
-        hasSavedKey: keyItem?.hasSavedKey === true,
+        hasSavedKey: keyItem?.hasSavedKey === true && keyItem?.savedKeyStatus !== 'unavailable',
         acceptStart: normalizeTcpAoTimestamp(keyItem?.acceptStart),
         sendStart: normalizeTcpAoTimestamp(keyItem?.sendStart),
         sendEnd: normalizeTcpAoTimestamp(keyItem?.sendEnd),
@@ -523,12 +529,12 @@
     };
 
     const loadTcpAoProfiles = async () => {
-        if (typeof window.rpkiApi?.loadTcpAoSettings !== 'function') {
+        if (typeof api?.loadTcpAoSettings !== 'function') {
             applyTcpAoProfiles([]);
             return;
         }
         try {
-            const result = await window.rpkiApi.loadTcpAoSettings();
+            const result = await api.loadTcpAoSettings();
             if (result?.status === 'success') {
                 applyTcpAoProfiles(result.data?.profiles);
             } else {
@@ -567,11 +573,11 @@
     const loadTcpMd5Profiles = async () => {
         tcpMd5ProfilesLoading.value = true;
         try {
-            if (typeof window.rpkiApi?.loadTcpMd5Settings !== 'function') {
+            if (typeof api?.loadTcpMd5Settings !== 'function') {
                 applyTcpMd5Profiles([]);
                 return;
             }
-            const result = await window.rpkiApi.loadTcpMd5Settings();
+            const result = await api.loadTcpMd5Settings();
             if (result?.status === 'success') {
                 applyTcpMd5Profiles(Array.isArray(result.data) ? result.data : result.data?.profiles);
             } else {
@@ -672,6 +678,7 @@
     };
 
     const startRpki = async () => {
+        if (serverRunning.value || serverLoading.value || disconnected.value || !configReady.value) return;
         const hasConfigErrors = validator.validate(rpkiConfig.value);
         const hasAuthenticationErrors = validateAuthentication();
         if (hasConfigErrors || hasAuthenticationErrors) {
@@ -679,22 +686,23 @@
             return;
         }
 
+        serverLoading.value = true;
         try {
             runtimeFailureMessage.value = '';
             // RPKI 启动和普通配置持久化只引用已保存的 Profile；密钥明文永不进入该 payload。
             const payload = buildConfigPayload();
-            const saveResult = await window.rpkiApi.saveRpkiConfig(payload);
+            const saveResult = await api.saveRpkiConfig(payload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-
-            const result = await window.rpkiApi.startRpki(payload);
+            const result = await api.startRpki(payload);
             if (result.status === 'success') {
-                serverRunning.value = true;
-                clearClientRuntimeState();
+                if (!session) {
+                    serverRunning.value = true;
+                    clearClientRuntimeState();
+                }
                 notify.success(`${result.msg}`);
             } else {
                 notify.error(result.msg || 'RPKI服务器启动失败');
@@ -707,17 +715,22 @@
     };
 
     const stopRpki = async () => {
+        stopping.value = true;
         try {
-            const result = await window.rpkiApi.stopRpki();
+            const result = await api.stopRpki();
             if (result.status === 'success') {
-                serverRunning.value = false;
-                clearClientRuntimeState();
+                if (!session) {
+                    serverRunning.value = false;
+                    clearClientRuntimeState();
+                }
                 notify.success(`${result.msg}`);
             } else {
                 notify.error(result.msg || 'RPKI服务器停止失败');
             }
         } catch (error) {
             notify.error(`RPKI服务器停止出错: ${error.message}`);
+        } finally {
+            stopping.value = false;
         }
     };
 
@@ -736,20 +749,18 @@
         const wasRunning = serverRunning.value;
         serverRunning.value = Boolean(state?.running);
         if (!serverRunning.value) {
-            serverLoading.value = false;
+            if (!session) serverLoading.value = false;
             clearClientRuntimeState();
             const failureReason = state?.unexpected ? String(state.reason || '').trim() : '';
-            if (failureReason) {
-                runtimeFailureMessage.value = failureReason;
-                notify.error(failureReason);
-            }
+            if (failureReason && runtimeFailureMessage.value !== failureReason) notify.error(failureReason);
+            runtimeFailureMessage.value = failureReason;
             return;
         }
 
         runtimeFailureMessage.value = '';
         if (!wasRunning) {
             clearClientRuntimeState();
-            if (configActive) void loadClientList();
+            if (configActive && !session) void loadClientList();
         }
     };
 
@@ -784,7 +795,7 @@
     const loadClientList = async () => {
         const requestId = ++clientListRequestId;
         try {
-            const clientListResult = await window.rpkiApi.getClientList();
+            const clientListResult = await api.getClientList();
             if (requestId !== clientListRequestId) return;
             if (clientListResult.status === 'success') {
                 clientList.value = Array.isArray(clientListResult.data) ? clientListResult.data : [];
@@ -806,8 +817,11 @@
         tcpAoClockTimer = setInterval(() => {
             currentTimeMs.value = Date.now();
         }, 1000);
-        EventBus.on('rpki:clientConnection', RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_CONFIG, onClientConnection);
-        await Promise.all([loadClientList(), loadTcpAoProfiles(), loadTcpMd5Profiles()]);
+        if (!session) {
+            EventBus.on('rpki:clientConnection', RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_CONFIG, onClientConnection);
+            void loadClientList();
+        }
+        if (!authUnavailable && configReady.value) await Promise.all([loadTcpAoProfiles(), loadTcpMd5Profiles()]);
     });
 
     onDeactivated(() => {
@@ -819,13 +833,10 @@
         EventBus.off('rpki:clientConnection', RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_CONFIG);
     });
 
-    onMounted(async () => {
-        EventBus.on(RPKI_RUNTIME_CHANGED_EVENT, RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_CONFIG, handleRuntimeChanged);
-        EventBus.on(TCP_AO_SETTINGS_CHANGED_EVENT, TCP_AO_SETTINGS_LISTENER_ID, applyTcpAoProfiles);
-        EventBus.on(TCP_MD5_SETTINGS_CHANGED_EVENT, TCP_MD5_SETTINGS_LISTENER_ID, applyTcpMd5Profiles);
+    const loadConfig = async () => {
         try {
             // 加载配置
-            const result = await window.rpkiApi.loadRpkiConfig();
+            const result = await api.loadRpkiConfig();
             if (result.status === 'success') {
                 if (result.data) {
                     rpkiConfig.value.port = result.data.port;
@@ -838,12 +849,23 @@
                     rpkiConfig.value.tcpMd5ProfileId = String(result.data.tcpMd5ProfileId || '');
                 }
             } else {
-                console.error('配置文件加载失败', result.msg);
+                if (session) notify.error(result.msg || 'RPKI 配置加载失败');
+                else console.error('配置文件加载失败', result.msg);
             }
         } catch (error) {
             console.error('初始化RPKI配置出错:', error);
         }
-        await Promise.all([loadTcpAoProfiles(), loadTcpMd5Profiles()]);
+        if (!authUnavailable) await Promise.all([loadTcpAoProfiles(), loadTcpMd5Profiles()]);
+    };
+
+    observe(loadConfig, handleRuntimeChanged, loadClientList);
+
+    onMounted(async () => {
+        if (!session)
+            EventBus.on(RPKI_RUNTIME_CHANGED_EVENT, RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_CONFIG, handleRuntimeChanged);
+        EventBus.on(TCP_AO_SETTINGS_CHANGED_EVENT, TCP_AO_SETTINGS_LISTENER_ID, applyTcpAoProfiles);
+        EventBus.on(TCP_MD5_SETTINGS_CHANGED_EVENT, TCP_MD5_SETTINGS_LISTENER_ID, applyTcpMd5Profiles);
+        await loadConfig();
     });
 
     onBeforeUnmount(() => {

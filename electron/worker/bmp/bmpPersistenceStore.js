@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 const ipaddr = require('ipaddr.js');
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI, IP_HOST_LEN, IPV6_HOST_LEN } = require('../../const/bgpConst');
 const { decodeMvpnKey } = require('../../../shared/bgpMvpnKey');
 const { getEvpnAnalysisKey } = require('../../utils/bmp/bmpRouteLens');
 const { getAddrFamilyType, getBgpAddressFamilyDisplayName, formatBgpRoutePrefix } = require('../../utils/bgp/bgpUtils');
@@ -31,6 +32,29 @@ const ROUTE_UPSERT_EVENTS = new Set(['upsert', 'announce', 'replace', 'refresh']
 const BULK_ROWS = 250;
 const STATISTICS_ATTRIBUTE_INTERVAL = 256;
 const MAX_PAGE_SIZE = 5000;
+const LEGACY_ROUTE_KEY_VERSION = 1;
+const CURSOR_VERSION = 1;
+const BASE64_BLOCK_CHARS = 4;
+const MAX_PREFIX_CIDRS = 400;
+const SEARCH_SEPARATOR_SQL = 'char(31)';
+const DEFAULT_ROUTE_LIMIT = 2000;
+const MAX_ROUTE_LIMIT = 20000;
+const MAX_PAYLOAD_CACHE_ENTRIES = 4096;
+const MAX_GC_LIMIT = 50000;
+const DEFAULT_EVENT_LIMIT = 5000;
+const MAX_EVENT_LIMIT = 50000;
+const MINUTE_MS = 60 * 1000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+const STALE_RETENTION_MS = DAY_MS;
+const EVENT_RETENTION_MS = 7 * DAY_MS;
+const REFRESH_TIMEOUT_MS = 30 * MINUTE_MS;
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+const SQLITE_CACHE_KIB = 65536;
+const MIB = 1024 * 1024;
+const WAL_CHECKPOINT_BYTES = 256 * MIB;
+const READER_MMAP_BYTES = 256 * MIB;
+const SQLITE_OPTIMIZE_ALL_TABLES = '0x10012';
+const BULK_COLUMNS = { IDENTITY: 14, PAYLOAD: 4, ATTRIBUTE: 4 };
 
 function asJson(value) {
     if (value === undefined) {
@@ -68,9 +92,9 @@ function formatStoredRouteAttributes(attributes) {
 
 function storedPrefix(afi, safi, nlriDetail, prefix) {
     if (
-        ([1, 2].includes(afi) && safi === 5) ||
-        (afi === 25 && safi === 70) ||
-        (afi === 16388 && [71, 72].includes(safi))
+        ([AFI.AFI_IPV4, AFI.AFI_IPV6].includes(afi) && safi === SAFI.SAFI_MVPN) ||
+        (afi === AFI.AFI_L2VPN && safi === SAFI.SAFI_EVPN) ||
+        (afi === AFI.AFI_BGP_LS && [SAFI.SAFI_BGP_LS, SAFI.SAFI_BGP_LS_VPN].includes(safi))
     ) {
         return formatBgpRoutePrefix({ afi, safi, nlriDetail, ip: prefix });
     }
@@ -80,7 +104,7 @@ function storedPrefix(afi, safi, nlriDetail, prefix) {
 function storedNlriDetail(row, payload = null) {
     if (payload?.nlriDetail && typeof payload.nlriDetail === 'object') {
         const nlri = payload.nlriDetail;
-        if (Number(row.safi) === 5 && !nlri.mvpnKey) {
+        if (Number(row.safi) === SAFI.SAFI_MVPN && !nlri.mvpnKey) {
             const mvpnKey = decodeMvpnKey(nlri.routeType, nlri.rawNlri, row.afi);
             if (mvpnKey) return { ...nlri, mvpnKey };
         }
@@ -103,7 +127,7 @@ function routeDisplaySql(partitions) {
         ['l2vpn-evpn', 'bgp-ls', 'bgp-ls-vpn', 'ipv4-mvpn', 'ipv6-mvpn'].includes(p.familyKey)
     );
     const hasEvpn = derivedPartitions.some(p => p.familyKey === 'l2vpn-evpn');
-    const evpn = '(r.afi = 25 AND r.safi = 70)';
+    const evpn = `(r.afi = ${AFI.AFI_L2VPN} AND r.safi = ${SAFI.SAFI_EVPN})`;
     const derived = derivedPartitions.length ? `r.partition_id IN (${derivedPartitions.map(p => p.partitionId)})` : '';
     const derivedOnly = derivedPartitions.length > 0 && derivedPartitions.length === partitions.length;
     const routePrefix = 'bmp_route_prefix(r.afi, r.safi, r.route_json, r.prefix)';
@@ -129,7 +153,7 @@ function buildStoredRouteProjection(row, options = {}) {
     const nlriDetail = storedNlriDetail(row, payload);
     const attributes = formatStoredRouteAttributes(parseJson(options.attrJson ?? row.attr_json, {}));
     const routeTlvs = Array.isArray(payload.routeTlvs) ? payload.routeTlvs : [];
-    const evpn = Number(row.afi) === 25 && Number(row.safi) === 70;
+    const evpn = Number(row.afi) === AFI.AFI_L2VPN && Number(row.safi) === SAFI.SAFI_EVPN;
     return {
         routeKey: row.legacy_route_key || null,
         addrFamilyType: getAddrFamilyType(Number(row.afi), Number(row.safi)),
@@ -204,7 +228,11 @@ function buildCanonicalRouteKey(routeId, keyVersion) {
     if (!routeId) {
         return null;
     }
-    return { schemaVersion: finiteNumber(keyVersion, 1), algorithm: ROUTE_KEY_ALGORITHM, keyHex: routeId };
+    return {
+        schemaVersion: finiteNumber(keyVersion, LEGACY_ROUTE_KEY_VERSION),
+        algorithm: ROUTE_KEY_ALGORITHM,
+        keyHex: routeId
+    };
 }
 
 function makeStatisticsReportIdentity(report) {
@@ -268,7 +296,7 @@ function normalizePrefixCidrs(value) {
             prefix = String(item.prefix ?? item.ip ?? '').trim();
             prefixLength = finiteNumber(item.prefixLength ?? item.mask ?? item.length);
         }
-        if (!prefix || !Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > 128) {
+        if (!prefix || !Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > IPV6_HOST_LEN) {
             return;
         }
         const key = `${prefix}\u0000${prefixLength}`;
@@ -286,7 +314,7 @@ function isStrictIpAddress(value) {
 }
 
 function encodeCursor(kind, data) {
-    return Buffer.from(JSON.stringify({ version: 1, kind, ...data }), 'utf8')
+    return Buffer.from(JSON.stringify({ version: CURSOR_VERSION, kind, ...data }), 'utf8')
         .toString('base64')
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
@@ -299,9 +327,9 @@ function decodeCursor(value, kind) {
     }
     try {
         const encoded = String(value).replace(/-/g, '+').replace(/_/g, '/');
-        const padded = encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=');
+        const padded = encoded.padEnd(Math.ceil(encoded.length / BASE64_BLOCK_CHARS) * BASE64_BLOCK_CHARS, '=');
         const cursor = JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
-        if (cursor.version !== 1 || cursor.kind !== kind) {
+        if (cursor.version !== CURSOR_VERSION || cursor.kind !== kind) {
             throw new Error('cursor type mismatch');
         }
         return cursor;
@@ -545,14 +573,14 @@ class BmpPersistenceStore {
         this.db = new Database(this.dbPath, {
             readonly: this.readOnly,
             fileMustExist: this.readOnly,
-            timeout: 5000
+            timeout: SQLITE_BUSY_TIMEOUT_MS
         });
         this.sqlTrace = installBmpSqlTrace(this.db, {
             logLevel: this.logLevel,
             log: this.sqlTraceLog
         });
         try {
-            this.db.pragma('busy_timeout = 5000');
+            this.db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
             // Foreign keys stay declared in the DDL (they document the model and
             // `PRAGMA foreign_key_check` still verifies them), but the writer does
             // not enforce them: every referenced row is created by the same batch
@@ -569,14 +597,14 @@ class BmpPersistenceStore {
                 // Route ingest touches ~20 B-tree indexes per mutation; keep the
                 // hot index pages resident instead of re-reading them from the
                 // OS cache on every batch.
-                this.db.pragma('cache_size = -65536');
+                this.db.pragma(`cache_size = -${SQLITE_CACHE_KIB}`);
                 // NORMAL synchronizes on checkpoint, not on every commit. A
                 // tiny WAL makes sustained bulk ingest repeatedly block on
                 // fsync; budget 256 MiB per client before an automatic passive
                 // checkpoint. Readers can pin older frames, as with any WAL.
                 const walCheckpointPages = Math.max(
                     1,
-                    Math.floor((256 * 1024 * 1024) / this.db.pragma('page_size', { simple: true }))
+                    Math.floor(WAL_CHECKPOINT_BYTES / this.db.pragma('page_size', { simple: true }))
                 );
                 this.db.pragma(`wal_autocheckpoint = ${walCheckpointPages}`);
                 this.migrate();
@@ -590,7 +618,7 @@ class BmpPersistenceStore {
             } else {
                 // Readers scan large ranges (route pages, the Route Assurance
                 // stream); mapping the file avoids a copy per page read.
-                this.db.pragma('mmap_size = 268435456');
+                this.db.pragma(`mmap_size = ${READER_MMAP_BYTES}`);
                 // Load the schema/statistics and their fingerprint from one
                 // snapshot, even if the writer is analyzing during open.
                 this.db.transaction(() => {
@@ -620,7 +648,7 @@ class BmpPersistenceStore {
         // Attribute ingest uses complete unique keys, so ordinary optimize can
         // skip this table forever even after its row count grows substantially.
         // Check all tables, with SQLite's bounded analysis work enabled.
-        this.db.pragma('optimize = 0x10012');
+        this.db.pragma(`optimize = ${SQLITE_OPTIMIZE_ALL_TABLES}`);
         this.insertedAttributesSinceOptimize = 0;
     }
 
@@ -2224,7 +2252,7 @@ class BmpPersistenceStore {
                     INSERT OR IGNORE INTO bmp_route_identities(
                         route_id, route_key_version, legacy_route_key, afi, safi, path_id,
                         rd, prefix, prefix_length, nlri_kind, nlri_json, nlri_flags, first_seen_ms, last_seen_ms
-                    ) VALUES ${rows(14)}
+                    ) VALUES ${rows(BULK_COLUMNS.IDENTITY)}
                     ${kind === 'insertIdentitiesReturning' ? 'RETURNING route_id, route_pk' : ''}
                 `);
                 break;
@@ -2239,7 +2267,7 @@ class BmpPersistenceStore {
             case 'insertPayloadsReturning':
                 statement = this.db.prepare(`
                     INSERT OR IGNORE INTO bmp_route_payloads(payload_hash, route_json, first_seen_ms, last_seen_ms)
-                    VALUES ${rows(4)}
+                    VALUES ${rows(BULK_COLUMNS.PAYLOAD)}
                     ${kind === 'insertPayloadsReturning' ? 'RETURNING payload_id, payload_hash, route_json' : ''}
                 `);
                 break;
@@ -2254,7 +2282,7 @@ class BmpPersistenceStore {
             case 'insertAttributesReturning':
                 statement = this.db.prepare(`
                     INSERT OR IGNORE INTO bmp_route_attributes(attr_id, attr_json, first_seen_ms, last_seen_ms)
-                    VALUES ${rows(4)}
+                    VALUES ${rows(BULK_COLUMNS.ATTRIBUTE)}
                     ${kind === 'insertAttributesReturning' ? 'RETURNING attr_id, attr_pk' : ''}
                 `);
                 break;
@@ -2847,7 +2875,7 @@ class BmpPersistenceStore {
             )
             OR (
                 lower(COALESCE(json_extract(r.route_json, '$.nlriDetail.ipAddress'), '')) = @${prefixParam}
-                AND @${lengthParam} IN (32, 128)
+                AND @${lengthParam} IN (${IP_HOST_LEN}, ${IPV6_HOST_LEN})
             )
         )`;
 
@@ -2903,8 +2931,8 @@ class BmpPersistenceStore {
             );
         }
         const prefixCidrs = normalizePrefixCidrs(query.prefixCidrs);
-        if (prefixCidrs.length > 400) {
-            throw new Error('BMP persistence prefixCidrs supports at most 400 entries');
+        if (prefixCidrs.length > MAX_PREFIX_CIDRS) {
+            throw new Error(`BMP persistence prefixCidrs supports at most ${MAX_PREFIX_CIDRS} entries`);
         }
         if (prefixCidrs.length > 0) {
             const cidrWhere = prefixCidrs.map((cidr, index) => {
@@ -2920,16 +2948,16 @@ class BmpPersistenceStore {
         if (searchText) {
             params.searchText = searchText;
             where.push(`instr(lower(
-                COALESCE(${display.prefix}, '') || char(31) ||
-                COALESCE(${display.legacyKey}, '') || char(31) ||
-                COALESCE(r.route_id, '') || char(31) ||
-                COALESCE(r.route_json, '') || char(31) ||
-                COALESCE(route_attr.attr_json, '') || char(31) ||
-                COALESCE(s.owner_key, '') || char(31) ||
-                COALESCE(s.peer_ip, '') || char(31) ||
-                COALESCE(s.peer_as, '') || char(31) ||
-                COALESCE(s.vrf_name, '') || char(31) ||
-                COALESCE(src.sys_name, '') || char(31) ||
+                COALESCE(${display.prefix}, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(${display.legacyKey}, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(r.route_id, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(r.route_json, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(route_attr.attr_json, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(s.owner_key, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(s.peer_ip, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(s.peer_as, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(s.vrf_name, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(src.sys_name, '') || ${SEARCH_SEPARATOR_SQL} ||
                 COALESCE(src.remote_ip, '')
             ), @searchText) > 0`);
         }
@@ -2939,26 +2967,26 @@ class BmpPersistenceStore {
         if (routeIdentityText) {
             params.routeIdentityText = routeIdentityText;
             where.push(`instr(lower(
-                COALESCE(${display.prefix}, '') || char(31) ||
-                COALESCE(${display.legacyKey}, '') || char(31) ||
-                COALESCE(r.route_json, '') || char(31) ||
+                COALESCE(${display.prefix}, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(${display.legacyKey}, '') || ${SEARCH_SEPARATOR_SQL} ||
+                COALESCE(r.route_json, '') || ${SEARCH_SEPARATOR_SQL} ||
                 CASE r.afi
-                    WHEN 1 THEN 'ipv4'
-                    WHEN 2 THEN 'ipv6'
-                    WHEN 25 THEN 'l2vpn'
-                    WHEN 16388 THEN 'bgp-ls'
+                    WHEN ${AFI.AFI_IPV4} THEN 'ipv4'
+                    WHEN ${AFI.AFI_IPV6} THEN 'ipv6'
+                    WHEN ${AFI.AFI_L2VPN} THEN 'l2vpn'
+                    WHEN ${AFI.AFI_BGP_LS} THEN 'bgp-ls'
                     ELSE 'unknown (' || r.afi || ')'
                 END || ' ' ||
                 CASE r.safi
-                    WHEN 1 THEN 'unicast'
-                    WHEN 2 THEN 'multicast'
-                    WHEN 4 THEN 'labeled unicast'
-                    WHEN 5 THEN 'mvpn'
-                    WHEN 70 THEN 'evpn'
-                    WHEN 71 THEN 'bgp-ls'
-                    WHEN 72 THEN 'bgp-ls-vpn'
-                    WHEN 128 THEN 'vpn'
-                    WHEN 133 THEN 'flowspec'
+                    WHEN ${SAFI.SAFI_UNICAST} THEN 'unicast'
+                    WHEN ${SAFI.SAFI_MULTICAST} THEN 'multicast'
+                    WHEN ${SAFI.SAFI_LABEL_UNICAST} THEN 'labeled unicast'
+                    WHEN ${SAFI.SAFI_MVPN} THEN 'mvpn'
+                    WHEN ${SAFI.SAFI_EVPN} THEN 'evpn'
+                    WHEN ${SAFI.SAFI_BGP_LS} THEN 'bgp-ls'
+                    WHEN ${SAFI.SAFI_BGP_LS_VPN} THEN 'bgp-ls-vpn'
+                    WHEN ${SAFI.SAFI_VPN} THEN 'vpn'
+                    WHEN ${SAFI.SAFI_FLOW_SPEC} THEN 'flowspec'
                     ELSE 'unknown (' || r.safi || ')'
                 END
             ), @routeIdentityText) > 0`);
@@ -2999,7 +3027,7 @@ class BmpPersistenceStore {
                     identityPrefixOnly
                         ? `instr(lower(COALESCE(r.prefix, '')), @prefixFilterText) > 0`
                         : `instr(lower(
-                    COALESCE(${display.prefix}, '') || char(31) ||
+                    COALESCE(${display.prefix}, '') || ${SEARCH_SEPARATOR_SQL} ||
                     ${[
                         'ip',
                         'prefix',
@@ -3014,7 +3042,7 @@ class BmpPersistenceStore {
                             // Historical display strings can still contain gateway or RD text.
                             return `CASE WHEN ${text} LIKE 'evpn:%' THEN '' ELSE ${text} END`;
                         })
-                        .join(' || char(31) || ')}
+                        .join(` || ${SEARCH_SEPARATOR_SQL} || `)}
                 ), @prefixFilterText) > 0`
                 );
             }
@@ -3149,7 +3177,7 @@ class BmpPersistenceStore {
         if (typeof emit !== 'function') {
             throw new Error('BMP route assurance stream requires an emit callback');
         }
-        const chunkSize = positiveInteger(query.chunkSize, 2000, 20000);
+        const chunkSize = positiveInteger(query.chunkSize, DEFAULT_ROUTE_LIMIT, MAX_ROUTE_LIMIT);
         const partitionQuery = {};
         if (finiteNumber(query.afi) !== null) {
             partitionQuery.afi = Number(query.afi);
@@ -3333,7 +3361,7 @@ class BmpPersistenceStore {
             let payload = payloadCache.get(payloadId);
             if (payload === undefined) {
                 payload = parseJson(routeJson, {});
-                if (payloadCache.size > 4096) {
+                if (payloadCache.size > MAX_PAYLOAD_CACHE_ENTRIES) {
                     payloadCache.clear();
                 }
                 payloadCache.set(payloadId, payload);
@@ -3347,7 +3375,7 @@ class BmpPersistenceStore {
             const payload = resolvePayload(row.payload_id, row.route_json);
             const nlriDetail = storedNlriDetail(row, payload);
             const attributes = resolveAttributes(row.attr_pk, row.attr_json);
-            const evpn = afi === 25 && safi === 70;
+            const evpn = afi === AFI.AFI_L2VPN && safi === SAFI.SAFI_EVPN;
             const route = {
                 routeKey: row.legacy_route_key || null,
                 addrFamilyType: getAddrFamilyType(afi, safi),
@@ -3882,8 +3910,8 @@ class BmpPersistenceStore {
             return this.purgeStaleRoutesCompact(query);
         }
 
-        const routeLimit = positiveInteger(query.routeLimit, 2000, 20000);
-        const gcLimit = positiveInteger(query.gcLimit, DEFAULT_MANUAL_PURGE_GC_LIMIT, 50000);
+        const routeLimit = positiveInteger(query.routeLimit, DEFAULT_ROUTE_LIMIT, MAX_ROUTE_LIMIT);
+        const gcLimit = positiveInteger(query.gcLimit, DEFAULT_MANUAL_PURGE_GC_LIMIT, MAX_GC_LIMIT);
         const scopeWhere = [];
         const scopeParams = {};
         const routeWhere = [];
@@ -4140,8 +4168,8 @@ class BmpPersistenceStore {
         if (query.cursor) {
             throw new Error('BMP compact stale route purge does not accept a cursor');
         }
-        const routeLimit = positiveInteger(query.routeLimit, 2000, 20000);
-        const gcLimit = positiveInteger(query.gcLimit, DEFAULT_MANUAL_PURGE_GC_LIMIT, 50000);
+        const routeLimit = positiveInteger(query.routeLimit, DEFAULT_ROUTE_LIMIT, MAX_ROUTE_LIMIT);
+        const gcLimit = positiveInteger(query.gcLimit, DEFAULT_MANUAL_PURGE_GC_LIMIT, MAX_GC_LIMIT);
         const params = {};
         const where = [`${this.buildRouteStateSql().replace(/\br\./g, 'count.')} = 'stale'`];
         const addFilter = (sql, name, value) => {
@@ -4533,18 +4561,18 @@ class BmpPersistenceStore {
             this.open();
         }
 
-        const routeLimit = positiveInteger(options.routeLimit, 2000, 20000);
-        const eventLimit = positiveInteger(options.eventLimit, 5000, 50000);
-        const auxiliaryLimit = positiveInteger(options.auxiliaryLimit, eventLimit, 50000);
+        const routeLimit = positiveInteger(options.routeLimit, DEFAULT_ROUTE_LIMIT, MAX_ROUTE_LIMIT);
+        const eventLimit = positiveInteger(options.eventLimit, DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT);
+        const auxiliaryLimit = positiveInteger(options.auxiliaryLimit, eventLimit, MAX_EVENT_LIMIT);
         const mode = options.mode === 'lifecycle' ? 'lifecycle' : 'maintenance';
         const sourceId = mode === 'lifecycle' && typeof options.sourceId === 'string' ? options.sourceId.trim() : '';
         if (mode === 'lifecycle' && !sourceId) {
             throw new Error('BMP lifecycle persistence sweep requires sourceId');
         }
         const purgeExpiredStaleRoutes = mode === 'maintenance' && options.purgeExpiredStaleRoutes === true ? 1 : 0;
-        const staleBeforeMs = finiteNumber(options.staleBeforeMs, Date.now() - 24 * 60 * 60 * 1000);
-        const eventsBeforeMs = finiteNumber(options.eventsBeforeMs, Date.now() - 7 * 24 * 60 * 60 * 1000);
-        const refreshTimeoutBeforeMs = finiteNumber(options.refreshTimeoutBeforeMs, Date.now() - 30 * 60 * 1000);
+        const staleBeforeMs = finiteNumber(options.staleBeforeMs, Date.now() - STALE_RETENTION_MS);
+        const eventsBeforeMs = finiteNumber(options.eventsBeforeMs, Date.now() - EVENT_RETENTION_MS);
+        const refreshTimeoutBeforeMs = finiteNumber(options.refreshTimeoutBeforeMs, Date.now() - REFRESH_TIMEOUT_MS);
         const result = this.db.transaction(() => {
             // A lifecycle sweep for a source that was never persisted has nothing
             // to age; the sentinel matches no rows while deadline discovery below

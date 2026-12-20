@@ -48,14 +48,22 @@
                         </nn-row>
                         <nn-form-item class="rpki-form-actions" :wrapper-col="{ span: 24 }">
                             <nn-space>
-                                <nn-button type="primary" html-type="submit" :loading="submitLoading">
+                                <nn-button
+                                    type="primary"
+                                    html-type="submit"
+                                    :loading="submitLoading"
+                                    :disabled="datasetUnavailable"
+                                >
                                     添加 ASPA
                                 </nn-button>
-                                <nn-button @click="showAspaImportModal">
+                                <nn-button :disabled="datasetUnavailable" @click="showAspaImportModal">
                                     <template #icon><UploadOutlined /></template>
                                     导入JSON
                                 </nn-button>
                                 <nn-button @click="resetForm">重置</nn-button>
+                                <span v-if="datasetUnavailable" class="nn-helper-text">
+                                    {{ session.online.value ? '请先启动 RPKI 服务' : '正在重新连接服务端' }}
+                                </span>
                             </nn-space>
                         </nn-form-item>
                     </nn-form>
@@ -70,13 +78,23 @@
                         <nn-button
                             class="aspa-delete-all-button"
                             danger
-                            :disabled="aspaStorageTotal === 0"
+                            :disabled="datasetUnavailable || aspaStorageTotal === 0"
                             :loading="deleteAllLoading"
                             @click="confirmDeleteAllAspa"
                         >
                             批量删除
                         </nn-button>
                     </template>
+                    <nn-space v-if="session" wrap class="aspa-query-toolbar">
+                        <nn-input
+                            v-model:value="customerFilter"
+                            allow-clear
+                            placeholder="Customer ASN"
+                            @press-enter="searchAspa"
+                        />
+                        <nn-button type="primary" :disabled="datasetUnavailable" @click="searchAspa">查询</nn-button>
+                        <nn-button @click="resetAspaQuery">重置</nn-button>
+                    </nn-space>
                     <nn-table
                         data-testid="rpki-aspa-table"
                         :columns="aspaColumns"
@@ -101,7 +119,14 @@
                                 {{ afiText(record.afiFlags) }}
                             </template>
                             <template v-if="column.key === 'action'">
-                                <nn-button type="link" danger @click="deleteAspa(record)">删除</nn-button>
+                                <nn-button
+                                    type="link"
+                                    danger
+                                    :disabled="datasetUnavailable"
+                                    @click="deleteAspa(record)"
+                                >
+                                    删除
+                                </nn-button>
                             </template>
                         </template>
                     </nn-table>
@@ -121,10 +146,12 @@
     import RpkiAspaImportModal from '../../components/RpkiAspaImportModal.vue';
     import { FormValidator, createRpkiAspaValidationRules } from '../../utils/validationCommon';
     import { DEFAULT_VALUES, RPKI_ASPA_AFI_FLAGS, RPKI_EVENT_PAGE_ID } from '../../const/rpkiConst';
+    import { useRpki } from '../../platform/rpki';
     import { useRpkiDatasetRuntime } from './useRpkiDatasetRuntime';
 
     defineOptions({ name: 'RpkiAspaConfig' });
 
+    const { api, session, datasetUnavailable } = useRpki();
     const labelCol = { style: { width: '120px' } };
     const wrapperCol = { span: 40 };
 
@@ -150,7 +177,13 @@
         showTotal: total => `共 ${total} 条，每页 ${ASPA_PAGE_SIZE} 条`,
         position: ['bottomCenter']
     });
-    const aspaListTitle = computed(() => `ASPA 列表（共 ${aspaStorageTotal.value || aspaPagination.value.total} 条）`);
+    const customerFilter = ref('');
+    const appliedCustomer = ref('');
+    const aspaListTitle = computed(() =>
+        appliedCustomer.value
+            ? `ASPA 列表（匹配 ${aspaPagination.value.total} / 共 ${aspaStorageTotal.value} 条）`
+            : `ASPA 列表（共 ${aspaStorageTotal.value || aspaPagination.value.total} 条）`
+    );
     const aspaColumns = [
         { title: 'Customer ASN', dataIndex: 'customerAsn', key: 'customerAsn', width: 140, ellipsis: true },
         { title: 'Provider ASNs', key: 'providerAsns', ellipsis: true },
@@ -211,7 +244,7 @@
                 providerAsns,
                 afiFlags: aspaConfig.value.afiFlags
             };
-            const result = await window.rpkiApi.addAspa(payload);
+            const result = await api.addAspa(payload);
             if (result.status === 'success') {
                 notify.success(result.msg || 'ASPA 保存成功');
                 fetchList(aspaPagination.value.current);
@@ -243,7 +276,7 @@
 
     const deleteAspa = async record => {
         try {
-            const result = await window.rpkiApi.deleteAspa({ customerAsn: record.customerAsn });
+            const result = await api.deleteAspa({ customerAsn: record.customerAsn });
             if (result.status === 'success') {
                 notify.success('删除成功');
                 const nextPage =
@@ -262,7 +295,7 @@
     const deleteAllAspa = async () => {
         deleteAllLoading.value = true;
         try {
-            const result = await window.rpkiApi.deleteAllAspa();
+            const result = await api.deleteAllAspa();
             if (result.status === 'success') {
                 notify.success(`ASPA批量删除成功：删除 ${result.data?.deleted || 0} 条`);
                 fetchList(1);
@@ -287,6 +320,16 @@
         });
     };
 
+    const searchAspa = () => {
+        appliedCustomer.value = (customerFilter.value || '').trim();
+        fetchList(1);
+    };
+
+    const resetAspaQuery = () => {
+        customerFilter.value = '';
+        searchAspa();
+    };
+
     const handleTableChange = pagination => {
         fetchList(pagination.current);
     };
@@ -304,11 +347,13 @@
     };
 
     const fetchList = async (page = aspaPagination.value.current) => {
+        if (session && !session.rpki.runtime.value?.running) return;
         const requestId = ++aspaListRequestId;
         tableLoading.value = true;
         try {
-            const result = await window.rpkiApi.getAspaList({
+            const result = await api.getAspaList({
                 page,
+                ...(appliedCustomer.value ? { customerAsn: appliedCustomer.value } : {}),
                 pageSize: ASPA_PAGE_SIZE
             });
             if (requestId !== aspaListRequestId) return;
@@ -325,6 +370,9 @@
                     return;
                 }
 
+                // Another window can delete the last rows of this page.
+                const lastPage = Math.max(1, Math.ceil(result.data.total / ASPA_PAGE_SIZE));
+                if (session && page > lastPage) return fetchList(lastPage);
                 aspaList.value = result.data.items || [];
                 aspaStorageTotal.value = result.data.storageTotal ?? result.data.total ?? 0;
                 aspaPagination.value = {
@@ -349,6 +397,7 @@
     };
 
     useRpkiDatasetRuntime(RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_ASPA_CONFIG, {
+        collection: 'aspas',
         clearDataset: clearAspaList,
         refreshDataset: () => fetchList()
     });
@@ -404,6 +453,11 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+    }
+
+    .aspa-query-toolbar {
+        flex: 0 0 auto;
+        margin-bottom: 16px;
     }
 
     .aspa-delete-all-button:disabled,

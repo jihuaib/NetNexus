@@ -1,11 +1,17 @@
 //! Public same-origin HTTP and WebSocket routes. Authenticate before forwarding.
 mod bmp_sample;
+mod desktop;
 mod external;
+mod grpc;
 mod routing;
+mod rpki;
+mod services;
 mod syslog;
 mod system;
 mod tools;
 mod transfers;
+mod updates;
+mod yang;
 
 use super::{
     assets::asset,
@@ -24,14 +30,24 @@ use netnexus_protocol_http::{
 };
 use serde::Deserialize;
 
+const MANAGEMENT_REQUEST_BYTES: usize = 16 * 1024;
+const DEFAULT_PAGE_SIZE: u32 = 20;
+
 pub(crate) fn router(app: App) -> Router {
     let api = Router::new()
+        .merge(desktop::resources(app.endpoint.desktop))
+        .merge(updates::resources(app.endpoint.desktop))
         .merge(external::resources())
+        .merge(services::resources())
         .merge(routing::resources(&app))
+        .merge(rpki::resources())
+        .merge(grpc::resources())
+        .merge(yang::resources())
         .merge(transfers::resources())
         .merge(tools::resources())
         .route("/status", get(system::status))
         .route("/processes", get(system::processes))
+        .route("/logging", get(system::logging).put(system::save_logging))
         .route(
             "/preferences",
             get(system::preferences).put(system::save_preferences),
@@ -56,7 +72,7 @@ pub(crate) fn router(app: App) -> Router {
     Router::new()
         .nest("/api/v2", api)
         .fallback(get(asset))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(MANAGEMENT_REQUEST_BYTES))
         .layer(from_fn_with_state(app.clone(), check_origin))
         .with_state(app)
 }
@@ -69,8 +85,11 @@ struct Page {
 }
 impl Page {
     fn limits(&self) -> Result<(u32, u32), Error> {
-        let (page, size) = (self.page.unwrap_or(1), self.page_size.unwrap_or(20));
-        if page == 0 || !(1..=100).contains(&size) {
+        let (page, size) = (
+            self.page.unwrap_or(1),
+            self.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        );
+        if page == 0 || !netnexus_core::PAGE_SIZES.contains(&size) {
             return Err(bad("页码或每页数量无效".into()));
         }
         Ok((page, size))

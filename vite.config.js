@@ -21,8 +21,13 @@ const bgpSharedHelpers = () => ({
                 '/shared/bgpUnreachability.js',
                 '/shared/bgpLs.js',
                 '/shared/bgpLsFields.js',
+                '/shared/bgpSrPolicy.js',
+                '/shared/bgpLsPrefix.js',
                 '/shared/bgpLsPolicy.js',
                 '/shared/bgpEvpnSrv6.js',
+                '/shared/bgpExtendedCommunities.js',
+                '/shared/bgpNlriPrefix.js',
+                '/shared/bgpMvpnKey.js',
                 '/shared/bgpCommunityRules.js'
             ].some(path => filename.endsWith(path))
         ) {
@@ -33,17 +38,12 @@ const bgpSharedHelpers = () => ({
         }
         if (
             [
-                '/shared/bgpExtendedCommunities.js',
                 '/shared/bgpConfederation.js',
                 '/shared/bgpAsPath.js',
                 '/shared/bgpCommunityParser.js',
-                '/shared/bgpNlriPrefix.js',
-                '/shared/bgpLsPrefix.js',
-                '/shared/bgpMvpnKey.js',
                 '/shared/bgpRouteDistinguisher.js',
                 '/shared/bgpRouterIdentifiers.js',
                 '/shared/bgpAttributeConditions.js',
-                '/shared/bgpSrPolicy.js',
                 '/shared/logSettings.js'
             ].some(path => filename.endsWith(path))
         ) {

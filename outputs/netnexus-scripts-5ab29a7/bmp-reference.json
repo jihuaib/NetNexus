@@ -1,0 +1,1307 @@
+{
+    "node": "v16.20.2",
+    "fixedTimeMs": 1700000000000,
+    "notes": [
+        "离线生成，唯一的时间输入固定为 fixedTimeMs。未运行网络发送。",
+        "sha256 为按原发送顺序拼接所有非空 data 的 SHA-256，帧清单内为各帧 data 的 SHA-256。",
+        "规模场景跳过 data 为空的调度标记，netRoutes 是带符号的 routes 求和。"
+    ],
+    "cases": [
+        {
+            "file": "scripts/mockBmpClient.js",
+            "args": ["--scenario", "full"],
+            "frames": 130,
+            "bytes": 16816,
+            "sha256": "48cb11f52867a8f28f0b8de17dedf24a95e165748d9efb651ea7793ed872a065",
+            "messages": [
+                {
+                    "name": "initiation",
+                    "bytes": 57,
+                    "sha256": "41842da9267fb6032524951b85ff214ed8d936b58edaee97410a598c011dff54"
+                },
+                {
+                    "name": "peer-up-ipv4",
+                    "bytes": 158,
+                    "sha256": "9d14dd6a75247f69d288a64fc3dd351f550b0e94bb602cba03ca05b5c8ebe569"
+                },
+                {
+                    "name": "ipv4-route-1",
+                    "bytes": 124,
+                    "sha256": "3f05153bf89f7753f8758c9cb5c3ab03e36155d5f0067aef2ce812095c627109"
+                },
+                {
+                    "name": "ipv4-route-2",
+                    "bytes": 112,
+                    "sha256": "32b045af26e746d600e053276a69f831c3adc08f429272aa2fdd9d7a8f8cf721"
+                },
+                {
+                    "name": "ipv4-route-3",
+                    "bytes": 112,
+                    "sha256": "9dc7f993d90ed022d5253ad41fc489a05569057a486102909e9cc73f50712fa4"
+                },
+                {
+                    "name": "ipv4-route-4",
+                    "bytes": 112,
+                    "sha256": "c0de4289bd51949d20ac097cda6bd46ed0bc0d2c04a83bb80f4f07ab523dc34a"
+                },
+                {
+                    "name": "ipv4-route-5",
+                    "bytes": 112,
+                    "sha256": "0419cb8adff5390ff8c080c3f0ee866e7e3d332f3e4b08fd77c121810e091f0b"
+                },
+                {
+                    "name": "ipv4-route-6",
+                    "bytes": 112,
+                    "sha256": "c302005d7356e4ce861c63dcb0651cb56990b21e4ff88d969532e6b085cc3a19"
+                },
+                {
+                    "name": "ipv4-route-7",
+                    "bytes": 112,
+                    "sha256": "c71a52c193bc126961baa2b2e68855ca0a071da4d5a0963e499e22324e6b0431"
+                },
+                {
+                    "name": "ipv4-route-8",
+                    "bytes": 112,
+                    "sha256": "68966f00d2dffcf3ece029f3c9875655b4430e46395925a10b32198bd68ac6f0"
+                },
+                {
+                    "name": "ipv4-route-9",
+                    "bytes": 112,
+                    "sha256": "5bb323d887678d13f1fcd06357d844abd3b8d29496fd07b95e6a508ac7ac981b"
+                },
+                {
+                    "name": "ipv4-route-10",
+                    "bytes": 112,
+                    "sha256": "b4eabe40f60386c869104b95d5787bd40069fbea898a7b0487d661164d5b63d2"
+                },
+                {
+                    "name": "ipv4-route-11",
+                    "bytes": 112,
+                    "sha256": "402b79474989ec329984c6c22368a2cf743337823d6ef741cf27d1272ea37d76"
+                },
+                {
+                    "name": "ipv4-route-12",
+                    "bytes": 112,
+                    "sha256": "801874b36b02325c8bea9088c93a57a7fc60dc5060bb4936485527bad633a5b9"
+                },
+                {
+                    "name": "ipv4-route-13",
+                    "bytes": 112,
+                    "sha256": "937d9df374000bc60eacdfc924094cf1e942a287ad741fb4994f6182afe2c39d"
+                },
+                {
+                    "name": "ipv4-route-14",
+                    "bytes": 112,
+                    "sha256": "c5162c7cd427b0b6a3ff9feeaa957b6ca9d7e29d5f5e226662980dd4400e36f3"
+                },
+                {
+                    "name": "ipv4-route-15",
+                    "bytes": 112,
+                    "sha256": "5c6e8bcccaf08c4605ffc6f7a4c958846cf1170fb2de5d85a0bbedf60492f719"
+                },
+                {
+                    "name": "ipv4-route-16",
+                    "bytes": 112,
+                    "sha256": "d6bc5a22343b6004f1640a70087c414f95673998e8e31297024c95df5f678259"
+                },
+                {
+                    "name": "ipv4-route-17",
+                    "bytes": 112,
+                    "sha256": "171d0c366bc27ce3cad87ab6fd22043fdd6b4ed3414992af2958bb02ab673ac8"
+                },
+                {
+                    "name": "ipv4-route-18",
+                    "bytes": 112,
+                    "sha256": "c7f71fc45776da48e9321a4ca7fbd94bcec15630f5cb277ceca4ab8ce864392c"
+                },
+                {
+                    "name": "ipv4-route-19",
+                    "bytes": 112,
+                    "sha256": "351cb50f635aad578b627a5863a4b2f95cbb1a2f6d839ada5b0c2457c9a647b7"
+                },
+                {
+                    "name": "ipv4-route-20",
+                    "bytes": 112,
+                    "sha256": "9d88bedd6f20af3a6556c20cadbdacf6d9905722d1dc225e87e18a1ecb1adedd"
+                },
+                {
+                    "name": "ipv4-route-21",
+                    "bytes": 112,
+                    "sha256": "1fd611a3f4a9a2ee9728f5b9f7b1836713f4fc9900a0cee17617992f05141de9"
+                },
+                {
+                    "name": "ipv4-route-22",
+                    "bytes": 112,
+                    "sha256": "56a832d577e27a38f7ea256c42469372a099758ba0d261a3c1ea8e63c03589f4"
+                },
+                {
+                    "name": "ipv4-route-23",
+                    "bytes": 112,
+                    "sha256": "d97b6c7d1ce0e8ad0599e7192b08ad8712474d911c0527b5329417d6c8480584"
+                },
+                {
+                    "name": "ipv4-route-24",
+                    "bytes": 112,
+                    "sha256": "e09f88279a7a85b58b11670c995527a9cdaf3818e408f548d8db7f5f1e36b5cf"
+                },
+                {
+                    "name": "ipv4-route-25",
+                    "bytes": 112,
+                    "sha256": "ac6db52c963507a5a882bd6f15308a87a1cb9cf4e4367649160ccea18f5c06d8"
+                },
+                {
+                    "name": "peer-up-ipv6-split",
+                    "bytes": 158,
+                    "sha256": "3fd7488dbeed24c465f8e9dd341e4ced94deffa426de3626aed7c24a2b240016"
+                },
+                {
+                    "name": "statistics-ipv4",
+                    "bytes": 164,
+                    "sha256": "141fd454aadcc4bc16ece81fdc10eeee1be7a3cd760603d720c395eb19d09879"
+                },
+                {
+                    "name": "peer-up-extended-flags-rib-out",
+                    "bytes": 158,
+                    "sha256": "99532c3b8a456b6d11b0403e2f96a5af8b50a85aab520bad6a18584e3be69534"
+                },
+                {
+                    "name": "extended-flags-rib-out-route",
+                    "bytes": 119,
+                    "sha256": "a87463ebf192cd2b7391098d8c7d6b1fc931f79d59cdc9127ebfcb11ddabb739"
+                },
+                {
+                    "name": "extended-flags-post-policy-rib-out-route",
+                    "bytes": 119,
+                    "sha256": "7a11c3ba2aedac11ce8c10f6fba2f000428178ab0ea5ca569010bbae61a148e3"
+                },
+                {
+                    "name": "peer-up-route-lens-lifecycle",
+                    "bytes": 176,
+                    "sha256": "21210f51e81a32e5c7871b35f928c8bef834ec7e33daa4ac9a5c04905b5e0f0a"
+                },
+                {
+                    "name": "route-lens-lifecycle-pre-in",
+                    "bytes": 143,
+                    "sha256": "4228ddf54cb868a0f8b25ef2c3c42b8fb67b9ca88ec9bc20d98e165389e29fb3"
+                },
+                {
+                    "name": "route-lens-lifecycle-post-in",
+                    "bytes": 150,
+                    "sha256": "224546b17d46d38a17d80900805a7ee26b1d35ed697d51d6d267b2c12b263403"
+                },
+                {
+                    "name": "route-assurance-inbound-filtered-pre-in",
+                    "bytes": 149,
+                    "sha256": "2161c7c9ce8fbdc5144cf9bc4303765d63cd3b3224eec2ea3817ca68ff3d1656"
+                },
+                {
+                    "name": "route-assurance-pre-in-candidates",
+                    "bytes": 151,
+                    "sha256": "4ea2d8892cc0047e76ea1581f87b0cac7797e38de4ae919bb39994f9da3f5011"
+                },
+                {
+                    "name": "route-assurance-post-in-candidates",
+                    "bytes": 162,
+                    "sha256": "56f35defe77778b924c29b69c445a5b913418fdcada1c6d8a873f9be64dbda68"
+                },
+                {
+                    "name": "peer-up-route-lens-egress",
+                    "bytes": 176,
+                    "sha256": "3fba13da15cb584fb7de7337e12c02767dccc16d2ca80b5551f54e4cd5a8b90e"
+                },
+                {
+                    "name": "peer-up-route-assurance-egress",
+                    "bytes": 176,
+                    "sha256": "b07fe774934de893634c38ef0c98521b0233a0a42373036b4a22e24853643c1b"
+                },
+                {
+                    "name": "route-lens-lifecycle-pre-out",
+                    "bytes": 150,
+                    "sha256": "65dbabf04dcce5df9457487284e1e466142ed7d0ab93af8309275b17885cb39d"
+                },
+                {
+                    "name": "route-lens-lifecycle-post-out",
+                    "bytes": 154,
+                    "sha256": "8ba4ffb61f572514dca498181efc66851f8ea3f9a32cf2cb38c0d12eb95f140e"
+                },
+                {
+                    "name": "route-assurance-outbound-filtered-pre-out",
+                    "bytes": 156,
+                    "sha256": "65232d9de0339d6617ffaf4b9d875bdad425381fe5172e243661d022689fac0f"
+                },
+                {
+                    "name": "route-assurance-multi-egress-a-pre-out",
+                    "bytes": 146,
+                    "sha256": "9cf3b2ac6ee259bf55f41b9ce5c20354c36a13d31bcf0aa644cd2f64f656f9e2"
+                },
+                {
+                    "name": "route-assurance-multi-egress-a-post-out",
+                    "bytes": 154,
+                    "sha256": "9c8dcae746aef0a9679034f24c4e38d2ff9ccf9c0307cc214ef9791c7b31ae36"
+                },
+                {
+                    "name": "route-assurance-multi-egress-b-pre-out",
+                    "bytes": 146,
+                    "sha256": "8a0413886dd37c2be6a6d19af3d95af1f6f75ba423f7e4912f03474a20ae4cff"
+                },
+                {
+                    "name": "route-assurance-multi-egress-b-post-out",
+                    "bytes": 154,
+                    "sha256": "7b9a6be6e07fe8d6b4355b8b7ea7bd792f554f26c488ccb19cf600983c71a551"
+                },
+                {
+                    "name": "peer-up-6pe-ipv6-label",
+                    "bytes": 165,
+                    "sha256": "bd24d56300f77ea64c537431fde43ee4443daeeb8a6938fe88bec8a2aa5d0e42"
+                },
+                {
+                    "name": "6pe-ipv6-label-route",
+                    "bytes": 127,
+                    "sha256": "7ebd826bd1a6ee981f182f97cc49202b7091f632ddcc460d1da57fa2e19fc585"
+                },
+                {
+                    "name": "peer-up-bgp-ls",
+                    "bytes": 172,
+                    "sha256": "5a23d9d3a2adfd773bbd15555198946ac8e0ec1fd1ba471684187c0d9906ab84"
+                },
+                {
+                    "name": "bgp-ls-link-route",
+                    "bytes": 174,
+                    "sha256": "fa89c0bfc335165f8e7b08f5d872748f34c7fa7fde3b01515c1786a0a3e24fdf"
+                },
+                {
+                    "name": "peer-up-add-path",
+                    "bytes": 170,
+                    "sha256": "5a8023242a5b9f891e20de1b39c54356648719cba90eb66dca6156223c2d5d4a"
+                },
+                {
+                    "name": "add-path-routes",
+                    "bytes": 126,
+                    "sha256": "0be626a207aef176e60ae5a6eec90e53d7524e9182d2c2175d23a288ead59e57"
+                },
+                {
+                    "name": "add-path-route-2",
+                    "bytes": 116,
+                    "sha256": "5756a8774f311d79e4fdc7cc529b8857678b437866a9930f7a1e4b7bb655e3e9"
+                },
+                {
+                    "name": "add-path-route-3",
+                    "bytes": 116,
+                    "sha256": "148edef6b83fc60fee48b15238446e91761063f41dd894ad53b37c063af7826e"
+                },
+                {
+                    "name": "add-path-route-4",
+                    "bytes": 116,
+                    "sha256": "c1f11952a4654f7a8f16679d0ca9a97b939190da7f91462b9a9660b156c998fc"
+                },
+                {
+                    "name": "add-path-route-5",
+                    "bytes": 116,
+                    "sha256": "430e2476f29cb95762fa4727a7969357c21f5f0e83e21c6c60351fac32fe67b6"
+                },
+                {
+                    "name": "add-path-route-6",
+                    "bytes": 116,
+                    "sha256": "611c23e9c50d5ec2c5979b176bb460d51f0d64d31045d54160b226b1d7e7c7f1"
+                },
+                {
+                    "name": "add-path-route-7",
+                    "bytes": 116,
+                    "sha256": "549ace1c99517b441db9e196a87c75e51aaca21a730d4b8eaa5c0fcb830b267e"
+                },
+                {
+                    "name": "add-path-route-8",
+                    "bytes": 116,
+                    "sha256": "5168f026048020e55b7b9d2990a25d75685c0862c8145f01ae7f1a6bc943727f"
+                },
+                {
+                    "name": "add-path-route-9",
+                    "bytes": 116,
+                    "sha256": "27e3cd7b257a3db408f318c01244f9aa6afc72273868eacb1e9dce94b0dc020b"
+                },
+                {
+                    "name": "add-path-route-10",
+                    "bytes": 116,
+                    "sha256": "7f9f34ccfba2c40f02260d81bf9a2a4af48c0af3fbb5fe4f773acad1e7f81029"
+                },
+                {
+                    "name": "peer-up-private-rib-in-add-path",
+                    "bytes": 182,
+                    "sha256": "28a1cc9404c31363f13d1ddeafdbd144806894a4d9b7111705392f1426edb42d"
+                },
+                {
+                    "name": "private-rib-in-add-path-route",
+                    "bytes": 126,
+                    "sha256": "301133792d71928b2b99e71a14fad3bcecc316dbc8c3c3b3394bc52f09838c6e"
+                },
+                {
+                    "name": "public-rib-in-no-add-path-after-private",
+                    "bytes": 112,
+                    "sha256": "28ae56ef3abc0718c795004f331b35d7bb356e55448e3ab4b015f8158e98c9bd"
+                },
+                {
+                    "name": "public-rib-in-pre-policy-extended-flags-route",
+                    "bytes": 112,
+                    "sha256": "ab585934ce6443e5052af3903ff0bebed8c8cf82f600e4ebdce6d8a8f7e4264b"
+                },
+                {
+                    "name": "public-rib-in-post-policy-extended-flags-route",
+                    "bytes": 119,
+                    "sha256": "baf1282ab125f7349f8e776a28ab24dac14bc841281de92ef9e51aabebc396f3"
+                },
+                {
+                    "name": "public-rib-in-all-supported-tlvs-route",
+                    "bytes": 193,
+                    "sha256": "9fc44f7e358dc002e3f801a46e42edc5bd8affbbb7bf8e6a4ac52c7784912155"
+                },
+                {
+                    "name": "statistics-private-rib-in-add-path",
+                    "bytes": 83,
+                    "sha256": "0588468de353ffd9e60305a85108ba768465cbb8993a16642f877d6580c554c6"
+                },
+                {
+                    "name": "peer-up-private-rib-in-label-add-path-warning",
+                    "bytes": 183,
+                    "sha256": "032314fc2909d8273a104ad26a3bba1d173332ee8fc30b7cfd7be44a907313d1"
+                },
+                {
+                    "name": "private-rib-in-label-peer-unicast-add-path-route",
+                    "bytes": 126,
+                    "sha256": "1144ae639cbcbb15492b14c7dbb53a327f97fa1c3169082da9433d10402bd4c9"
+                },
+                {
+                    "name": "private-rib-in-label-peer-labeled-add-path-warning-route",
+                    "bytes": 114,
+                    "sha256": "74d6dbe00bf12bdb817101b0f0f41c126176d8c092fb6f3f63a608716dcfe976"
+                },
+                {
+                    "name": "peer-up-private-rib-in-label-add-path-error",
+                    "bytes": 201,
+                    "sha256": "f88695326e1fa7acd7ebfb495f8f6fcf1fad91475275b642e2f6436f5c54dbe4"
+                },
+                {
+                    "name": "private-rib-in-label-peer-exact-no-label-error-route",
+                    "bytes": 110,
+                    "sha256": "3bc234daaf5c2f4d741cf547f55269bff48800b2aa243dfb93399b8f9dd3417e"
+                },
+                {
+                    "name": "peer-up-evpn",
+                    "bytes": 158,
+                    "sha256": "51ad2d601a32d9d90bd355e6c9a8cd09a0991b6451c0097797271b886d41b01f"
+                },
+                {
+                    "name": "evpn-route-1",
+                    "bytes": 139,
+                    "sha256": "ab5dc820b7e2e9ce9799239cf3e9d9350491e36f0f040143e49a757ae1b424e8"
+                },
+                {
+                    "name": "evpn-route-2",
+                    "bytes": 139,
+                    "sha256": "25a3df537d620e8ee8943b02a2e655d5c370ae06194d23ab5b6f749bf0befd5f"
+                },
+                {
+                    "name": "peer-up-loc-rib",
+                    "bytes": 168,
+                    "sha256": "b5d3851f48c3352edcba138a49f4d11ce07a241d51a5d892cea17ecd8bef2377"
+                },
+                {
+                    "name": "peer-up-route-lens-lifecycle-loc-rib",
+                    "bytes": 176,
+                    "sha256": "3de931840fa519c9e2f1fd715c01d24ec850c31fac3a843817724f7e33673fc6"
+                },
+                {
+                    "name": "route-lens-lifecycle-loc-rib",
+                    "bytes": 153,
+                    "sha256": "2507cb7ca70c955e27bf9f34aecc0b43d0a4e3560774327b0afc54318df2e3a8"
+                },
+                {
+                    "name": "route-assurance-selected-loc-rib-routes",
+                    "bytes": 161,
+                    "sha256": "394c61fb5eea17f36f5712f4debf680cbc0231f22578641c3e3047e5ed8d0ba8"
+                },
+                {
+                    "name": "peer-up-loc-rib-evpn-add-path-default-rd",
+                    "bytes": 197,
+                    "sha256": "6d31ac3ed969517212bbc6a3d402e03e64f08975f5e058bc12b3f6dbca222edb"
+                },
+                {
+                    "name": "private-loc-rib-evpn-default-rd-add-path-warning-route",
+                    "bytes": 172,
+                    "sha256": "e8c16f0caa9fbb501d978ef05538bd40eadbe67d138b9f57d1f2947c84ab86ea"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-add-path",
+                    "bytes": 182,
+                    "sha256": "9a638361f82fb060a67b0c8a0d983d21bd207fa5fd858c2b70984a9f7fb4c4c8"
+                },
+                {
+                    "name": "private-loc-rib-add-path-route",
+                    "bytes": 136,
+                    "sha256": "547e49c80a96eaa07edede7b3d76c4f1c1d34850ef7539520be8e8017cee8d58"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-label-add-path-warning",
+                    "bytes": 183,
+                    "sha256": "96faf5ef2d4100e17fd1091d74cd1030b100f62c1adb46e93082b4b2fc403620"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-unicast-add-path-route",
+                    "bytes": 137,
+                    "sha256": "0fa35485ae45481a205f4a800acc83eb009026b1ad7c2f072b5b1be616ef337b"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-labeled-add-path-warning-route",
+                    "bytes": 129,
+                    "sha256": "c376c7cad9bba27a982f9ac03437559d9a37a15ae66d2f407db909acb500d94b"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-label-add-path-error",
+                    "bytes": 201,
+                    "sha256": "9f14436636bf87219101124308e2571a8122305cd48e966cc8fbf41bfd722114"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-exact-no-label-error-route",
+                    "bytes": 131,
+                    "sha256": "dcc2948b7f556d077a4171546529099caffb2c9d279f506f5bddd718bceb7142"
+                },
+                {
+                    "name": "public-loc-rib-no-add-path-after-private",
+                    "bytes": 120,
+                    "sha256": "d3367c412a238add22f4108dec78203b02badce7c62788b02bd6f2878e8d6b20"
+                },
+                {
+                    "name": "public-loc-rib-all-supported-tlvs-route",
+                    "bytes": 189,
+                    "sha256": "bb9c20a6f95dad0f8789521caeb634f97eb132132db9ead1f1f2249e177c8dab"
+                },
+                {
+                    "name": "loc-rib-route-1",
+                    "bytes": 120,
+                    "sha256": "0619f3a16510b1656fc74297696d06f012aa6d6b1805f6417356616e942a6039"
+                },
+                {
+                    "name": "loc-rib-route-2",
+                    "bytes": 120,
+                    "sha256": "f5c89b06fb6d5f91f3c162e261d789dd4164e5297aebfd45467b1c68db29431e"
+                },
+                {
+                    "name": "loc-rib-route-3",
+                    "bytes": 120,
+                    "sha256": "3c3340e80816e6202b9dbd8c7ebfdfa5ca916358b7a6296948f343eacfa8c41f"
+                },
+                {
+                    "name": "loc-rib-route-4",
+                    "bytes": 120,
+                    "sha256": "7b241270b5d3b7553c5f2ca7389fcd30ef74e0480b12451ce954661fbd14c591"
+                },
+                {
+                    "name": "loc-rib-route-5",
+                    "bytes": 120,
+                    "sha256": "554700903a36e045143ce3860acd48f983f819c9784d3bf6eb32ce914d11eddc"
+                },
+                {
+                    "name": "loc-rib-route-6",
+                    "bytes": 120,
+                    "sha256": "1f5bffa40635fb42666ba0b9cf3224188af13b2a8bcbeb7835532c3c7b3b9aa2"
+                },
+                {
+                    "name": "loc-rib-route-7",
+                    "bytes": 120,
+                    "sha256": "a63ef8fbcf3ae950ee8cf7ce33a0ae57f2fde34a48bfebf3ebb29e29c0cfda8e"
+                },
+                {
+                    "name": "loc-rib-route-8",
+                    "bytes": 120,
+                    "sha256": "8468f0ca94656cc8aaf96a0a4c71a19fdef7631bd496d97bd44773415f282b9a"
+                },
+                {
+                    "name": "loc-rib-route-9",
+                    "bytes": 120,
+                    "sha256": "16941bdee616cc3727a467c37f9e7c92684417545cb59a56c2a4613a6cd212e4"
+                },
+                {
+                    "name": "loc-rib-route-10",
+                    "bytes": 120,
+                    "sha256": "ffa059189eb7c210b2887691900e2c688b1723db12e6ca0382c4e435c59e8373"
+                },
+                {
+                    "name": "loc-rib-route-11",
+                    "bytes": 120,
+                    "sha256": "f9aa406e63368ae194d485baca1dd5ef2db2a171cb096c96251ecceea91e626d"
+                },
+                {
+                    "name": "loc-rib-route-12",
+                    "bytes": 120,
+                    "sha256": "0d39ffff9d22b89fa95caf5732666fb0def2112aa1a718ac96785c756139951b"
+                },
+                {
+                    "name": "loc-rib-route-13",
+                    "bytes": 120,
+                    "sha256": "1b24db16d01e50a051cee2353e9d8e287a7864ae03464023d2f926aeb28108ac"
+                },
+                {
+                    "name": "loc-rib-route-14",
+                    "bytes": 120,
+                    "sha256": "3f0c44aaf949ff5f7843523f7a403a361aeed6cd75513533a9a1acf439115659"
+                },
+                {
+                    "name": "loc-rib-route-15",
+                    "bytes": 120,
+                    "sha256": "249df8a2ef99280afc9b623e9f93c480604ff986d329b87ac7787d7160c345bd"
+                },
+                {
+                    "name": "loc-rib-route-16",
+                    "bytes": 120,
+                    "sha256": "2bfff0a1f6693237441bf4ef9af575393bfb617bee212d84c6528ddaf3b192a6"
+                },
+                {
+                    "name": "loc-rib-route-17",
+                    "bytes": 120,
+                    "sha256": "e28895d012f5f807ad6378495fc1d02603c505c34654e31cb79f4ba1722c8a04"
+                },
+                {
+                    "name": "loc-rib-route-18",
+                    "bytes": 120,
+                    "sha256": "5bbebeabb6b180de8a12569d76c27680d5af036b985ac95e79f15a57b2156a17"
+                },
+                {
+                    "name": "loc-rib-route-19",
+                    "bytes": 120,
+                    "sha256": "815621ab7fb0dfe60170ad762fec66f87d0e4afcba0e7d27cb12b903bd0e2a23"
+                },
+                {
+                    "name": "loc-rib-route-20",
+                    "bytes": 120,
+                    "sha256": "185879a822a9462cca20915bbecfc7eb64e96114e21dee91faee66ae708034b1"
+                },
+                {
+                    "name": "loc-rib-route-21",
+                    "bytes": 120,
+                    "sha256": "9a7c619b584d459afe2c8d68181ea66762ebef6a67bc467eac3e6249ffb1be69"
+                },
+                {
+                    "name": "loc-rib-route-22",
+                    "bytes": 120,
+                    "sha256": "6473fc26b0e47600cf1df641dc86c4c5b17fb9af9aa332792d1987b078b74380"
+                },
+                {
+                    "name": "loc-rib-route-23",
+                    "bytes": 120,
+                    "sha256": "3841abf5ccf14b1980f77fbff72728293e683cef7fc7f1f4b811b47b23dbda0d"
+                },
+                {
+                    "name": "loc-rib-route-24",
+                    "bytes": 120,
+                    "sha256": "c399dbd39d36c601aab75dd1f99ddd32af78e4a5ab85f9bdeb623aeba65184bd"
+                },
+                {
+                    "name": "loc-rib-route-25",
+                    "bytes": 120,
+                    "sha256": "afa6dc652a6ed98bcc9a8fc3abcbfa7f32e534cf6f9f5b732ba9e8afd2e9f996"
+                },
+                {
+                    "name": "statistics-loc-rib",
+                    "bytes": 83,
+                    "sha256": "9d5e2b916f7d7c09c4fa52e741e352dae3822dce9b5aaac400ee0b13d58bc6fe"
+                },
+                {
+                    "name": "statistics-private-loc-rib-add-path",
+                    "bytes": 83,
+                    "sha256": "33db98013cfb4dcfb7ea12eacac35b606bcd9cf37f42c9c5fe723397c212a1e9"
+                },
+                {
+                    "name": "statistics-route-lens-loc-rib",
+                    "bytes": 83,
+                    "sha256": "8df244c6bf1e4199e1e478d1e25fcd8557044281c2df3b451fb2eaa35d1e9468"
+                },
+                {
+                    "name": "statistics-private-label-loc-rib",
+                    "bytes": 98,
+                    "sha256": "bed1569ad0dc861d56351b5a9d8f63cd1e6cceea5a8bc76ab9fc9434bed1c0c4"
+                },
+                {
+                    "name": "eor-loc-rib-default-ipv4-unicast",
+                    "bytes": 89,
+                    "sha256": "d32ebad59319aa292ab3b93c1e9a765694ff616c53bfd54b394be647f50a848e"
+                },
+                {
+                    "name": "eor-loc-rib-route-lens-ipv4-unicast",
+                    "bytes": 97,
+                    "sha256": "4db033caad5c9d03e9d02edfadf24f91f4eec5235968519e85c0f519e13147d0"
+                },
+                {
+                    "name": "eor-loc-rib-private-ipv4-unicast",
+                    "bytes": 91,
+                    "sha256": "1dba8a665a06f5ca236402a6e0568f780000a64093136b331b3cabd4858f0a1e"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-peer-ipv4-unicast",
+                    "bytes": 92,
+                    "sha256": "676efc2b1c266af73ce2131a38ca30a9ff1af76aebc1f1642ff3d5e7a856c527"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-peer-labeled-unicast",
+                    "bytes": 98,
+                    "sha256": "365f5cefdc85702f18076bab1f076392bf4fe76813626a35079f4a9478b492d3"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-error-ipv4-unicast",
+                    "bytes": 98,
+                    "sha256": "7c809eea31c42af50ca43b1b302f55451130de963f25c02e99d54e34b1a71e77"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-error-labeled-unicast",
+                    "bytes": 104,
+                    "sha256": "9331ea0d4a83b48ee4a6bda8d6f0273e487146d8cec905b5deac13850e92ba53"
+                },
+                {
+                    "name": "eor-loc-rib-default-evpn",
+                    "bytes": 100,
+                    "sha256": "14eb1460fc051dc1666c4c0e6e3309f496eb712430b5b1743ae0341b04dec7cd"
+                },
+                {
+                    "name": "eor-loc-rib-private-evpn",
+                    "bytes": 102,
+                    "sha256": "ddc550483b7bf4364dafeedb7e0acf4a91e3f14d33c27dfadf461695b8ddfaad"
+                }
+            ]
+        },
+        {
+            "file": "scripts/mockBmpClient.js",
+            "args": ["--scenario", "non-ip-lifecycle"],
+            "frames": 20,
+            "bytes": 2376,
+            "sha256": "c7e8a995552b63cca0fb90f96bec6ebb07b3820d910ba7c8fbcdb898501db4f2",
+            "messages": [
+                {
+                    "name": "non-ip-lifecycle-initiation",
+                    "bytes": 77,
+                    "sha256": "a0101bc3407e6d83a3130a0569e9c7f697fa141c2d5111a1c7be86591f17697c"
+                },
+                {
+                    "name": "non-ip-lifecycle-peer-up-post-policy-adj-rib-in",
+                    "bytes": 194,
+                    "sha256": "dde99e688903136eee1ff1302f6d2b7f65052e90a16b59fd2c10dac5a5046571"
+                },
+                {
+                    "name": "non-ip-lifecycle-lifecycle-announce",
+                    "bytes": 119,
+                    "sha256": "aaff75f98397726fd20458ec74f4f94fef7c9c7ff4375991a9842d7e7c3dc6ae"
+                },
+                {
+                    "name": "non-ip-lifecycle-lifecycle-replace",
+                    "bytes": 119,
+                    "sha256": "9382626dc81504f4254cbb3d624f96ba02b5afc7678dc2ff341b05650e95361e"
+                },
+                {
+                    "name": "non-ip-lifecycle-lifecycle-withdraw",
+                    "bytes": 81,
+                    "sha256": "1ea6ddeb3ee1c03d9ce760fa285b27b4294e2ab332c4733458b36f68fd165212"
+                },
+                {
+                    "name": "non-ip-lifecycle-active-announce",
+                    "bytes": 119,
+                    "sha256": "9da5104aed5eaac393ac6369193e1840bcca66660b19c9e39f8da72b300b80de"
+                },
+                {
+                    "name": "non-ip-lifecycle-withdraw-noop",
+                    "bytes": 81,
+                    "sha256": "c677943bd9f8229a62927e3211e36108f9e26e3d56d22d24026d4eb8dfb7933b"
+                },
+                {
+                    "name": "non-ip-lifecycle-evpn-announce",
+                    "bytes": 157,
+                    "sha256": "38a928159683bd31ea6ca335e59efdba1dcd1507e4a75287349bf6e3a43171ee"
+                },
+                {
+                    "name": "non-ip-lifecycle-evpn-replace",
+                    "bytes": 157,
+                    "sha256": "8797ad2ef8d59cc8d88ed6e3b7a07bfc21454797ea1fd75bba84a5ed4f6d7e74"
+                },
+                {
+                    "name": "non-ip-lifecycle-evpn-withdraw",
+                    "bytes": 122,
+                    "sha256": "e335269ef15d2b5bacc537d450796b88fabd6e01acc417d125dec4803fc0443e"
+                },
+                {
+                    "name": "non-ip-lifecycle-bgp-ls-announce",
+                    "bytes": 172,
+                    "sha256": "8cffe5db52d0f67cf93aa02aa32a0caf7a653a5ba24b5a04d4cb44f68bba8d66"
+                },
+                {
+                    "name": "non-ip-lifecycle-bgp-ls-replace",
+                    "bytes": 172,
+                    "sha256": "aad78135b20db4b6ee3e54441b954bf20ef6c3f24e41fc82e2a4f00e9ca496b0"
+                },
+                {
+                    "name": "non-ip-lifecycle-bgp-ls-withdraw",
+                    "bytes": 152,
+                    "sha256": "8da6c7d6d12e7f8a2362f2e6f3724e4e59d4e5493bb85f39eb8af6295f31e281"
+                },
+                {
+                    "name": "non-ip-lifecycle-flowspec-announce",
+                    "bytes": 116,
+                    "sha256": "15d2876f338c90e4092aa35bccecd3915e7d7977462ed25e6e21b86d337bc036"
+                },
+                {
+                    "name": "non-ip-lifecycle-flowspec-replace",
+                    "bytes": 116,
+                    "sha256": "26ad1695de5e591d334c83276e62047a9a12c62a2b4ba54dae4e04e9acbf8e82"
+                },
+                {
+                    "name": "non-ip-lifecycle-flowspec-withdraw",
+                    "bytes": 96,
+                    "sha256": "8ee48a0813624cff3946dc1c8b1bee79991d90e9b9f536029e1921a10c55ff0f"
+                },
+                {
+                    "name": "non-ip-lifecycle-ipv4-eor",
+                    "bytes": 77,
+                    "sha256": "f053eef251eadd5651814f5313126e27cd91fdf0e8c52593988f19628007a962"
+                },
+                {
+                    "name": "non-ip-lifecycle-evpn-eor",
+                    "bytes": 83,
+                    "sha256": "58a1fe06834b808470f9c0a4ff2cf51f1a4a07dc46ee9911b44bd1a7a04d6453"
+                },
+                {
+                    "name": "non-ip-lifecycle-bgp-ls-eor",
+                    "bytes": 83,
+                    "sha256": "644ed901446c5b17de5c1a54f3e07fe864bfc08f69f5df42f3fcbef1e5c3fb67"
+                },
+                {
+                    "name": "non-ip-lifecycle-flowspec-eor",
+                    "bytes": 83,
+                    "sha256": "8e37307371a5b8e63adc109a09df75e61393fbe381ab590ded4144e9cf12929d"
+                }
+            ]
+        },
+        {
+            "file": "scripts/mockBmpClient.js",
+            "args": ["--routes", "1"],
+            "frames": 84,
+            "bytes": 11508,
+            "sha256": "e2454ebca053e4e475fe1e8e0e6dfc7ae40025b388095c185f30c608e1ed3c01",
+            "messages": [
+                {
+                    "name": "initiation",
+                    "bytes": 57,
+                    "sha256": "41842da9267fb6032524951b85ff214ed8d936b58edaee97410a598c011dff54"
+                },
+                {
+                    "name": "peer-up-ipv4",
+                    "bytes": 158,
+                    "sha256": "9d14dd6a75247f69d288a64fc3dd351f550b0e94bb602cba03ca05b5c8ebe569"
+                },
+                {
+                    "name": "ipv4-route-1",
+                    "bytes": 124,
+                    "sha256": "3f05153bf89f7753f8758c9cb5c3ab03e36155d5f0067aef2ce812095c627109"
+                },
+                {
+                    "name": "peer-up-ipv6-split",
+                    "bytes": 158,
+                    "sha256": "3fd7488dbeed24c465f8e9dd341e4ced94deffa426de3626aed7c24a2b240016"
+                },
+                {
+                    "name": "statistics-ipv4",
+                    "bytes": 164,
+                    "sha256": "cac601c96bc04fe2ff2555f750b7cc3ed78cecd283d65f6e23104070f2fad2f5"
+                },
+                {
+                    "name": "peer-up-extended-flags-rib-out",
+                    "bytes": 158,
+                    "sha256": "99532c3b8a456b6d11b0403e2f96a5af8b50a85aab520bad6a18584e3be69534"
+                },
+                {
+                    "name": "extended-flags-rib-out-route",
+                    "bytes": 119,
+                    "sha256": "a87463ebf192cd2b7391098d8c7d6b1fc931f79d59cdc9127ebfcb11ddabb739"
+                },
+                {
+                    "name": "extended-flags-post-policy-rib-out-route",
+                    "bytes": 119,
+                    "sha256": "7a11c3ba2aedac11ce8c10f6fba2f000428178ab0ea5ca569010bbae61a148e3"
+                },
+                {
+                    "name": "peer-up-route-lens-lifecycle",
+                    "bytes": 176,
+                    "sha256": "21210f51e81a32e5c7871b35f928c8bef834ec7e33daa4ac9a5c04905b5e0f0a"
+                },
+                {
+                    "name": "route-lens-lifecycle-pre-in",
+                    "bytes": 143,
+                    "sha256": "4228ddf54cb868a0f8b25ef2c3c42b8fb67b9ca88ec9bc20d98e165389e29fb3"
+                },
+                {
+                    "name": "route-lens-lifecycle-post-in",
+                    "bytes": 150,
+                    "sha256": "224546b17d46d38a17d80900805a7ee26b1d35ed697d51d6d267b2c12b263403"
+                },
+                {
+                    "name": "route-assurance-inbound-filtered-pre-in",
+                    "bytes": 149,
+                    "sha256": "2161c7c9ce8fbdc5144cf9bc4303765d63cd3b3224eec2ea3817ca68ff3d1656"
+                },
+                {
+                    "name": "route-assurance-pre-in-candidates",
+                    "bytes": 151,
+                    "sha256": "4ea2d8892cc0047e76ea1581f87b0cac7797e38de4ae919bb39994f9da3f5011"
+                },
+                {
+                    "name": "route-assurance-post-in-candidates",
+                    "bytes": 162,
+                    "sha256": "56f35defe77778b924c29b69c445a5b913418fdcada1c6d8a873f9be64dbda68"
+                },
+                {
+                    "name": "peer-up-route-lens-egress",
+                    "bytes": 176,
+                    "sha256": "3fba13da15cb584fb7de7337e12c02767dccc16d2ca80b5551f54e4cd5a8b90e"
+                },
+                {
+                    "name": "peer-up-route-assurance-egress",
+                    "bytes": 176,
+                    "sha256": "b07fe774934de893634c38ef0c98521b0233a0a42373036b4a22e24853643c1b"
+                },
+                {
+                    "name": "route-lens-lifecycle-pre-out",
+                    "bytes": 150,
+                    "sha256": "65dbabf04dcce5df9457487284e1e466142ed7d0ab93af8309275b17885cb39d"
+                },
+                {
+                    "name": "route-lens-lifecycle-post-out",
+                    "bytes": 154,
+                    "sha256": "8ba4ffb61f572514dca498181efc66851f8ea3f9a32cf2cb38c0d12eb95f140e"
+                },
+                {
+                    "name": "route-assurance-outbound-filtered-pre-out",
+                    "bytes": 156,
+                    "sha256": "65232d9de0339d6617ffaf4b9d875bdad425381fe5172e243661d022689fac0f"
+                },
+                {
+                    "name": "route-assurance-multi-egress-a-pre-out",
+                    "bytes": 146,
+                    "sha256": "9cf3b2ac6ee259bf55f41b9ce5c20354c36a13d31bcf0aa644cd2f64f656f9e2"
+                },
+                {
+                    "name": "route-assurance-multi-egress-a-post-out",
+                    "bytes": 154,
+                    "sha256": "9c8dcae746aef0a9679034f24c4e38d2ff9ccf9c0307cc214ef9791c7b31ae36"
+                },
+                {
+                    "name": "route-assurance-multi-egress-b-pre-out",
+                    "bytes": 146,
+                    "sha256": "8a0413886dd37c2be6a6d19af3d95af1f6f75ba423f7e4912f03474a20ae4cff"
+                },
+                {
+                    "name": "route-assurance-multi-egress-b-post-out",
+                    "bytes": 154,
+                    "sha256": "7b9a6be6e07fe8d6b4355b8b7ea7bd792f554f26c488ccb19cf600983c71a551"
+                },
+                {
+                    "name": "peer-up-6pe-ipv6-label",
+                    "bytes": 165,
+                    "sha256": "bd24d56300f77ea64c537431fde43ee4443daeeb8a6938fe88bec8a2aa5d0e42"
+                },
+                {
+                    "name": "6pe-ipv6-label-route",
+                    "bytes": 127,
+                    "sha256": "7ebd826bd1a6ee981f182f97cc49202b7091f632ddcc460d1da57fa2e19fc585"
+                },
+                {
+                    "name": "peer-up-bgp-ls",
+                    "bytes": 172,
+                    "sha256": "5a23d9d3a2adfd773bbd15555198946ac8e0ec1fd1ba471684187c0d9906ab84"
+                },
+                {
+                    "name": "bgp-ls-link-route",
+                    "bytes": 174,
+                    "sha256": "fa89c0bfc335165f8e7b08f5d872748f34c7fa7fde3b01515c1786a0a3e24fdf"
+                },
+                {
+                    "name": "peer-up-add-path",
+                    "bytes": 170,
+                    "sha256": "5a8023242a5b9f891e20de1b39c54356648719cba90eb66dca6156223c2d5d4a"
+                },
+                {
+                    "name": "add-path-routes",
+                    "bytes": 126,
+                    "sha256": "0be626a207aef176e60ae5a6eec90e53d7524e9182d2c2175d23a288ead59e57"
+                },
+                {
+                    "name": "add-path-route-2",
+                    "bytes": 116,
+                    "sha256": "5756a8774f311d79e4fdc7cc529b8857678b437866a9930f7a1e4b7bb655e3e9"
+                },
+                {
+                    "name": "add-path-route-3",
+                    "bytes": 116,
+                    "sha256": "148edef6b83fc60fee48b15238446e91761063f41dd894ad53b37c063af7826e"
+                },
+                {
+                    "name": "add-path-route-4",
+                    "bytes": 116,
+                    "sha256": "c1f11952a4654f7a8f16679d0ca9a97b939190da7f91462b9a9660b156c998fc"
+                },
+                {
+                    "name": "add-path-route-5",
+                    "bytes": 116,
+                    "sha256": "430e2476f29cb95762fa4727a7969357c21f5f0e83e21c6c60351fac32fe67b6"
+                },
+                {
+                    "name": "peer-up-private-rib-in-add-path",
+                    "bytes": 182,
+                    "sha256": "28a1cc9404c31363f13d1ddeafdbd144806894a4d9b7111705392f1426edb42d"
+                },
+                {
+                    "name": "private-rib-in-add-path-route",
+                    "bytes": 126,
+                    "sha256": "301133792d71928b2b99e71a14fad3bcecc316dbc8c3c3b3394bc52f09838c6e"
+                },
+                {
+                    "name": "public-rib-in-no-add-path-after-private",
+                    "bytes": 112,
+                    "sha256": "28ae56ef3abc0718c795004f331b35d7bb356e55448e3ab4b015f8158e98c9bd"
+                },
+                {
+                    "name": "public-rib-in-pre-policy-extended-flags-route",
+                    "bytes": 112,
+                    "sha256": "ab585934ce6443e5052af3903ff0bebed8c8cf82f600e4ebdce6d8a8f7e4264b"
+                },
+                {
+                    "name": "public-rib-in-post-policy-extended-flags-route",
+                    "bytes": 119,
+                    "sha256": "baf1282ab125f7349f8e776a28ab24dac14bc841281de92ef9e51aabebc396f3"
+                },
+                {
+                    "name": "public-rib-in-all-supported-tlvs-route",
+                    "bytes": 193,
+                    "sha256": "9fc44f7e358dc002e3f801a46e42edc5bd8affbbb7bf8e6a4ac52c7784912155"
+                },
+                {
+                    "name": "statistics-private-rib-in-add-path",
+                    "bytes": 83,
+                    "sha256": "0588468de353ffd9e60305a85108ba768465cbb8993a16642f877d6580c554c6"
+                },
+                {
+                    "name": "peer-up-private-rib-in-label-add-path-warning",
+                    "bytes": 183,
+                    "sha256": "032314fc2909d8273a104ad26a3bba1d173332ee8fc30b7cfd7be44a907313d1"
+                },
+                {
+                    "name": "private-rib-in-label-peer-unicast-add-path-route",
+                    "bytes": 126,
+                    "sha256": "1144ae639cbcbb15492b14c7dbb53a327f97fa1c3169082da9433d10402bd4c9"
+                },
+                {
+                    "name": "private-rib-in-label-peer-labeled-add-path-warning-route",
+                    "bytes": 114,
+                    "sha256": "74d6dbe00bf12bdb817101b0f0f41c126176d8c092fb6f3f63a608716dcfe976"
+                },
+                {
+                    "name": "peer-up-private-rib-in-label-add-path-error",
+                    "bytes": 201,
+                    "sha256": "f88695326e1fa7acd7ebfb495f8f6fcf1fad91475275b642e2f6436f5c54dbe4"
+                },
+                {
+                    "name": "private-rib-in-label-peer-exact-no-label-error-route",
+                    "bytes": 110,
+                    "sha256": "3bc234daaf5c2f4d741cf547f55269bff48800b2aa243dfb93399b8f9dd3417e"
+                },
+                {
+                    "name": "peer-up-evpn",
+                    "bytes": 158,
+                    "sha256": "51ad2d601a32d9d90bd355e6c9a8cd09a0991b6451c0097797271b886d41b01f"
+                },
+                {
+                    "name": "evpn-route-1",
+                    "bytes": 139,
+                    "sha256": "ab5dc820b7e2e9ce9799239cf3e9d9350491e36f0f040143e49a757ae1b424e8"
+                },
+                {
+                    "name": "evpn-route-2",
+                    "bytes": 139,
+                    "sha256": "25a3df537d620e8ee8943b02a2e655d5c370ae06194d23ab5b6f749bf0befd5f"
+                },
+                {
+                    "name": "peer-up-loc-rib",
+                    "bytes": 168,
+                    "sha256": "b5d3851f48c3352edcba138a49f4d11ce07a241d51a5d892cea17ecd8bef2377"
+                },
+                {
+                    "name": "peer-up-route-lens-lifecycle-loc-rib",
+                    "bytes": 176,
+                    "sha256": "3de931840fa519c9e2f1fd715c01d24ec850c31fac3a843817724f7e33673fc6"
+                },
+                {
+                    "name": "route-lens-lifecycle-loc-rib",
+                    "bytes": 153,
+                    "sha256": "2507cb7ca70c955e27bf9f34aecc0b43d0a4e3560774327b0afc54318df2e3a8"
+                },
+                {
+                    "name": "route-assurance-selected-loc-rib-routes",
+                    "bytes": 161,
+                    "sha256": "394c61fb5eea17f36f5712f4debf680cbc0231f22578641c3e3047e5ed8d0ba8"
+                },
+                {
+                    "name": "peer-up-loc-rib-evpn-add-path-default-rd",
+                    "bytes": 197,
+                    "sha256": "6d31ac3ed969517212bbc6a3d402e03e64f08975f5e058bc12b3f6dbca222edb"
+                },
+                {
+                    "name": "private-loc-rib-evpn-default-rd-add-path-warning-route",
+                    "bytes": 172,
+                    "sha256": "e8c16f0caa9fbb501d978ef05538bd40eadbe67d138b9f57d1f2947c84ab86ea"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-add-path",
+                    "bytes": 182,
+                    "sha256": "9a638361f82fb060a67b0c8a0d983d21bd207fa5fd858c2b70984a9f7fb4c4c8"
+                },
+                {
+                    "name": "private-loc-rib-add-path-route",
+                    "bytes": 136,
+                    "sha256": "547e49c80a96eaa07edede7b3d76c4f1c1d34850ef7539520be8e8017cee8d58"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-label-add-path-warning",
+                    "bytes": 183,
+                    "sha256": "96faf5ef2d4100e17fd1091d74cd1030b100f62c1adb46e93082b4b2fc403620"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-unicast-add-path-route",
+                    "bytes": 137,
+                    "sha256": "0fa35485ae45481a205f4a800acc83eb009026b1ad7c2f072b5b1be616ef337b"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-labeled-add-path-warning-route",
+                    "bytes": 129,
+                    "sha256": "c376c7cad9bba27a982f9ac03437559d9a37a15ae66d2f407db909acb500d94b"
+                },
+                {
+                    "name": "peer-up-private-loc-rib-label-add-path-error",
+                    "bytes": 201,
+                    "sha256": "9f14436636bf87219101124308e2571a8122305cd48e966cc8fbf41bfd722114"
+                },
+                {
+                    "name": "private-loc-rib-label-peer-exact-no-label-error-route",
+                    "bytes": 131,
+                    "sha256": "dcc2948b7f556d077a4171546529099caffb2c9d279f506f5bddd718bceb7142"
+                },
+                {
+                    "name": "public-loc-rib-no-add-path-after-private",
+                    "bytes": 120,
+                    "sha256": "d3367c412a238add22f4108dec78203b02badce7c62788b02bd6f2878e8d6b20"
+                },
+                {
+                    "name": "public-loc-rib-all-supported-tlvs-route",
+                    "bytes": 189,
+                    "sha256": "bb9c20a6f95dad0f8789521caeb634f97eb132132db9ead1f1f2249e177c8dab"
+                },
+                {
+                    "name": "loc-rib-route-1",
+                    "bytes": 120,
+                    "sha256": "0619f3a16510b1656fc74297696d06f012aa6d6b1805f6417356616e942a6039"
+                },
+                {
+                    "name": "loc-rib-route-2",
+                    "bytes": 120,
+                    "sha256": "f5c89b06fb6d5f91f3c162e261d789dd4164e5297aebfd45467b1c68db29431e"
+                },
+                {
+                    "name": "loc-rib-route-3",
+                    "bytes": 120,
+                    "sha256": "3c3340e80816e6202b9dbd8c7ebfdfa5ca916358b7a6296948f343eacfa8c41f"
+                },
+                {
+                    "name": "loc-rib-route-4",
+                    "bytes": 120,
+                    "sha256": "7b241270b5d3b7553c5f2ca7389fcd30ef74e0480b12451ce954661fbd14c591"
+                },
+                {
+                    "name": "loc-rib-route-5",
+                    "bytes": 120,
+                    "sha256": "554700903a36e045143ce3860acd48f983f819c9784d3bf6eb32ce914d11eddc"
+                },
+                {
+                    "name": "loc-rib-route-6",
+                    "bytes": 120,
+                    "sha256": "1f5bffa40635fb42666ba0b9cf3224188af13b2a8bcbeb7835532c3c7b3b9aa2"
+                },
+                {
+                    "name": "loc-rib-route-7",
+                    "bytes": 120,
+                    "sha256": "a63ef8fbcf3ae950ee8cf7ce33a0ae57f2fde34a48bfebf3ebb29e29c0cfda8e"
+                },
+                {
+                    "name": "loc-rib-route-8",
+                    "bytes": 120,
+                    "sha256": "8468f0ca94656cc8aaf96a0a4c71a19fdef7631bd496d97bd44773415f282b9a"
+                },
+                {
+                    "name": "statistics-loc-rib",
+                    "bytes": 83,
+                    "sha256": "5932c462df0488f31e5b254f4a45f5cee87fcaaa9bfb9a1207bcb73677d69ca7"
+                },
+                {
+                    "name": "statistics-private-loc-rib-add-path",
+                    "bytes": 83,
+                    "sha256": "33db98013cfb4dcfb7ea12eacac35b606bcd9cf37f42c9c5fe723397c212a1e9"
+                },
+                {
+                    "name": "statistics-route-lens-loc-rib",
+                    "bytes": 83,
+                    "sha256": "8df244c6bf1e4199e1e478d1e25fcd8557044281c2df3b451fb2eaa35d1e9468"
+                },
+                {
+                    "name": "statistics-private-label-loc-rib",
+                    "bytes": 98,
+                    "sha256": "bed1569ad0dc861d56351b5a9d8f63cd1e6cceea5a8bc76ab9fc9434bed1c0c4"
+                },
+                {
+                    "name": "eor-loc-rib-default-ipv4-unicast",
+                    "bytes": 89,
+                    "sha256": "d32ebad59319aa292ab3b93c1e9a765694ff616c53bfd54b394be647f50a848e"
+                },
+                {
+                    "name": "eor-loc-rib-route-lens-ipv4-unicast",
+                    "bytes": 97,
+                    "sha256": "4db033caad5c9d03e9d02edfadf24f91f4eec5235968519e85c0f519e13147d0"
+                },
+                {
+                    "name": "eor-loc-rib-private-ipv4-unicast",
+                    "bytes": 91,
+                    "sha256": "1dba8a665a06f5ca236402a6e0568f780000a64093136b331b3cabd4858f0a1e"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-peer-ipv4-unicast",
+                    "bytes": 92,
+                    "sha256": "676efc2b1c266af73ce2131a38ca30a9ff1af76aebc1f1642ff3d5e7a856c527"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-peer-labeled-unicast",
+                    "bytes": 98,
+                    "sha256": "365f5cefdc85702f18076bab1f076392bf4fe76813626a35079f4a9478b492d3"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-error-ipv4-unicast",
+                    "bytes": 98,
+                    "sha256": "7c809eea31c42af50ca43b1b302f55451130de963f25c02e99d54e34b1a71e77"
+                },
+                {
+                    "name": "eor-loc-rib-private-label-error-labeled-unicast",
+                    "bytes": 104,
+                    "sha256": "9331ea0d4a83b48ee4a6bda8d6f0273e487146d8cec905b5deac13850e92ba53"
+                },
+                {
+                    "name": "eor-loc-rib-default-evpn",
+                    "bytes": 100,
+                    "sha256": "14eb1460fc051dc1666c4c0e6e3309f496eb712430b5b1743ae0341b04dec7cd"
+                },
+                {
+                    "name": "eor-loc-rib-private-evpn",
+                    "bytes": 102,
+                    "sha256": "ddc550483b7bf4364dafeedb7e0acf4a91e3f14d33c27dfadf461695b8ddfaad"
+                }
+            ]
+        },
+        {
+            "file": "scripts/mockBmpScaleClient.js",
+            "args": ["--dry-run"],
+            "frames": 28607,
+            "bytes": 20667612,
+            "sha256": "40bb4a46bf6014448c33991a45f55318e0820e5ab7bf9d7077cdae78c7579ca1",
+            "plan": {
+                "peers": 100,
+                "families": ["ipv4-unicast", "ipv6-unicast", "vpnv4", "vpnv6"],
+                "peerRoutes": 1000000,
+                "locRibRoutes": 400000,
+                "total": 1400000
+            },
+            "netRoutes": 1400000
+        },
+        {
+            "file": "scripts/mockBmpScaleClient.js",
+            "args": [
+                "--dry-run",
+                "--peers",
+                "2",
+                "--routes",
+                "11",
+                "--loc-rib-routes",
+                "3",
+                "--batch",
+                "2",
+                "--withdraw-percent",
+                "50"
+            ],
+            "frames": 43,
+            "bytes": 5376,
+            "sha256": "306895664ff8a1df9b83cbd7db26e82d5227b8cf1318da9832dd5a8d2cf80e9c",
+            "plan": {
+                "peers": 2,
+                "families": ["ipv4-unicast", "ipv6-unicast", "vpnv4", "vpnv6"],
+                "peerRoutes": 16,
+                "locRibRoutes": 12,
+                "total": 28
+            },
+            "netRoutes": 20
+        },
+        {
+            "file": "scripts/mockBmpScaleClient.js",
+            "args": ["--dry-run", "--peers", "1", "--routes", "1", "--loc-rib-routes", "0"],
+            "frames": 13,
+            "bytes": 1449,
+            "sha256": "e0a02532c490e200bc98c8ca145b1bfd7e905ab133581382addd8cea407f508c",
+            "plan": {
+                "peers": 1,
+                "families": ["ipv4-unicast", "ipv6-unicast", "vpnv4", "vpnv6"],
+                "peerRoutes": 0,
+                "locRibRoutes": 0,
+                "total": 0
+            },
+            "netRoutes": 0
+        },
+        {
+            "file": "scripts/mockBmpScaleClient.js",
+            "args": [
+                "--dry-run",
+                "--peers",
+                "3",
+                "--routes",
+                "15",
+                "--loc-rib-routes",
+                "4",
+                "--families",
+                "vpnv6,ipv4-unicast",
+                "--unique-prefixes",
+                "--withdraw-percent",
+                "100",
+                "--batch",
+                "3"
+            ],
+            "frames": 57,
+            "bytes": 7320,
+            "sha256": "54b10c950ac7abcd4d9685cad2a770b9251f2076c3effdba7c36415265b89ac4",
+            "plan": {
+                "peers": 3,
+                "families": ["vpnv6", "ipv4-unicast"],
+                "peerRoutes": 42,
+                "locRibRoutes": 8,
+                "total": 50
+            },
+            "netRoutes": 8
+        }
+    ],
+    "sourceSHA256": {
+        "scripts/mockBmpClient.js": "112b6b0097b07b8c04f7dde5646cdcaa3c6c50ab481c97beafacf9acafbcce16",
+        "electron/const/bmpConst.js": "34cb27c4cb1d4aeecfd57e77bd17ad5cfdcc3fd82ec049cde075fee92a5a6315",
+        "shared/bmpLimits.json": "8172664c352ed1a39b85c352f339a8fed78b5f45767fabe8dd17f9d84979b3e7",
+        "electron/const/bgpConst.js": "0d6df30035051f4f606a84a1ca0c8ace041808d930a45cbad4ebe689f58fcb61",
+        "shared/bgpPathAttributes.json": "73c524372b9f58549c3b8a98c1ab7a7294aabd0bdd5f2a2d650dac9693a2a869",
+        "shared/bgpRouteTypes.json": "e8da9dd673aac70f102702492091ba3ac79f0fe5d026ea64e37b53bcf6494ef0",
+        "shared/bgpAddressFamilies.json": "a41f3cde10b9da2d0ab38c8ae5566ee847b2b528c2f9e0a68552901a60787654",
+        "shared/bgpAsPath.js": "4852adced1800ceabf8e8c2290cf012c7b6d7023e5123465398260146a454aad",
+        "shared/bgpUnreachability.json": "81d729e53a0d6d66c8822a6f28b5c70e0fbc4efa36177783a8e2cafaa918cf5e",
+        "scripts/mockBmpScaleClient.js": "4ba446f4bae8e8d2ba18b90967388c1e0f7b836aa9330e916d3cd40f86020a30"
+    }
+}

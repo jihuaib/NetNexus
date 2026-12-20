@@ -5,6 +5,23 @@ const WorkerMessageHandler = require('../core/workerMessageHandler');
 const SyslogConst = require('../../const/syslogConst');
 const { parseSyslogBuffer } = require('../../utils/syslogParser');
 
+const MAX_OCTET_COUNT_DIGITS = 10;
+const LF = 0x0a;
+const CR = 0x0d;
+const NUL = 0x00;
+const SPACE = 0x20;
+const MAX_PORT = 65535;
+const MIN_MESSAGE_BYTES = 128;
+const MAX_MESSAGE_BYTES = 65535;
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
+const PREVIEW_LENGTH = 160;
+const ELLIPSIS = '...';
+
+function isAsciiDigit(byte) {
+    return byte >= 0x30 && byte <= 0x39;
+}
+
 function formatTime(ms = Date.now()) {
     return new Date(ms).toLocaleString('zh-CN', { hour12: false }).replace(/\//g, '-');
 }
@@ -21,15 +38,15 @@ function buildStartErrorMessage(error, port) {
 
 function trimTcpFrame(frame) {
     let end = frame.length;
-    while (end > 0 && (frame[end - 1] === 0x0a || frame[end - 1] === 0x0d || frame[end - 1] === 0x00)) {
+    while (end > 0 && (frame[end - 1] === LF || frame[end - 1] === CR || frame[end - 1] === NUL)) {
         end -= 1;
     }
     return end === frame.length ? frame : frame.slice(0, end);
 }
 
 function findFrameDelimiter(buffer) {
-    const newlineIndex = buffer.indexOf(0x0a);
-    const nullIndex = buffer.indexOf(0x00);
+    const newlineIndex = buffer.indexOf(LF);
+    const nullIndex = buffer.indexOf(NUL);
 
     if (newlineIndex === -1) {
         return nullIndex;
@@ -41,12 +58,12 @@ function findFrameDelimiter(buffer) {
 }
 
 function readOctetCountingPrefix(buffer) {
-    if (!buffer.length || buffer[0] < 0x30 || buffer[0] > 0x39) {
+    if (!buffer.length || !isAsciiDigit(buffer[0])) {
         return null;
     }
 
     let pos = 0;
-    while (pos < buffer.length && buffer[pos] >= 0x30 && buffer[pos] <= 0x39 && pos < 10) {
+    while (pos < buffer.length && isAsciiDigit(buffer[pos]) && pos < MAX_OCTET_COUNT_DIGITS) {
         pos += 1;
     }
 
@@ -54,7 +71,7 @@ function readOctetCountingPrefix(buffer) {
         return null;
     }
 
-    if (buffer[pos] !== 0x20) {
+    if (buffer[pos] !== SPACE) {
         return null;
     }
 
@@ -116,7 +133,7 @@ class SyslogWorker {
     }
 
     validateConfig(config) {
-        if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
+        if (!Number.isInteger(config.port) || config.port < 1 || config.port > MAX_PORT) {
             throw new Error('监听端口范围应为 1-65535');
         }
         if (!config.enableUdp && !config.enableTcp) {
@@ -124,8 +141,8 @@ class SyslogWorker {
         }
         if (
             !Number.isInteger(config.maxMessageLength) ||
-            config.maxMessageLength < 128 ||
-            config.maxMessageLength > 65535
+            config.maxMessageLength < MIN_MESSAGE_BYTES ||
+            config.maxMessageLength > MAX_MESSAGE_BYTES
         ) {
             throw new Error('单条消息最大长度范围应为 128-65535 字节');
         }
@@ -550,10 +567,10 @@ class SyslogWorker {
         const normalized = String(message || '')
             .replace(/\s+/g, ' ')
             .trim();
-        if (normalized.length <= 160) {
+        if (normalized.length <= PREVIEW_LENGTH) {
             return normalized;
         }
-        return normalized.slice(0, 157) + '...';
+        return normalized.slice(0, PREVIEW_LENGTH - ELLIPSIS.length) + ELLIPSIS;
     }
 
     toMessageSummary(record) {
@@ -580,11 +597,11 @@ class SyslogWorker {
 
     normalizePageQuery(query = {}) {
         const page = Number(query.page ?? 1);
-        const pageSize = Number(query.pageSize ?? 20);
+        const pageSize = Number(query.pageSize ?? DEFAULT_PAGE_SIZE);
 
         return {
             page: Number.isInteger(page) && page > 0 ? page : 1,
-            pageSize: Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, 100) : 20
+            pageSize: Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, MAX_PAGE_SIZE) : DEFAULT_PAGE_SIZE
         };
     }
 

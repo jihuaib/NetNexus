@@ -6,6 +6,23 @@ const WorkerMessageHandler = require('../core/workerMessageHandler');
 const Dhcp6Lease = require('./dhcp6Lease');
 const Dhcp6Const = require('../../const/dhcp6Const');
 
+const IPV6_BYTES = 16;
+const IPV6_GROUPS = 8;
+const DUID_LL = 3;
+const ETHERNET_HARDWARE_TYPE = 1;
+const DUID_LINK_LAYER_OFFSET = 4;
+const ETHERNET_ADDRESS_BYTES = 6;
+const MESSAGE_HEADER_BYTES = 4; // Message type + transaction ID
+const OPTION_HEADER_BYTES = 4; // Code + length
+const OPTION_LENGTH_OFFSET = 2;
+const STATUS_CODE_BYTES = 2;
+const IA_NA = { T1: 4, T2: 8, OPTIONS: 12 };
+const IA_ADDRESS = { PREFERRED: IPV6_BYTES, VALID: IPV6_BYTES + 4, OPTIONS: IPV6_BYTES + 8 };
+const RENEW_FRACTION = 0.5;
+const REBIND_FRACTION = 0.875;
+const LEASE_CHECK_INTERVAL_MS = 60000;
+const ALL_RELAY_AGENTS_AND_SERVERS = 'ff02::1:2';
+
 // ========== IPv6 工具函数 ==========
 function ipv6ToBuffer(addr) {
     if (!net.isIPv6(addr)) throw new Error(`无效IPv6地址: ${addr}`);
@@ -14,26 +31,26 @@ function ipv6ToBuffer(addr) {
     if (halves.length === 2) {
         const left = halves[0] ? halves[0].split(':') : [];
         const right = halves[1] ? halves[1].split(':') : [];
-        const fill = Array(8 - left.length - right.length).fill('0');
+        const fill = Array(IPV6_GROUPS - left.length - right.length).fill('0');
         groups = [...left, ...fill, ...right];
     } else {
         groups = addr.split(':');
     }
-    const buf = Buffer.alloc(16);
-    for (let i = 0; i < 8; i++) buf.writeUInt16BE(parseInt(groups[i] || '0', 16), i * 2);
+    const buf = Buffer.alloc(IPV6_BYTES);
+    for (let i = 0; i < IPV6_GROUPS; i++) buf.writeUInt16BE(parseInt(groups[i] || '0', 16), i * 2);
     return buf;
 }
 
 function bufferToIpv6(buf) {
     const groups = [];
-    for (let i = 0; i < 8; i++) groups.push(buf.readUInt16BE(i * 2).toString(16));
+    for (let i = 0; i < IPV6_GROUPS; i++) groups.push(buf.readUInt16BE(i * 2).toString(16));
 
     // :: 压缩：找最长连续零段
     let bestStart = -1,
         bestLen = 0,
         curStart = -1,
         curLen = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < IPV6_GROUPS; i++) {
         if (groups[i] === '0') {
             if (curStart === -1) {
                 curStart = i;
@@ -59,7 +76,7 @@ function bufferToIpv6(buf) {
 
 function incrementIpv6(buf) {
     const result = Buffer.from(buf);
-    for (let i = 15; i >= 0; i--) {
+    for (let i = IPV6_BYTES - 1; i >= 0; i--) {
         if (result[i] < 255) {
             result[i]++;
             break;
@@ -71,26 +88,26 @@ function incrementIpv6(buf) {
 
 // 生成服务器 DUID-LL（类型3: link-layer address）
 function generateServerDuid() {
-    const duid = Buffer.alloc(10);
-    duid.writeUInt16BE(3, 0); // DUID-LL type
-    duid.writeUInt16BE(1, 2); // hardware type: Ethernet
-    for (let i = 4; i < 10; i++) duid[i] = Math.floor(Math.random() * 256);
+    const duid = Buffer.alloc(DUID_LINK_LAYER_OFFSET + ETHERNET_ADDRESS_BYTES);
+    duid.writeUInt16BE(DUID_LL, 0); // DUID-LL type
+    duid.writeUInt16BE(ETHERNET_HARDWARE_TYPE, 2); // hardware type: Ethernet
+    for (let i = DUID_LINK_LAYER_OFFSET; i < duid.length; i++) duid[i] = Math.floor(Math.random() * 256);
     return duid;
 }
 
 // ========== DHCPv6 报文解析 ==========
 function parseDhcp6Packet(buf) {
-    if (buf.length < 4) return null;
+    if (buf.length < MESSAGE_HEADER_BYTES) return null;
     const packet = {
         msgType: buf.readUInt8(0),
-        txId: buf.slice(1, 4),
+        txId: buf.slice(1, MESSAGE_HEADER_BYTES),
         options: {}
     };
-    let i = 4;
-    while (i + 4 <= buf.length) {
+    let i = MESSAGE_HEADER_BYTES;
+    while (i + OPTION_HEADER_BYTES <= buf.length) {
         const code = buf.readUInt16BE(i);
-        const len = buf.readUInt16BE(i + 2);
-        i += 4;
+        const len = buf.readUInt16BE(i + OPTION_LENGTH_OFFSET);
+        i += OPTION_HEADER_BYTES;
         if (i + len > buf.length) break;
         packet.options[code] = buf.slice(i, i + len);
         i += len;
@@ -104,19 +121,19 @@ function parseDhcp6Packet(buf) {
     }
     if (packet.options[Dhcp6Const.DHCP6_OPTS.IA_NA]) {
         const iaNa = packet.options[Dhcp6Const.DHCP6_OPTS.IA_NA];
-        if (iaNa.length >= 12) {
-            packet.iaid = iaNa.slice(0, 4).toString('hex');
-            packet.iaNaT1 = iaNa.readUInt32BE(4);
-            packet.iaNaT2 = iaNa.readUInt32BE(8);
+        if (iaNa.length >= IA_NA.OPTIONS) {
+            packet.iaid = iaNa.slice(0, IA_NA.T1).toString('hex');
+            packet.iaNaT1 = iaNa.readUInt32BE(IA_NA.T1);
+            packet.iaNaT2 = iaNa.readUInt32BE(IA_NA.T2);
             // 解析 IA_NA 内的子选项
-            if (iaNa.length > 12) {
-                let j = 12;
-                while (j + 4 <= iaNa.length) {
+            if (iaNa.length > IA_NA.OPTIONS) {
+                let j = IA_NA.OPTIONS;
+                while (j + OPTION_HEADER_BYTES <= iaNa.length) {
                     const subCode = iaNa.readUInt16BE(j);
-                    const subLen = iaNa.readUInt16BE(j + 2);
-                    j += 4;
-                    if (subCode === Dhcp6Const.DHCP6_OPTS.IAADDR && subLen >= 24) {
-                        packet.requestedIp = bufferToIpv6(iaNa.slice(j, j + 16));
+                    const subLen = iaNa.readUInt16BE(j + OPTION_LENGTH_OFFSET);
+                    j += OPTION_HEADER_BYTES;
+                    if (subCode === Dhcp6Const.DHCP6_OPTS.IAADDR && subLen >= IA_ADDRESS.OPTIONS) {
+                        packet.requestedIp = bufferToIpv6(iaNa.slice(j, j + IPV6_BYTES));
                     }
                     j += subLen;
                 }
@@ -128,47 +145,47 @@ function parseDhcp6Packet(buf) {
 
 // ========== DHCPv6 报文构建 ==========
 function buildOption(code, data) {
-    const buf = Buffer.alloc(4 + data.length);
+    const buf = Buffer.alloc(OPTION_HEADER_BYTES + data.length);
     buf.writeUInt16BE(code, 0);
-    buf.writeUInt16BE(data.length, 2);
-    data.copy(buf, 4);
+    buf.writeUInt16BE(data.length, OPTION_LENGTH_OFFSET);
+    data.copy(buf, OPTION_HEADER_BYTES);
     return buf;
 }
 
 function buildIaAddr(ipv6Buf, preferredLifetime, validLifetime) {
-    const data = Buffer.alloc(24);
+    const data = Buffer.alloc(IA_ADDRESS.OPTIONS);
     ipv6Buf.copy(data, 0);
-    data.writeUInt32BE(preferredLifetime, 16);
-    data.writeUInt32BE(validLifetime, 20);
+    data.writeUInt32BE(preferredLifetime, IA_ADDRESS.PREFERRED);
+    data.writeUInt32BE(validLifetime, IA_ADDRESS.VALID);
     return buildOption(Dhcp6Const.DHCP6_OPTS.IAADDR, data);
 }
 
 function buildIaNa(iaidBuf, t1, t2, iaAddrOpt) {
-    const data = Buffer.alloc(12 + iaAddrOpt.length);
+    const data = Buffer.alloc(IA_NA.OPTIONS + iaAddrOpt.length);
     iaidBuf.copy(data, 0);
-    data.writeUInt32BE(t1, 4);
-    data.writeUInt32BE(t2, 8);
-    iaAddrOpt.copy(data, 12);
+    data.writeUInt32BE(t1, IA_NA.T1);
+    data.writeUInt32BE(t2, IA_NA.T2);
+    iaAddrOpt.copy(data, IA_NA.OPTIONS);
     return buildOption(Dhcp6Const.DHCP6_OPTS.IA_NA, data);
 }
 
 function buildStatusCode(code, msg) {
     const msgBuf = Buffer.from(msg, 'utf8');
-    const data = Buffer.alloc(2 + msgBuf.length);
+    const data = Buffer.alloc(STATUS_CODE_BYTES + msgBuf.length);
     data.writeUInt16BE(code, 0);
-    msgBuf.copy(data, 2);
+    msgBuf.copy(data, STATUS_CODE_BYTES);
     return buildOption(Dhcp6Const.DHCP6_OPTS.STATUS_CODE, data);
 }
 
 function buildDhcp6Response(msgType, txId, optionList) {
-    let totalLen = 4;
+    let totalLen = MESSAGE_HEADER_BYTES;
     for (const opt of optionList) totalLen += opt.length;
 
     const buf = Buffer.alloc(totalLen);
     buf.writeUInt8(msgType, 0);
     txId.copy(buf, 1);
 
-    let off = 4;
+    let off = MESSAGE_HEADER_BYTES;
     for (const opt of optionList) {
         opt.copy(buf, off);
         off += opt.length;
@@ -251,8 +268,8 @@ class Dhcp6Worker {
 
         logger.info(`DHCPv6 SOLICIT from ${clientDuid}, 提供 ${assignedIp}`);
 
-        const t1 = Math.floor(this.config.validLifetime * 0.5);
-        const t2 = Math.floor(this.config.validLifetime * 0.875);
+        const t1 = Math.floor(this.config.validLifetime * RENEW_FRACTION);
+        const t2 = Math.floor(this.config.validLifetime * REBIND_FRACTION);
         const iaAddrOpt = buildIaAddr(
             ipv6ToBuffer(assignedIp),
             this.config.preferredLifetime,
@@ -308,8 +325,8 @@ class Dhcp6Worker {
         }
 
         // 记录租约
-        const t1 = Math.floor(this.config.validLifetime * 0.5);
-        const t2 = Math.floor(this.config.validLifetime * 0.875);
+        const t1 = Math.floor(this.config.validLifetime * RENEW_FRACTION);
+        const t2 = Math.floor(this.config.validLifetime * REBIND_FRACTION);
 
         if (this.leaseMap.has(clientDuid)) {
             const lease = this.leaseMap.get(clientDuid);
@@ -462,7 +479,7 @@ class Dhcp6Worker {
                     for (const addr of addrs) {
                         if (addr.family === 'IPv6' && !addr.internal) {
                             try {
-                                server.addMembership('ff02::1:2', addr.address);
+                                server.addMembership(ALL_RELAY_AGENTS_AND_SERVERS, addr.address);
                                 logger.info(`DHCPv6: 加入多播组 ff02::1:2 on ${addr.address}`);
                             } catch (e) {
                                 logger.warn(`DHCPv6: 多播组加入失败(${addr.address}): ${e.message}`);
@@ -478,7 +495,7 @@ class Dhcp6Worker {
                     `DHCPv6服务器启动成功，监听 [::]:${listenPort}`
                 );
 
-                this.leaseTimer = setInterval(() => this.checkExpiredLeases(), 60000);
+                this.leaseTimer = setInterval(() => this.checkExpiredLeases(), LEASE_CHECK_INTERVAL_MS);
             });
         } catch (err) {
             this.cleanupFailedStart(server);

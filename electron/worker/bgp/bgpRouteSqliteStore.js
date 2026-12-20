@@ -21,7 +21,31 @@ const { BGP_LS_EXTRA_NLRI_FIELDS } = require('../../utils/bgp/addressFamily/bgpL
 const { makeBgpLsRouteKey } = require('../../utils/bgp/simulator/bgpLs');
 const { makeSrPolicyRouteKey, normalizeSrPolicyNlri } = require('../../utils/bgp/simulator/bgpSrPolicy');
 
+const { AFI_IPV4, AFI_IPV6 } = BgpConst.BGP_AFI_TYPE;
+const MVPN = BgpConst.BGP_MVPN_ROUTE_TYPE;
+const MVPN_WITH_SOURCE_AS = [MVPN.INTER_AS_I_PMSI_AD, MVPN.SHARED_TREE_JOIN, MVPN.SOURCE_TREE_JOIN];
+const MVPN_WITH_SOURCE_AND_GROUP = [
+    MVPN.S_PMSI_AD,
+    MVPN.SOURCE_ACTIVE_AD,
+    MVPN.SHARED_TREE_JOIN,
+    MVPN.SOURCE_TREE_JOIN
+];
+const MVPN_WITH_ORIGINATOR = [MVPN.INTRA_AS_I_PMSI_AD, MVPN.S_PMSI_AD, MVPN.LEAF_AD];
+const MAX_MVPN_NLRI_BYTES = 255;
+const HEX_CHARS_PER_BYTE = 2;
+const OCTET_BITS = 8;
+const OCTET_MASK = 0xff;
+const MAX_UINT16 = 0xffff;
+const MAX_UINT32 = 0xffffffff;
+const MAX_DQPN = 0xffffff;
+const NON_PREFIX_LENGTH = -1;
+
 const SCHEMA_VERSION = 7;
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+const WAL_AUTOCHECKPOINT_PAGES = 2000;
+const ATTRIBUTE_LOOKUP_BATCH_SIZE = 500;
+const MAX_ORPHAN_BATCH_SIZE = 20000;
+const DEFAULT_ORPHAN_SWEEP_SIZE = 2000;
 const EXTRA_NLRI_FIELDS = [
     'esi',
     'ethernetTagId',
@@ -332,7 +356,7 @@ function normalizeRouteInput(input, options = {}) {
         prefix: nullableString(route.ip ?? route.prefix),
         prefixLength: nullableInteger(route.mask ?? route.prefixLength ?? route.length),
         rd: unreachability ? null : nullableString(route.rd),
-        pathId: nullableInteger(route.pathId) ?? 0,
+        pathId: nullableInteger(route.pathId) ?? BgpRoute.DEFAULT_PATH_ID,
         routeType: nullableInteger(route.routeType),
         originatingRouterIp: nullableString(route.originatingRouterIp),
         sourceIp: nullableString(route.sourceIp),
@@ -374,22 +398,25 @@ function normalizeRouteGroupId(value) {
 }
 
 function canonicalRouteRd(value) {
-    const text = String(value === undefined || value === null || value === '' ? '0:0' : value).trim();
+    const text = String(
+        value === undefined || value === null || value === '' ? BgpRoute.DEFAULT_PUBLIC_RD : value
+    ).trim();
     const parts = text.split(':');
     if (parts.length !== 2 || !/^\d+$/.test(parts[1])) throw new Error('BGP route group RD is invalid');
     const assigned = Number(parts[1]);
     if (!Number.isSafeInteger(assigned)) throw new Error('BGP route group RD is invalid');
     if (/^(\d{1,3}\.){3}\d{1,3}$/.test(parts[0])) {
         const bytes = parts[0].split('.').map(Number);
-        if (bytes.some(byte => byte > 255) || assigned > 0xffff) throw new Error('BGP route group RD is invalid');
+        if (bytes.some(byte => byte > OCTET_MASK) || assigned > MAX_UINT16)
+            throw new Error('BGP route group RD is invalid');
         return `${bytes.join('.')}:${assigned}`;
     }
     if (!/^\d+$/.test(parts[0])) throw new Error('BGP route group RD is invalid');
     const administrator = Number(parts[0]);
     if (
         !Number.isSafeInteger(administrator) ||
-        administrator > 0xffffffff ||
-        assigned > (administrator > 0xffff ? 0xffff : 0xffffffff)
+        administrator > MAX_UINT32 ||
+        assigned > (administrator > MAX_UINT16 ? MAX_UINT16 : MAX_UINT32)
     ) {
         throw new Error('BGP route group RD is invalid');
     }
@@ -408,28 +435,35 @@ function canonicalRoutePrefix(prefix, prefixLength, afi) {
         throw new Error('BGP route group requires a valid prefix and mask');
     }
     const mask = Number(prefixLength);
-    if (!Number.isInteger(mask) || mask < 0 || mask > (Number(afi) === 1 ? 32 : 128)) {
+    if (
+        !Number.isInteger(mask) ||
+        mask < 0 ||
+        mask > (Number(afi) === AFI_IPV4 ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN)
+    ) {
         throw new Error('BGP route group mask is invalid');
     }
     let address;
     try {
         let addressText = String(prefix);
-        if (Number(afi) === 1) {
+        if (Number(afi) === AFI_IPV4) {
             if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(addressText)) throw new Error('invalid IPv4 prefix');
             const bytes = addressText.split('.').map(Number);
-            if (bytes.some(byte => byte > 255)) throw new Error('invalid IPv4 prefix');
+            if (bytes.some(byte => byte > OCTET_MASK)) throw new Error('invalid IPv4 prefix');
             addressText = bytes.join('.');
         }
         address = ipaddr.parse(addressText);
-        if ((Number(afi) === 1 && address.kind() !== 'ipv4') || (Number(afi) === 2 && address.kind() !== 'ipv6')) {
+        if (
+            (Number(afi) === AFI_IPV4 && address.kind() !== 'ipv4') ||
+            (Number(afi) === AFI_IPV6 && address.kind() !== 'ipv6')
+        ) {
             throw new Error('address family mismatch');
         }
     } catch (_error) {
         throw new Error('BGP route group prefix is invalid');
     }
     const bytes = address.toByteArray().map((byte, index) => {
-        const bits = Math.max(0, Math.min(8, mask - index * 8));
-        return byte & (bits === 0 ? 0 : (0xff << (8 - bits)) & 0xff);
+        const bits = Math.max(0, Math.min(OCTET_BITS, mask - index * OCTET_BITS));
+        return byte & (bits === 0 ? 0 : (OCTET_MASK << (OCTET_BITS - bits)) & OCTET_MASK);
     });
     return { prefix: ipaddr.fromByteArray(bytes).toString(), prefixLength: mask };
 }
@@ -437,14 +471,14 @@ function canonicalRoutePrefix(prefix, prefixLength, afi) {
 function canonicalRouteIp(value, afi, fieldName) {
     try {
         let text = String(value ?? '');
-        if (Number(afi) === 1) {
+        if (Number(afi) === AFI_IPV4) {
             if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(text)) throw new Error('invalid IPv4');
             const bytes = text.split('.').map(Number);
-            if (bytes.some(byte => byte > 255)) throw new Error('invalid IPv4');
+            if (bytes.some(byte => byte > OCTET_MASK)) throw new Error('invalid IPv4');
             text = bytes.join('.');
         }
         const address = ipaddr.parse(text);
-        if (address.kind() !== (Number(afi) === 1 ? 'ipv4' : 'ipv6')) throw new Error('address family mismatch');
+        if (address.kind() !== (Number(afi) === AFI_IPV4 ? 'ipv4' : 'ipv6')) throw new Error('address family mismatch');
         return address.toString();
     } catch (_error) {
         throw new Error(`BGP route group ${fieldName} is invalid`);
@@ -453,7 +487,7 @@ function canonicalRouteIp(value, afi, fieldName) {
 
 function normalizeManagedMvpnRoute(route, rawRoute, definition) {
     const routeType = Number(rawRoute.routeType);
-    if (!Number.isInteger(routeType) || routeType < 1 || routeType > 7)
+    if (!Number.isInteger(routeType) || routeType < MVPN.INTRA_AS_I_PMSI_AD || routeType > MVPN.SOURCE_TREE_JOIN)
         throw new Error('BGP route group MVPN route type is invalid');
     route.routeType = routeType;
     route.prefix = null;
@@ -463,17 +497,23 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
     route.groupIp = null;
     route.originatingRouterIp = null;
     route.leafRouteKey = null;
-    const originAfi = definition.afi === 2 && String(rawRoute.originatingRouterIp).includes(':') ? 2 : 1;
-    if (routeType === BgpConst.BGP_MVPN_ROUTE_TYPE.LEAF_AD && rawRoute.leafRouteKey) {
+    const originAfi =
+        definition.afi === AFI_IPV6 && String(rawRoute.originatingRouterIp).includes(':') ? AFI_IPV6 : AFI_IPV4;
+    if (routeType === MVPN.LEAF_AD && rawRoute.leafRouteKey) {
         const leafRouteKey = String(rawRoute.leafRouteKey).replace(/\s+/g, '').toLowerCase();
-        if (!/^(?:[0-9a-f]{2})+$/.test(leafRouteKey) || leafRouteKey.length / 2 + (originAfi === 2 ? 16 : 4) > 255)
+        if (
+            !/^(?:[0-9a-f]{2})+$/.test(leafRouteKey) ||
+            leafRouteKey.length / HEX_CHARS_PER_BYTE +
+                (originAfi === AFI_IPV6 ? BgpConst.IPV6_HOST_BYTE_LEN : BgpConst.IP_HOST_BYTE_LEN) >
+                MAX_MVPN_NLRI_BYTES
+        )
             throw new Error('BGP route group MVPN Leaf route key is invalid');
         route.leafRouteKey = leafRouteKey;
         route.rd = null;
     } else {
         route.rd = canonicalRouteRd(rawRoute.rd);
     }
-    if ([2, 6, 7].includes(routeType)) {
+    if (MVPN_WITH_SOURCE_AS.includes(routeType)) {
         const sourceAs = Number(rawRoute.sourceAs);
         if (
             rawRoute.sourceAs === undefined ||
@@ -481,16 +521,16 @@ function normalizeManagedMvpnRoute(route, rawRoute, definition) {
             rawRoute.sourceAs === '' ||
             !Number.isInteger(sourceAs) ||
             sourceAs < 0 ||
-            sourceAs > 0xffffffff
+            sourceAs > MAX_UINT32
         )
             throw new Error('BGP route group MVPN source AS is invalid');
         route.sourceAs = sourceAs;
     }
-    if ([3, 5, 6, 7].includes(routeType))
+    if (MVPN_WITH_SOURCE_AND_GROUP.includes(routeType)) {
         route.sourceIp = canonicalRouteIp(rawRoute.sourceIp, definition.afi, 'source IP');
-    if ([3, 5, 6, 7].includes(routeType))
         route.groupIp = canonicalRouteIp(rawRoute.groupIp, definition.afi, 'group IP');
-    if ([1, 3, 4].includes(routeType))
+    }
+    if (MVPN_WITH_ORIGINATOR.includes(routeType))
         route.originatingRouterIp = canonicalRouteIp(rawRoute.originatingRouterIp, originAfi, 'originating router IP');
     route.routeKey = BgpRoute.makeMvpnKey(route);
 }
@@ -501,7 +541,7 @@ function managedRouteNlriIdentity(route, definition) {
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_SR_POLICY)
         return makeSrPolicyRouteKey(routeWithExtras(route), definition.afi);
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN)
-        return makeEvpnRouteKey({ ...routeWithExtras(route), pathId: 0 });
+        return makeEvpnRouteKey({ ...routeWithExtras(route), pathId: BgpRoute.DEFAULT_PATH_ID });
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
         const normalized = {};
         normalizeManagedMvpnRoute(normalized, route, definition);
@@ -517,7 +557,7 @@ function managedRouteMembership(route, definition, nlriKey) {
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN)
         return {
             prefix: nlriKey ?? managedRouteNlriIdentity(route, definition),
-            prefixLength: -1,
+            prefixLength: NON_PREFIX_LENGTH,
             rd: canonicalRouteRd(route.rd)
         };
     if (
@@ -529,7 +569,11 @@ function managedRouteMembership(route, definition, nlriKey) {
         ].includes(definition.safi)
     ) {
         // The existing membership columns also index non-prefix NLRI identities.
-        return { prefix: nlriKey ?? managedRouteNlriIdentity(route, definition), prefixLength: -1, rd: route.rd ?? '' };
+        return {
+            prefix: nlriKey ?? managedRouteNlriIdentity(route, definition),
+            prefixLength: NON_PREFIX_LENGTH,
+            rd: route.rd ?? ''
+        };
     }
     // Only the ownership index requires an RD placeholder for a plain unreachable prefix.
     const rd = definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_UNREACHABILITY ? BgpRoute.DEFAULT_PUBLIC_RD : route.rd;
@@ -562,7 +606,7 @@ function normalizeManagedRoute(input, definition) {
         route.rd = normalized.rd;
         route.routeType = normalized.routeType;
         route.originatingRouterIp = normalized.originatingRouterIp ?? null;
-        route.pathId = normalized.pathId ?? 0;
+        route.pathId = normalized.pathId ?? BgpRoute.DEFAULT_PATH_ID;
         route.label = normalized.label ?? null;
         route.nlriJson = extraNlriJson(normalized);
         route.routeKey = makeEvpnRouteKey(normalized);
@@ -618,9 +662,9 @@ function normalizeManagedRoute(input, definition) {
     route.rd = canonicalRouteRd(rawRoute.rd);
     const pathId =
         rawRoute.pathId === undefined || rawRoute.pathId === null || rawRoute.pathId === ''
-            ? 0
+            ? BgpRoute.DEFAULT_PATH_ID
             : Number(rawRoute.pathId);
-    if (!Number.isInteger(pathId) || pathId < 0 || pathId > 0xffffffff)
+    if (!Number.isInteger(pathId) || pathId < 0 || pathId > MAX_UINT32)
         throw new Error('BGP route group Path ID is invalid');
     route.pathId = pathId;
     if (definition.safi === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
@@ -630,7 +674,7 @@ function normalizeManagedRoute(input, definition) {
             (rawRoute.dqpn === '' ||
                 !Number.isInteger(Number(rawRoute.dqpn)) ||
                 Number(rawRoute.dqpn) < 0 ||
-                Number(rawRoute.dqpn) > 0xffffff)
+                Number(rawRoute.dqpn) > MAX_DQPN)
         )
             throw new Error('BGP route group DQPN is invalid');
         route.dqpn = dqpnAbsent ? null : Number(rawRoute.dqpn);
@@ -645,7 +689,7 @@ function normalizeManagedRoute(input, definition) {
             !labelAbsent &&
             (!Number.isInteger(Number(rawRoute.label)) ||
                 Number(rawRoute.label) < 0 ||
-                Number(rawRoute.label) > 0xfffff ||
+                Number(rawRoute.label) > BgpConst.BGP_MPLS_LABEL_MAX ||
                 rawRoute.label === '' ||
                 rawRoute.label === undefined ||
                 rawRoute.label === null)
@@ -835,15 +879,15 @@ class BgpRouteSqliteStore {
         this.db = new Database(this.dbPath, {
             readonly: this.readOnly,
             fileMustExist: this.readOnly,
-            timeout: 5000
+            timeout: SQLITE_BUSY_TIMEOUT_MS
         });
         try {
-            this.db.pragma('busy_timeout = 5000');
+            this.db.pragma(`busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
             this.db.pragma('foreign_keys = ON');
             if (!this.readOnly) {
                 if (this.dbPath !== ':memory:') {
                     this.db.pragma('journal_mode = WAL');
-                    this.db.pragma('wal_autocheckpoint = 2000');
+                    this.db.pragma(`wal_autocheckpoint = ${WAL_AUTOCHECKPOINT_PAGES}`);
                 }
                 this.db.pragma('synchronous = NORMAL');
                 this.db.pragma('temp_store = MEMORY');
@@ -1367,8 +1411,8 @@ class BgpRouteSqliteStore {
             missingIds = ids;
         }
         // Keep bound parameters below SQLite's minimum supported variable limit.
-        for (let offset = 0; offset < missingIds.length; offset += 500) {
-            const batch = missingIds.slice(offset, offset + 500);
+        for (let offset = 0; offset < missingIds.length; offset += ATTRIBUTE_LOOKUP_BATCH_SIZE) {
+            const batch = missingIds.slice(offset, offset + ATTRIBUTE_LOOKUP_BATCH_SIZE);
             const statement = this.getDynamicStatement(`shared-route-attributes:${batch.length}`, () =>
                 this.db.prepare(`
                     SELECT attr_id, attr_hash, attr_json FROM bgp_route_attributes
@@ -2568,9 +2612,9 @@ class BgpRouteSqliteStore {
         return new BgpRouteMapFacade(this, instanceKey, options);
     }
 
-    cleanupOrphanCandidates(limit = 20000) {
+    cleanupOrphanCandidates(limit = MAX_ORPHAN_BATCH_SIZE) {
         this.assertWritable();
-        const batchSize = positiveInteger(limit, 20000, 20000);
+        const batchSize = positiveInteger(limit, MAX_ORPHAN_BATCH_SIZE, MAX_ORPHAN_BATCH_SIZE);
         let deleted = 0;
         let changes;
         do {
@@ -2581,10 +2625,10 @@ class BgpRouteSqliteStore {
         return deleted;
     }
 
-    sweepOrphanAttributes(limit = 2000) {
+    sweepOrphanAttributes(limit = DEFAULT_ORPHAN_SWEEP_SIZE) {
         this.assertWritable();
         return this.statements.deleteOrphanAttributes.run({
-            limit: positiveInteger(limit, 2000, 20000)
+            limit: positiveInteger(limit, DEFAULT_ORPHAN_SWEEP_SIZE, MAX_ORPHAN_BATCH_SIZE)
         }).changes;
     }
 

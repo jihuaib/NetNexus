@@ -14,6 +14,9 @@ use netnexus_protocol_http::error::bad;
 use serde::Deserialize;
 use serde_json::Value;
 
+const TOOL_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+const CONNECTION_LIST_BYTES: usize = 16 * 1024 * 1024;
+
 fn config(kind: ToolConfig) -> MethodRouter<App> {
     get(move |State(app): State<App>| async move {
         ok(app.runtime.tools.config(kind, None).await?)
@@ -119,12 +122,12 @@ pub(super) fn resources() -> Router<App> {
                 ok(app.runtime.tools.http_request(input).await?)
             }),
         )
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(TOOL_REQUEST_BYTES))
         .route(
             "/tools/http/connections",
             config(ToolConfig::Connections)
                 .delete(reset_connections)
-                .layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(CONNECTION_LIST_BYTES)),
         )
         .route("/tools/settings", config(ToolConfig::Settings))
         .route(
@@ -161,7 +164,7 @@ pub(super) fn resources() -> Router<App> {
     for (kind, path, action) in ACTIONS {
         let mut route = socket(kind, path, action);
         if matches!(action, "tcpSend" | "udpSend") {
-            route = route.layer(DefaultBodyLimit::max(2 * 1024 * 1024));
+            route = route.layer(DefaultBodyLimit::max(TOOL_REQUEST_BYTES));
         }
         router = router.route(path, route);
     }

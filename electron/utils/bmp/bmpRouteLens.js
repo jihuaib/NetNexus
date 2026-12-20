@@ -1,10 +1,14 @@
 const crypto = require('crypto');
 const ipaddr = require('ipaddr.js');
+const { EVPN } = require('../../../shared/bgpRouteTypes.json');
 const BmpConst = require('../../const/bmpConst');
 const BgpConst = require('../../const/bgpConst');
 const { formatBgpRoutePrefix, getAddrFamilyType, getBgpAfiName, getBgpSafiName } = require('../bgp/bgpUtils');
 const { routeAttributesEqual } = require('./bmpRouteAttributeCompare');
 
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = BgpConst;
+const EVPN_KEY_MARKER = `|${AFI.AFI_L2VPN}:${SAFI.SAFI_EVPN}:evpn:`;
+const STABLE_ID_HEX_DIGITS = 24;
 const DEFAULT_RESULT_LIMIT = 500;
 const MAX_RESULT_LIMIT = 2000;
 const LOC_RIB_TYPE = 'loc-rib';
@@ -32,7 +36,7 @@ function stableId(parts) {
         .createHash('sha256')
         .update(parts.map(part => String(part ?? '')).join('\u001f'))
         .digest('hex')
-        .slice(0, 24);
+        .slice(0, STABLE_ID_HEX_DIGITS);
 }
 
 function normalizeRouteState(routeState) {
@@ -98,7 +102,7 @@ function parseRouteLensQuery(query) {
 
     if (isExplicitIpAddress(input)) {
         const address = ipaddr.parse(input);
-        const maxPrefixLength = address.kind() === 'ipv4' ? 32 : 128;
+        const maxPrefixLength = address.kind() === 'ipv4' ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN;
         const indexKeys = [];
         for (let prefixLength = maxPrefixLength; prefixLength >= 0; prefixLength -= 1) {
             const network = normalizeNetworkAddress(address, prefixLength);
@@ -150,7 +154,7 @@ function getRouteNetwork(route) {
     }
 
     const address = ipaddr.parse(String(rawPrefix));
-    const maxPrefixLength = address.kind() === 'ipv4' ? 32 : 128;
+    const maxPrefixLength = address.kind() === 'ipv4' ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN;
     if (prefixLength < 0 || prefixLength > maxPrefixLength) {
         return null;
     }
@@ -176,7 +180,7 @@ function getQpRouteIdentity(route) {
     let prefix = String(rawPrefix);
     if (ipaddr.isValid(prefix) && Number.isInteger(length)) {
         const address = ipaddr.parse(prefix);
-        const maxLength = address.kind() === 'ipv4' ? 32 : 128;
+        const maxLength = address.kind() === 'ipv4' ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN;
         if (length >= 0 && length <= maxLength) prefix = normalizeNetworkAddress(address, length);
     }
     const dqpn = nlri.dqpn ?? route?.dqpn;
@@ -193,15 +197,15 @@ function getQpRouteIdentity(route) {
 // their route-key fields across RIB stages while keeping the capture locators intact.
 function getEvpnAnalysisKey(key) {
     const identity = key.slice(key.indexOf('|') + 1);
-    const marker = '|25:70:evpn:';
-    const start = identity.indexOf(marker);
+    const start = identity.indexOf(EVPN_KEY_MARKER);
     if (start < 0 || !identity.includes('"flags":')) return identity;
-    const jsonStart = start + marker.length;
+    const jsonStart = start + EVPN_KEY_MARKER.length;
     try {
         const nlri = JSON.parse(identity.slice(jsonStart));
-        if (![6, 7, 8].includes(nlri.semantic?.routeType)) return identity;
+        if (![EVPN.SELECTIVE_MULTICAST, EVPN.MEMBERSHIP_REPORT, EVPN.LEAVE_SYNC].includes(nlri.semantic?.routeType))
+            return identity;
         delete nlri.semantic.flags;
-        if (nlri.semantic.routeType === 8) {
+        if (nlri.semantic.routeType === EVPN.LEAVE_SYNC) {
             delete nlri.semantic.reserved;
             delete nlri.semantic.maximumResponseTime;
         }
@@ -215,7 +219,11 @@ function getComplexRouteIdentity(route) {
     const afi = Number(route?.afi);
     const safi = Number(route?.safi);
     // IP and QP use their existing dedicated analysis paths.
-    if ((afi === 1 || afi === 2) && [1, 2, 4, 128, 241].includes(safi)) return null;
+    if (
+        [AFI.AFI_IPV4, AFI.AFI_IPV6].includes(afi) &&
+        [SAFI.SAFI_UNICAST, SAFI.SAFI_MULTICAST, SAFI.SAFI_LABEL_UNICAST, SAFI.SAFI_VPN, SAFI.SAFI_QP].includes(safi)
+    )
+        return null;
     const key = route?.routeKey || route?.getRouteKey?.();
     if (typeof key !== 'string') return null;
     const pathEnd = key.indexOf('|');
@@ -239,7 +247,8 @@ function getMvpnRouteTypeName(routeType) {
 }
 
 function getBaseRouteIdentity(route) {
-    if (Number(route?.afi) === 25 || Number(route?.afi) === 16388) return formatBgpRoutePrefix(route);
+    if (Number(route?.afi) === AFI.AFI_L2VPN || Number(route?.afi) === AFI.AFI_BGP_LS)
+        return formatBgpRoutePrefix(route);
     const routeIp = route?.ip;
     if (routeIp !== null && routeIp !== undefined && String(routeIp).trim()) {
         return String(routeIp).trim();
@@ -253,7 +262,7 @@ function getBaseRouteIdentity(route) {
 }
 
 function getRouteIdentity(route) {
-    if (Number(route?.safi) === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
+    if (Number(route?.safi) === SAFI.SAFI_QP) {
         return getQpRouteIdentity(route);
     }
     const completeIdentity = getComplexRouteIdentity(route);
@@ -264,7 +273,7 @@ function getRouteIdentity(route) {
     let identity = baseIdentity;
     const safi = Number(route?.safi);
     const routeType = getRouteNlriValue(route, 'routeType');
-    if (safi === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN && routeType !== null && routeType !== undefined) {
+    if (safi === SAFI.SAFI_MVPN && routeType !== null && routeType !== undefined) {
         const routeTypeName = getMvpnRouteTypeName(routeType);
         identity = `mvpn:type=${routeType}${routeTypeName ? `:${routeTypeName.toLowerCase()}` : ''}:0x${baseIdentity}`;
     }
@@ -296,7 +305,7 @@ function getRouteTextIdentities(route) {
         identities.push({ field, value: text, normalized });
     };
 
-    if (Number(route?.afi) === 25 || Number(route?.afi) === 16388) {
+    if (Number(route?.afi) === AFI.AFI_L2VPN || Number(route?.afi) === AFI.AFI_BGP_LS) {
         addIdentity('nlriDetail.prefix', formatBgpRoutePrefix(route));
     } else {
         addIdentity('ip', route?.ip);
@@ -330,7 +339,7 @@ function getRouteTextIdentities(route) {
     const routeType = getRouteNlriValue(route, 'routeType');
     if (routeType !== null && routeType !== undefined && routeType !== '') {
         addIdentity('routeTypeLabel', `route-type=${routeType}`);
-        if (Number(route?.safi) === BgpConst.BGP_SAFI_TYPE.SAFI_MVPN) {
+        if (Number(route?.safi) === SAFI.SAFI_MVPN) {
             const routeTypeName = getMvpnRouteTypeName(routeType);
             addIdentity('mvpnRouteType', `MVPN type=${routeType}`);
             addIdentity('mvpnRouteTypeName', routeTypeName && `MVPN ${routeTypeName}`);
@@ -417,7 +426,7 @@ function matchRoute(route, query) {
         return null;
     }
 
-    const hostPrefixLength = query.addressFamily === 'ipv4' ? 32 : 128;
+    const hostPrefixLength = query.addressFamily === 'ipv4' ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN;
     return {
         matchType: routeNetwork.prefixLength === hostPrefixLength ? 'exact' : 'covering',
         exact: routeNetwork.prefixLength === hostPrefixLength,
@@ -471,7 +480,7 @@ function getIndexedCandidates(routeMap, query, getRouteKeys, prefixIndex) {
 }
 
 function routeCoreKey(routeInfo) {
-    if (Number(routeInfo?.safi) === BgpConst.BGP_SAFI_TYPE.SAFI_QP) {
+    if (Number(routeInfo?.safi) === SAFI.SAFI_QP) {
         return [
             routeInfo.afi ?? '',
             routeInfo.safi,

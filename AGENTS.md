@@ -31,6 +31,10 @@ Keep the existing Electron application usable during the gradual migration.
 - Keep Rust application lifecycle and protocol orchestration independent of HTTP and the GUI. Separate request
   handling, access control, persistence, protocol runtimes and wire codecs. Add concrete modules as features land.
   Share a single implementation for native desktop actions and the equivalent HTTP operations.
+- Give protocol codes, flags, field offsets, lengths, units, defaults and operational limits meaningful names.
+  Keep wire assignments in the owning protocol module and share them across encoding, decoding, validation and
+  packet inspection. Keep configurable defaults separate from wire assignments. Use typed values or named ranges
+  where possible. Avoid names that merely spell out a number.
 - BGP and BMP must reuse one BGP wire codec and typed protocol models. Keep BGP headers, OPEN/UPDATE attributes,
   capabilities, address families, NLRI, AS paths, withdrawals and Add-Path semantics in shared BGP code as they
   are implemented. Pass negotiated context explicitly. BMP handles its own framing, peer metadata and TLVs, then

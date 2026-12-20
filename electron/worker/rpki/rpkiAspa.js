@@ -1,3 +1,5 @@
+const MAX_ASN = 0xffffffff;
+
 class RpkiAspa {
     constructor(customerAsn, providerAsns, afiFlags) {
         this.customerAsn = customerAsn; // 4-byte Customer ASN
@@ -8,7 +10,7 @@ class RpkiAspa {
     static parseProviderAsns(providerAsns) {
         return (providerAsns || []).map(asn => {
             const value = Number(asn);
-            if (!Number.isInteger(value) || value < 0 || value > 4294967295) {
+            if (!Number.isInteger(value) || value < 0 || value > MAX_ASN) {
                 throw new Error(`Invalid ASPA Provider ASN: ${asn}`);
             }
             return value;

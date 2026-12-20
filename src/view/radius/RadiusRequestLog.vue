@@ -110,16 +110,16 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated } from 'vue';
+    import { useService } from '../../platform/services';
+    import { ref } from 'vue';
     import { notify } from '../../utils/notify';
     import { RADIUS_EVENT_PAGE_ID, RADIUS_REQUEST_STATUS, RADIUS_SUB_EVT_TYPES } from '../../const/radiusConst';
-    import EventBus from '../../utils/eventBus';
+    import { useListenerList } from '../../platform/listenerList';
 
     defineOptions({ name: 'RadiusRequestLog' });
+    const { api } = useService('radius');
 
-    const loading = ref(false);
     const clearLoading = ref(false);
-    const requestList = ref([]);
     const detailDrawerVisible = ref(false);
     const detailDrawerTitle = ref('');
     const selectedRequest = ref(null);
@@ -204,26 +204,10 @@
         selectedRequest.value = null;
     };
 
-    const loadRequestList = async () => {
-        try {
-            loading.value = true;
-            const result = await window.radiusApi.getRequestList();
-            if (result.status === 'success') {
-                requestList.value = result.data || [];
-            } else {
-                notify.error(result.msg || '获取RADIUS请求日志失败');
-            }
-        } catch (error) {
-            notify.error('获取RADIUS请求日志失败: ' + error.message);
-        } finally {
-            loading.value = false;
-        }
-    };
-
     const clearHistory = async () => {
         try {
             clearLoading.value = true;
-            const result = await window.radiusApi.clearRequestHistory();
+            const result = await api.clearRequestHistory();
             if (result.status === 'success') {
                 requestList.value = [];
                 notify.success(result.msg || 'RADIUS请求日志已清空');
@@ -243,7 +227,10 @@
         }
         const payload = respData.data;
         if (payload.type === RADIUS_SUB_EVT_TYPES.REQUEST_RECEIVED) {
-            requestList.value = [payload.data, ...requestList.value.filter(item => item.id !== payload.data.id)];
+            requestList.value = [payload.data, ...requestList.value.filter(item => item.id !== payload.data.id)].slice(
+                0,
+                payload.stats?.requestCount
+            );
         } else if (payload.type === RADIUS_SUB_EVT_TYPES.HISTORY_CLEARED) {
             requestList.value = [];
             closeDetailDrawer();
@@ -253,14 +240,17 @@
         }
     };
 
-    onActivated(async () => {
-        EventBus.on('radius:event', RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_REQUEST_LOG, handleRadiusEvent);
-        await loadRequestList();
-    });
-
-    onDeactivated(() => {
-        EventBus.off('radius:event', RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_REQUEST_LOG);
-    });
+    const {
+        rows: requestList,
+        loading,
+        refresh: loadRequestList
+    } = useListenerList(
+        'radius',
+        RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_REQUEST_LOG,
+        api.getRequestList,
+        handleRadiusEvent,
+        '获取请求日志失败'
+    );
 </script>
 
 <style scoped>

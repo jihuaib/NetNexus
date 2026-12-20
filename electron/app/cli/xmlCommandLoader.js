@@ -92,7 +92,7 @@ class XmlCommandLoader {
             if (!cfgId) {
                 throw new Error(`Parameter element ${elementNode.attr('id')} requires cfg-id`);
             }
-            const typeStr = elementNode.childText('type', 'string(0-255)');
+            const typeStr = elementNode.childText('type', ParamType.DEFAULT_STRING_TYPE);
             return {
                 type: 'argument',
                 name,

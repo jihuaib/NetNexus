@@ -1,3 +1,4 @@
+const { MAX_AS2 } = require('./bgpWire');
 const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../const/bgpConst');
 const { parseExtendedCommunity } = require('../../../shared/bgpCommunityParser');
@@ -79,7 +80,7 @@ function rdStringToBytes(rdStr) {
         const admin = parseInt(parts[0]);
         const assigned = parseInt(parts[1]);
 
-        if (admin > 0xffff) {
+        if (admin > MAX_AS2) {
             buffer.writeUInt16BE(BgpConst.RD_TYPE.AS4, 0);
             buffer.writeUInt32BE(admin, 2);
             buffer.writeUInt16BE(assigned, 6);
@@ -121,7 +122,7 @@ function extCommunitiesToBytes(type, communities) {
         const admin = parseInt(parts[0]);
         const assigned = parseInt(parts[1]);
 
-        if (admin > 0xffff) {
+        if (admin > MAX_AS2) {
             buffer.writeUint8(BgpConst.EXT_COMMUNITY_TYPE.AS4, 0); // as4
             buffer.writeUint8(type, 1); // Type
             buffer.writeUInt32BE(admin, 2);

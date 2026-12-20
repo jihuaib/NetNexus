@@ -20,13 +20,13 @@
                 <nn-descriptions-item label="版本">
                     {{ compilerStatus.version || '-' }}
                 </nn-descriptions-item>
-                <nn-descriptions-item label="可执行文件">
-                    {{ compilerStatus.executable || 'yanglint' }}
+                <nn-descriptions-item :label="session ? '链接方式' : '可执行文件'">
+                    {{ session ? '静态链接' : compilerStatus.executable || 'yanglint' }}
                 </nn-descriptions-item>
                 <nn-descriptions-item label="来源">
                     {{ compilerSourceLabel }}
                 </nn-descriptions-item>
-                <nn-descriptions-item label="运行时路径" :span="2">
+                <nn-descriptions-item v-if="!session" label="运行时路径" :span="2">
                     <nn-typography-text v-if="compilerStatus.path" copyable class="runtime-path">
                         {{ compilerStatus.path }}
                     </nn-typography-text>
@@ -49,7 +49,7 @@
 </template>
 
 <script setup>
-    import { computed, onActivated, onMounted } from 'vue';
+    import { computed, inject, onActivated, onMounted } from 'vue';
     import { YANG_COMPILER_STATUS_META } from '../../const/yangConst';
     import { ReloadOutlined } from 'netnexus-ui/icons';
     import { notify } from '../../utils/notify';
@@ -57,6 +57,7 @@
 
     defineOptions({ name: 'RuntimeSettings' });
 
+    const session = inject('rustSession', null);
     const { compilerStatus, refreshCompilerStatus } = useYangCompilerStatus();
 
     const statusMeta = computed(() => {
@@ -87,7 +88,9 @@
             return {
                 type: 'info',
                 message: '正在检查内置 YANG 编译器',
-                description: '正在验证 libyang/yanglint 的版本、路径和执行能力。'
+                description: session
+                    ? '正在检测内置 libyang 的版本和编译能力。'
+                    : '正在验证 libyang/yanglint 的版本、路径和执行能力。'
             };
         }
         if (compilerStatus.value.available) {
@@ -100,7 +103,12 @@
         return {
             type: 'error',
             message: '内置 YANG 编译器不可用',
-            description: [compilerError.value, compilerStatus.value.installHint].filter(Boolean).join(' ')
+            description: [
+                compilerError.value,
+                session ? '请重新检测并确认服务可用。' : compilerStatus.value.installHint
+            ]
+                .filter(Boolean)
+                .join(' ')
         };
     });
 

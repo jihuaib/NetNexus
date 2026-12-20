@@ -2,7 +2,8 @@ const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../../const/bgpConst');
 const BgpPeer = require('../../../worker/bgp/bgpPeer');
 
-const TABLE_DUMP_V2 = 13;
+const { TYPE, SUBTYPE, PEER_FLAGS, HEADER_BYTES, AFI, SAFI } = require('./bgpMrtTypes');
+const { IP_HOST_LEN, IPV6_HOST_LEN } = BgpConst;
 const MAX_UINT16 = 0xffff;
 const MAX_UINT32 = 0xffffffff;
 
@@ -44,9 +45,9 @@ function uint32(value) {
 }
 
 function record(timestamp, subtype, body) {
-    const header = Buffer.alloc(12);
+    const header = Buffer.alloc(HEADER_BYTES);
     header.writeUInt32BE(timestamp, 0);
-    header.writeUInt16BE(TABLE_DUMP_V2, 4);
+    header.writeUInt16BE(TYPE.TABLE_DUMP_V2, 4);
     header.writeUInt16BE(subtype, 6);
     header.writeUInt32BE(body.length, 8);
     return Buffer.concat([header, body]);
@@ -93,9 +94,21 @@ function createMrtEncoder({
 } = {}) {
     const family = Number(addressFamily);
     const definitions = {
-        [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: { afi: 1, safi: 1, subtype: addPath ? 8 : 2 },
-        [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: { afi: 2, safi: 1, subtype: addPath ? 10 : 4 },
-        [BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST]: { afi: 1, safi: 4, subtype: addPath ? 12 : 6 }
+        [BgpConst.BGP_ADDR_FAMILY.IPV4_UNC]: {
+            afi: AFI.AFI_IPV4,
+            safi: SAFI.SAFI_UNICAST,
+            subtype: addPath ? SUBTYPE.RIB_IPV4_UNICAST_ADDPATH : SUBTYPE.RIB_IPV4_UNICAST
+        },
+        [BgpConst.BGP_ADDR_FAMILY.IPV6_UNC]: {
+            afi: AFI.AFI_IPV6,
+            safi: SAFI.SAFI_UNICAST,
+            subtype: addPath ? SUBTYPE.RIB_IPV6_UNICAST_ADDPATH : SUBTYPE.RIB_IPV6_UNICAST
+        },
+        [BgpConst.BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST]: {
+            afi: AFI.AFI_IPV4,
+            safi: SAFI.SAFI_LABEL_UNICAST,
+            subtype: addPath ? SUBTYPE.RIB_GENERIC_ADDPATH : SUBTYPE.RIB_GENERIC
+        }
     };
     const definition = definitions[family];
     if (!definition) throw new Error('MRT导出仅支持IPv4/IPv6 Unicast和IPv4 Label地址族');
@@ -123,10 +136,10 @@ function createMrtEncoder({
 
     return {
         peerIndexTable() {
-            const peerType = 0x02 | (peerAddress.kind() === 'ipv6' ? 0x01 : 0);
+            const peerType = PEER_FLAGS.AS4 | (peerAddress.kind() === 'ipv6' ? PEER_FLAGS.IPV6 : 0);
             return record(
                 time,
-                1,
+                SUBTYPE.PEER_INDEX_TABLE,
                 Buffer.concat([
                     bgpId,
                     uint16(name.length),
@@ -143,8 +156,12 @@ function createMrtEncoder({
         encodeRoute(row, { sequence = 0, originatedTime } = {}) {
             if (!row || !row.routeAttr || typeof row.routeAttr !== 'object')
                 throw new Error('MRT路由缺少已保存路径属性');
-            const source = address(row.ip, definition.afi === 1 ? 'ipv4' : 'ipv6', '路由前缀');
-            const mask = unsigned(row.mask, definition.afi === 1 ? 32 : 128, '路由前缀长度');
+            const source = address(row.ip, definition.afi === AFI.AFI_IPV4 ? 'ipv4' : 'ipv6', '路由前缀');
+            const mask = unsigned(
+                row.mask,
+                definition.afi === AFI.AFI_IPV4 ? IP_HOST_LEN : IPV6_HOST_LEN,
+                '路由前缀长度'
+            );
             const network = Buffer.from(source.toByteArray());
             const prefixLength = Math.ceil(mask / 8);
             if (mask % 8) network[prefixLength - 1] &= (0xff << (8 - (mask % 8))) & 0xff;
@@ -166,8 +183,8 @@ function createMrtEncoder({
                 '路由生成时间'
             );
             const includeMp =
-                definition.afi === 2 ||
-                definition.safi === 4 ||
+                definition.afi === AFI.AFI_IPV6 ||
+                definition.safi === SAFI.SAFI_LABEL_UNICAST ||
                 row.nlriEncoding === 'mpReach' ||
                 (row.mpNextHop !== null && row.mpNextHop !== undefined);
             const encoded = Buffer.from(peer.buildRoutePathAttributes(route, { includeIpv4NextHop: !includeMp }));
@@ -189,12 +206,12 @@ function createMrtEncoder({
             const entry = Buffer.concat([
                 uint16(0),
                 uint32(origin),
-                ...(addPath && definition.safi === 1 ? [uint32(route.pathId)] : []),
+                ...(addPath && definition.safi === SAFI.SAFI_UNICAST ? [uint32(route.pathId)] : []),
                 uint16(attributes.length),
                 attributes
             ]);
             const nlri =
-                definition.safi === 4
+                definition.safi === SAFI.SAFI_LABEL_UNICAST
                     ? Buffer.concat([
                           uint16(definition.afi),
                           Buffer.from([definition.safi]),

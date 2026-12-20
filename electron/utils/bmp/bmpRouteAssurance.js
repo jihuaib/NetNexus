@@ -6,6 +6,11 @@ const { formatBgpRoutePrefix, getAddrFamilyType, getBgpAfiName, getBgpSafiName }
 const { parseRouteLensQuery, getQpRouteIdentity, getComplexRouteIdentity } = require('./bmpRouteLens');
 const { routeAttributeComparisonKey } = require('./bmpRouteAttributeCompare');
 
+const STABLE_ID_HEX_DIGITS = 24;
+const MIN_CHUNK_SIZE = 100;
+const DEFAULT_PATH_CHUNK_SIZE = 5000;
+const DEFAULT_ISSUE_CHUNK_SIZE = 2000;
+const MIN_EGRESS_PEERS_FOR_COMPARISON = 2;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 200;
 const MAX_SORTED_ISSUES = 100_000;
@@ -75,7 +80,7 @@ function stableId(parts) {
         .createHash('sha256')
         .update(parts.map(part => String(part ?? '')).join('\u001f'))
         .digest('hex')
-        .slice(0, 24);
+        .slice(0, STABLE_ID_HEX_DIGITS);
 }
 
 function getRouteAssuranceStage(ribType, scope = 'session') {
@@ -121,7 +126,7 @@ function getRouteNetwork(route) {
     } catch {
         return null;
     }
-    const maxLength = address.kind() === 'ipv4' ? 32 : 128;
+    const maxLength = address.kind() === 'ipv4' ? BgpConst.IP_HOST_LEN : BgpConst.IPV6_HOST_LEN;
     if (prefixLength < 0 || prefixLength > maxLength) {
         return null;
     }
@@ -139,7 +144,11 @@ function getRouteNetwork(route) {
 }
 
 function getRouteBaseIdentity(route) {
-    if (Number(route?.afi) === 25 && Number(route?.safi) === 70) return formatBgpRoutePrefix(route);
+    if (
+        Number(route?.afi) === BgpConst.BGP_AFI_TYPE.AFI_L2VPN &&
+        Number(route?.safi) === BgpConst.BGP_SAFI_TYPE.SAFI_EVPN
+    )
+        return formatBgpRoutePrefix(route);
     const network = getRouteNetwork(route);
     if (network) {
         return network.displayPrefix;
@@ -996,7 +1005,7 @@ function yieldToEventLoop() {
 
 async function collectGroupedEntriesAsync(bmpSessionMap, filters, options = {}) {
     const collection = makeEmptyCollection();
-    const chunkSize = Math.max(100, Math.floor(Number(options.chunkSize)) || 5000);
+    const chunkSize = Math.max(MIN_CHUNK_SIZE, Math.floor(Number(options.chunkSize)) || DEFAULT_PATH_CHUNK_SIZE);
     let chunkCount = 0;
     for (const source of iterateRouteAssuranceSources(bmpSessionMap, filters)) {
         if (options.shouldCancel?.()) {
@@ -1018,7 +1027,7 @@ async function collectGroupedEntriesAsync(bmpSessionMap, filters, options = {}) 
 
 async function collectPersistedGroupedEntriesAsync(routeRows, filters, options = {}) {
     const collection = makeEmptyCollection();
-    const chunkSize = Math.max(100, Math.floor(Number(options.chunkSize)) || 5000);
+    const chunkSize = Math.max(MIN_CHUNK_SIZE, Math.floor(Number(options.chunkSize)) || DEFAULT_PATH_CHUNK_SIZE);
     let chunkCount = 0;
     for await (const row of iteratePersistedRouteRows(routeRows)) {
         if (options.shouldCancel?.()) {
@@ -1319,7 +1328,7 @@ function buildGroupIssues(group) {
         }
         postOutByPeer.get(entry.peer.key).push(entry);
     });
-    if (postOutByPeer.size >= 2) {
+    if (postOutByPeer.size >= MIN_EGRESS_PEERS_FOR_COMPARISON) {
         const differences = findEgressDifferences(postOutByPeer);
         if (differences.length > 0) {
             const issue = makeBaseIssue('multi-egress-inconsistent', group, {
@@ -1374,7 +1383,7 @@ function buildStageCounts(grouped) {
 async function buildIssuesAsync(grouped, options = {}) {
     const issues = [];
     const stageCounts = Object.fromEntries(STAGES.map(stage => [stage, 0]));
-    const chunkSize = Math.max(100, Math.floor(Number(options.issueChunkSize)) || 2000);
+    const chunkSize = Math.max(MIN_CHUNK_SIZE, Math.floor(Number(options.issueChunkSize)) || DEFAULT_ISSUE_CHUNK_SIZE);
     let chunkCount = 0;
     let evaluatedNlriCount = 0;
     for (const group of grouped.values()) {
@@ -2074,7 +2083,7 @@ function makeStreamState(filters, options = {}) {
         // RUN_RECORD_* below); runRecords maps runKey -> pool offset and
         // freeRecords recycles released slots.
         runRecords: new Map(),
-        recordPool: new Int32Array(RUN_RECORD_SIZE * 1024),
+        recordPool: new Int32Array(RUN_RECORD_SIZE * INITIAL_RUN_RECORD_CAPACITY),
         recordPoolUsed: 0,
         freeRecords: [],
         runFacetOverflow: new Map(),
@@ -2082,21 +2091,27 @@ function makeStreamState(filters, options = {}) {
     };
 }
 
-const RUN_RECORD_STAGE_PATH_OFFSET = 3;
+const INITIAL_RUN_RECORD_CAPACITY = 1024;
+const RUN_RECORD_GROWTH_FACTOR = 2;
+const RUN_RECORD_SCANNED_OFFSET = 1;
+const RUN_RECORD_FILTERED_OFFSET = 2;
+const RUN_RECORD_STAGE_PATH_OFFSET = RUN_RECORD_FILTERED_OFFSET + 1;
 const RUN_RECORD_STAGE_COUNT_OFFSET = RUN_RECORD_STAGE_PATH_OFFSET + STAGES.length;
 const RUN_RECORD_CATEGORY_OFFSET = RUN_RECORD_STAGE_COUNT_OFFSET + STAGES.length;
 const EVIDENCE_TYPES = ['reported', 'observed', 'inferred'];
 const RUN_RECORD_EVIDENCE_OFFSET = RUN_RECORD_CATEGORY_OFFSET + CATEGORIES.length;
 const RUN_RECORD_FACET_OFFSET = RUN_RECORD_EVIDENCE_OFFSET + EVIDENCE_TYPES.length;
+const FACET_COUNT_OFFSET = 1;
+const FACET_SLOT_WIDTH = 2; // combination ID and count
 const RUN_RECORD_FACET_SLOTS = 4;
-const RUN_RECORD_SIZE = RUN_RECORD_FACET_OFFSET + RUN_RECORD_FACET_SLOTS * 2;
+const RUN_RECORD_SIZE = RUN_RECORD_FACET_OFFSET + RUN_RECORD_FACET_SLOTS * FACET_SLOT_WIDTH;
 
 function allocateRunRecord(state) {
     if (state.freeRecords.length > 0) {
         return state.freeRecords.pop();
     }
     if (state.recordPoolUsed + RUN_RECORD_SIZE > state.recordPool.length) {
-        const grown = new Int32Array(state.recordPool.length * 2);
+        const grown = new Int32Array(state.recordPool.length * RUN_RECORD_GROWTH_FACTOR);
         grown.set(state.recordPool);
         state.recordPool = grown;
     }
@@ -2127,8 +2142,8 @@ function facetComboId(state, entry) {
 function adjustStreamCounters(state, offset, sign) {
     const pool = state.recordPool;
     state.uniqueNlriCount += sign * pool[offset];
-    state.scannedPathCount += sign * pool[offset + 1];
-    state.filteredPathCount += sign * pool[offset + 2];
+    state.scannedPathCount += sign * pool[offset + RUN_RECORD_SCANNED_OFFSET];
+    state.filteredPathCount += sign * pool[offset + RUN_RECORD_FILTERED_OFFSET];
     STAGES.forEach((stage, index) => {
         state.stagePathCounts[stage] += sign * pool[offset + RUN_RECORD_STAGE_PATH_OFFSET + index];
         state.stageCounts[stage] += sign * pool[offset + RUN_RECORD_STAGE_COUNT_OFFSET + index];
@@ -2147,9 +2162,9 @@ function removeRunFacets(state, runKey, offset) {
         }
     };
     for (let slot = 0; slot < RUN_RECORD_FACET_SLOTS; slot += 1) {
-        const base = offset + RUN_RECORD_FACET_OFFSET + slot * 2;
-        if (pool[base + 1] > 0) {
-            removeCombo(pool[base], pool[base + 1]);
+        const base = offset + RUN_RECORD_FACET_OFFSET + slot * FACET_SLOT_WIDTH;
+        if (pool[base + FACET_COUNT_OFFSET] > 0) {
+            removeCombo(pool[base], pool[base + FACET_COUNT_OFFSET]);
         }
     }
     const overflow = state.runFacetOverflow.get(runKey);
@@ -2299,7 +2314,7 @@ function classifyStreamRunFast(state, rows, resolveContext) {
         (has('postIn') && !has('locRib')) ||
         (has('locRib') && !has('preOut')) ||
         !covered('preOut', 'postOut') ||
-        postOutPeers.size >= 2
+        postOutPeers.size >= MIN_EGRESS_PEERS_FOR_COMPARISON
     ) {
         return null;
     }
@@ -2318,8 +2333,8 @@ function evaluateStreamRun(state, runKey, rows, resolveContext) {
         const pool = state.recordPool;
         const groupCount = fast.filtered > 0 ? 1 : 0;
         pool[offset] = groupCount;
-        pool[offset + 1] = fast.scanned;
-        pool[offset + 2] = fast.filtered;
+        pool[offset + RUN_RECORD_SCANNED_OFFSET] = fast.scanned;
+        pool[offset + RUN_RECORD_FILTERED_OFFSET] = fast.filtered;
         STAGES.forEach((stage, index) => {
             pool[offset + RUN_RECORD_STAGE_PATH_OFFSET + index] = fast.stagePathCounts[stage];
             pool[offset + RUN_RECORD_STAGE_COUNT_OFFSET + index] = fast.stagePathCounts[stage] > 0 ? 1 : 0;
@@ -2327,7 +2342,7 @@ function evaluateStreamRun(state, runKey, rows, resolveContext) {
         if (fast.filtered > 0) {
             const comboId = facetComboId(state, fast.facetEntry);
             pool[offset + RUN_RECORD_FACET_OFFSET] = comboId;
-            pool[offset + RUN_RECORD_FACET_OFFSET + 1] = fast.filtered;
+            pool[offset + RUN_RECORD_FACET_OFFSET + FACET_COUNT_OFFSET] = fast.filtered;
             for (let count = 0; count < fast.filtered; count += 1) {
                 recordFacetEntry(state.facets, fast.facetEntry);
             }
@@ -2351,8 +2366,8 @@ function evaluateStreamRun(state, runKey, rows, resolveContext) {
     const offset = allocateRunRecord(state);
     const pool = state.recordPool;
     pool[offset] = collection.grouped.size;
-    pool[offset + 1] = collection.scannedPathCount;
-    pool[offset + 2] = collection.filteredPathCount;
+    pool[offset + RUN_RECORD_SCANNED_OFFSET] = collection.scannedPathCount;
+    pool[offset + RUN_RECORD_FILTERED_OFFSET] = collection.filteredPathCount;
     STAGES.forEach((stage, index) => {
         pool[offset + RUN_RECORD_STAGE_PATH_OFFSET + index] = collection.stagePathCounts[stage];
     });
@@ -2385,8 +2400,8 @@ function evaluateStreamRun(state, runKey, rows, resolveContext) {
     let slot = 0;
     comboCounts.forEach((count, id) => {
         if (slot < RUN_RECORD_FACET_SLOTS) {
-            pool[offset + RUN_RECORD_FACET_OFFSET + slot * 2] = id;
-            pool[offset + RUN_RECORD_FACET_OFFSET + slot * 2 + 1] = count;
+            pool[offset + RUN_RECORD_FACET_OFFSET + slot * FACET_SLOT_WIDTH] = id;
+            pool[offset + RUN_RECORD_FACET_OFFSET + slot * FACET_SLOT_WIDTH + FACET_COUNT_OFFSET] = count;
             slot += 1;
             return;
         }
@@ -2487,7 +2502,7 @@ async function buildBmpRouteAssuranceAnalysisFromRowStreamAsync(rowStream, optio
     let runKey = null;
     let runRows = [];
     let sinceYield = 0;
-    const chunkSize = Math.max(100, Math.floor(Number(control.chunkSize)) || 5000);
+    const chunkSize = Math.max(MIN_CHUNK_SIZE, Math.floor(Number(control.chunkSize)) || DEFAULT_PATH_CHUNK_SIZE);
     for await (const chunk of rowStream) {
         if (control.shouldCancel?.()) {
             const error = new Error('路由矩阵分析初始化已取消');

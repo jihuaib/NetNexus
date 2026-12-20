@@ -1,4 +1,4 @@
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
+import { inject, onActivated, onBeforeUnmount, onDeactivated, onMounted, watch } from 'vue';
 import { RPKI_RUNTIME_CHANGED_EVENT } from '../../const/rpkiConst';
 import EventBus from '../../utils/eventBus';
 
@@ -8,7 +8,7 @@ export function createRpkiDatasetRuntimeController({ clearDataset, refreshDatase
     let refreshPromise = null;
 
     const loadIfNeeded = () => {
-        if (loadedForCurrentRuntime) return refreshPromise;
+        if (loadedForCurrentRuntime || refreshPromise) return refreshPromise;
 
         loadedForCurrentRuntime = true;
         let pendingRefresh;
@@ -18,6 +18,7 @@ export function createRpkiDatasetRuntimeController({ clearDataset, refreshDatase
             .finally(() => {
                 if (refreshPromise === pendingRefresh) {
                     refreshPromise = null;
+                    if (active && !loadedForCurrentRuntime) void loadIfNeeded();
                 }
             });
         refreshPromise = pendingRefresh;
@@ -53,12 +54,24 @@ export function useRpkiDatasetRuntime(pageId, options) {
         if (pending) void pending;
     };
 
-    onMounted(() => EventBus.on(RPKI_RUNTIME_CHANGED_EVENT, pageId, handleRuntimeChanged));
+    const session = inject('rustSession', null);
+    if (session) {
+        const { runtime, changes } = session.rpki;
+        // Revalidate only the affected page. Keep inactive tabs lazy across
+        // mutations and reconnects, but clear all cached rows immediately on stop.
+        watch(
+            [() => runtime.value?.running, () => changes[options.collection]],
+            () => handleRuntimeChanged(runtime.value),
+            { immediate: true }
+        );
+    } else {
+        onMounted(() => EventBus.on(RPKI_RUNTIME_CHANGED_EVENT, pageId, handleRuntimeChanged));
+        onBeforeUnmount(() => EventBus.off(RPKI_RUNTIME_CHANGED_EVENT, pageId));
+    }
     onActivated(() => {
         void controller.activate();
     });
     onDeactivated(() => {
         controller.deactivate();
     });
-    onBeforeUnmount(() => EventBus.off(RPKI_RUNTIME_CHANGED_EVENT, pageId));
 }

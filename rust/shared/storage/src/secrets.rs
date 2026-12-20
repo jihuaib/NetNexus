@@ -14,6 +14,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+const KEY_BYTES: usize = 32;
+#[cfg(unix)]
+const GROUP_OR_OTHER_PERMISSIONS: u32 = 0o077;
+
 // Never use a client-provided path as an encrypted document name or associated data.
 #[derive(Clone, Copy)]
 pub enum ToolFile {
@@ -43,7 +47,7 @@ impl Secrets {
     fn key(&self, create: bool) -> Result<LessSafeKey> {
         let path = self.0.join("credentials.key");
         if create && !path.try_exists()? {
-            let mut key = Zeroizing::new([0u8; 32]);
+            let mut key = Zeroizing::new([0u8; KEY_BYTES]);
             SystemRandom::new()
                 .fill(key.as_mut())
                 .map_err(|_| anyhow!("无法生成凭据密钥"))?;
@@ -59,14 +63,14 @@ impl Secrets {
         }
         let metadata = fs::symlink_metadata(&path)?;
         ensure!(
-            metadata.is_file() && metadata.len() == 32,
+            metadata.is_file() && metadata.len() == KEY_BYTES as u64,
             "凭据密钥文件无效"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             ensure!(
-                metadata.permissions().mode() & 0o077 == 0,
+                metadata.permissions().mode() & GROUP_OR_OTHER_PERMISSIONS == 0,
                 "凭据密钥文件权限必须为 0600"
             );
         }
@@ -81,6 +85,33 @@ impl Secrets {
         Ok(self.read(name)?.unwrap_or_else(|| Value::Array(Vec::new())))
     }
 
+    pub fn load_grpc(&self, server: bool) -> Result<Option<Value>> {
+        self.read(if server {
+            "grpc-server.enc"
+        } else {
+            "grpc-client.enc"
+        })
+    }
+
+    pub fn save_grpc(&self, server: bool, config: &Value) -> Result<()> {
+        self.write(
+            if server {
+                "grpc-server.enc"
+            } else {
+                "grpc-client.enc"
+            },
+            config,
+        )
+    }
+
+    pub fn load_netconf<T: DeserializeOwned + Default>(&self) -> Result<T> {
+        Ok(self.read("netconf-profiles.enc")?.unwrap_or_default())
+    }
+
+    pub fn save_netconf(&self, profiles: &impl Serialize) -> Result<()> {
+        self.write("netconf-profiles.enc", profiles)
+    }
+
     pub fn load_ftp<T: DeserializeOwned + Default>(&self) -> Result<T> {
         Ok(self.read("ftp-users.enc")?.unwrap_or_default())
     }
@@ -89,7 +120,7 @@ impl Secrets {
         self.write("ftp-users.enc", users)
     }
 
-    fn read<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+    pub(super) fn read<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
         let path = self.0.join(name);
         if !path.try_exists()? {
             return Ok(None);
@@ -118,7 +149,7 @@ impl Secrets {
         self.write(file.name(), data)
     }
 
-    fn write(&self, name: &str, contents: &impl Serialize) -> Result<()> {
+    pub(super) fn write(&self, name: &str, contents: &impl Serialize) -> Result<()> {
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new()
             .fill(&mut nonce)

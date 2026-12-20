@@ -14,6 +14,7 @@
         height="612px"
         @request-select="selectLocalFile"
         @update:file-path="updateLocalFilePath"
+        @files-dropped="onFilesDropped"
         @submit="handleImport"
     >
         <template #description>
@@ -71,7 +72,7 @@
 </template>
 
 <script setup>
-    import { ref, watch, onMounted, computed } from 'vue';
+    import { computed, inject, onMounted, ref, shallowRef, watch } from 'vue';
     import { notify } from '../utils/notify';
     import { FileSearchOutlined } from 'netnexus-ui/icons';
     const props = defineProps({
@@ -90,7 +91,8 @@
     const open = ref(props.open);
     const importing = ref(false);
     const importLimit = ref(10000);
-    const selectedFilePath = ref('');
+    const session = inject('rustSession', null);
+    const selectedFile = shallowRef('');
     const fileSource = ref('default');
     const selectedDefaultFile = ref('');
     const defaultFiles = ref([]);
@@ -105,7 +107,9 @@
     };
 
     const effectiveFilePath = computed(() => {
-        return fileSource.value === 'default' ? selectedDefaultFile.value : selectedFilePath.value;
+        return fileSource.value === 'default'
+            ? selectedDefaultFile.value
+            : selectedFile.value?.name || selectedFile.value;
     });
 
     watch(
@@ -145,9 +149,11 @@
 
     const selectLocalFile = async () => {
         try {
-            const result = await window.bgpApi.selectMrtFile();
+            const result = session
+                ? await window.bgpApi.selectMrtFile({ returnFile: true })
+                : await window.bgpApi.selectMrtFile();
             if (result.status === 'success' && result.data) {
-                selectedFilePath.value = result.data;
+                selectedFile.value = result.data;
             } else if (result.status === 'error') {
                 notify.error(result.msg);
             }
@@ -157,7 +163,11 @@
     };
 
     const updateLocalFilePath = filePath => {
-        selectedFilePath.value = filePath;
+        if (!session || !filePath) selectedFile.value = filePath;
+    };
+
+    const onFilesDropped = ([file]) => {
+        if (session && file) selectedFile.value = file;
     };
 
     const openRouteViews = () => {
@@ -177,17 +187,25 @@
         importing.value = true;
 
         try {
-            const result = await window.bgpApi.importRouteViewsData(filePath, importLimit.value, props.addressFamily);
+            const source = session && fileSource.value === 'custom' ? selectedFile.value : filePath;
+            const result = await window.bgpApi.importRouteViewsData(source, importLimit.value, props.addressFamily);
 
             if (result.status === 'success') {
                 if (result.data?.imported === 0) {
                     notify.error('MRT 文件中没有可导入当前地址族的路由，请检查地址族和文件格式');
                     return;
                 }
-                notify.success(result.msg);
+                if (session) {
+                    const { imported, added, updated, unchanged } = result.data;
+                    notify.success(
+                        `MRT 导入完成，共 ${imported} 条，新增 ${added}，更新 ${updated}，未变化 ${unchanged}`
+                    );
+                } else {
+                    notify.success(result.msg);
+                }
                 emit('imported');
                 open.value = false;
-                selectedFilePath.value = ''; // Reset for next time
+                selectedFile.value = '';
             } else {
                 notify.error(result.msg);
             }

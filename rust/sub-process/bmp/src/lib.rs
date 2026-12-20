@@ -8,11 +8,12 @@ mod refresh;
 mod routes;
 mod runtime;
 mod settings;
+mod sql_trace;
 mod store;
 mod topology;
 mod write;
 
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{ensure, Result};
 pub use external::BmpQuery;
 pub use files::database_files;
 use serde_json::{json, Value};
@@ -21,6 +22,31 @@ use std::{path::Path, sync::Arc};
 use tokio::sync::Mutex;
 
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+// Database errors can contain SQL, JSON errors can quote user input, and job
+// errors can carry panic payloads. Keep the category and safe error codes.
+fn failure_reason(error: &anyhow::Error) -> String {
+    if let Some(sqlite) = error.downcast_ref::<rusqlite::Error>() {
+        return sqlite.sqlite_error().map_or_else(
+            || "SQLite 数据读写失败".into(),
+            |code| format!("SQLite {:?} ({})", code.code, code.extended_code),
+        );
+    }
+    if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        return format!("I/O {:?}", io.kind());
+    }
+    if let Some(json) = error.downcast_ref::<serde_json::Error>() {
+        return format!("JSON {:?}", json.classify());
+    }
+    if error.is::<tokio::task::JoinError>() {
+        return "工作任务异常退出".into();
+    }
+    error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("无效的数据或运行状态")
+        .into()
+}
 
 #[derive(Clone)]
 pub struct Bmp {
@@ -32,7 +58,9 @@ pub struct Bmp {
 impl Bmp {
     pub fn new(directory: &Path, emit: Emit) -> Result<Self> {
         Ok(Self {
-            db: store::Database::new(directory)?,
+            db: store::Database::new(directory).inspect_err(|error| {
+                tracing::error!(reason = %failure_reason(error), "BMP 持久化初始化失败");
+            })?,
             emit,
             server: Arc::default(),
         })
@@ -44,35 +72,102 @@ impl Bmp {
 
     pub async fn shutdown(&self) {
         let mut guard = self.server.lock().await;
-        if let Some(server) = guard.take() {
-            server.stop().await;
-            (self.emit)("bmp:runtimeChanged", json!({"running":false}));
+        Self::stop(&mut guard, &self.emit).await;
+    }
+
+    async fn stop(current: &mut Option<runtime::Server>, emit: &Emit) {
+        if let Some(server) = current.take() {
+            tracing::info!("正在停止 BMP 服务，排空客户端和持久化任务");
+            let state = if let Some(code) = server.stop().await {
+                let reason = match code {
+                    "TCP_AO_KEYS_EXPIRED" => "TCP-AO 发送密钥已过期且没有可用的后继密钥",
+                    "TCP_AO_CLOCK_ROLLBACK" => "检测到系统时间回拨",
+                    "TCP_AO_CLOCK_UNAVAILABLE" => "无法读取系统时间",
+                    "TCP_AO_RELOAD_FAILED" => "TCP-AO 密钥热更新失败且无法回滚",
+                    "TCP_AO_ROTATION_FAILED" => "TCP-AO 密钥轮换失败",
+                    _ => "BMP 监听任务异常退出",
+                };
+                tracing::error!(code, reason, "BMP 服务已安全停止");
+                json!({"running":false,"unexpected":true,"code":code,"reason":format!("{reason}，BMP 服务已安全停止")})
+            } else {
+                tracing::info!("BMP 服务已停止");
+                json!({"running":false})
+            };
+            emit("bmp:runtimeChanged", state);
         }
     }
 
     /// The core resolves user-selected profile IDs. Key material is confined to
     /// the listener and never copied to the stored configuration or the UI.
     pub async fn start_authenticated(&self, config: Value, auth: Value) -> Result<Value> {
+        self.start(config, auth).await.inspect_err(|error| {
+            tracing::error!(reason = %failure_reason(error), "BMP 服务启动失败");
+        })
+    }
+
+    async fn start(&self, config: Value, auth: Value) -> Result<Value> {
         let mut guard = self.server.lock().await;
         ensure!(guard.is_none(), "BMP 服务已启动");
         let config = if config.is_null() {
             self.db.settings.get()
         } else {
-            normalize(&config)?
+            settings::normalize(&config)?
         };
         ensure!(config["authType"] == auth["authType"], "BMP 认证方式不匹配");
         netnexus_tcp_auth::validate(&auth)?;
+        tracing::info!(
+            port = number(&config["port"]),
+            auth_type = config["authType"].as_str(),
+            threads = number(&config["threadCount"]),
+            bmp_v4_tlv_draft = number(&config["bmpV4TlvDraft"]),
+            path_marking_tlv_type = number(&config["pathMarkingTlvType"]),
+            refresh_timeout_ms = number(&config["persistenceRefreshTimeoutMs"]),
+            "正在启动 BMP 服务"
+        );
+        let owner = Arc::downgrade(&self.server);
+        let emit = self.emit.clone();
         *guard = Some(runtime::Server::start(
             self.db.clone(),
             config.clone(),
             self.emit.clone(),
             auth,
+            move |failed| {
+                // A manual stop can race a key expiry. Drain exactly once and
+                // never stop a later generation of the same collector.
+                tokio::spawn(async move {
+                    let Some(owner) = owner.upgrade() else {
+                        return;
+                    };
+                    let mut guard = owner.lock().await;
+                    if guard.as_ref().is_some_and(|server| server.id() == failed) {
+                        Self::stop(&mut guard, &emit).await;
+                    }
+                });
+            },
         )?);
+        tracing::info!("BMP 服务启动成功");
         (self.emit)("bmp:runtimeChanged", json!({"running":true}));
         Ok(config)
     }
 
     pub async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value> {
+        self.dispatch(method, args).await.inspect_err(|error| {
+            if method != "startBmp" {
+                tracing::error!(method, reason = %failure_reason(error), "BMP 操作失败");
+            }
+        })
+    }
+
+    async fn dispatch(&self, method: &str, args: Vec<Value>) -> Result<Value> {
+        if method == "reloadTcpAo" {
+            let guard = self.server.lock().await;
+            let server = guard
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("BMP 服务未启动"))?;
+            return server
+                .reload(args.into_iter().next().unwrap_or_default())
+                .await;
+        }
         let first = args.first().cloned().unwrap_or(Value::Null);
         let db = self.db.clone();
         let emit = self.emit.clone();
@@ -116,8 +211,9 @@ impl Bmp {
                 db.status(guard.is_some(), guard.as_ref().map(runtime::Server::status))
             }
             "getExternalQuery" => {
-                let kind = serde_json::from_value(first)?;
-                let input = args.into_iter().nth(1).unwrap_or_default();
+                let mut query = args.into_iter();
+                let [kind, input] = std::array::from_fn(|_| query.next().unwrap_or_default());
+                let kind = serde_json::from_value(kind)?;
                 let threads = self
                     .server
                     .lock()
@@ -138,74 +234,4 @@ impl Bmp {
 
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
-}
-
-fn normalize(config: &Value) -> Result<Value> {
-    ensure!(config.is_object(), "无效的 BMP 配置");
-    let integer = |key: &str, default: u64, min: u64, max: u64| {
-        if config.get(key).is_none() {
-            return Ok(default);
-        }
-        number(&config[key])
-            .filter(|n| (min..=max).contains(n))
-            .ok_or_else(|| anyhow!("BMP 配置项 {key} 超出范围"))
-    };
-    let refresh_ms = integer("persistenceRefreshTimeoutMs", 1_800_000, 0, 86_400_000)?.max(60_000);
-    let port = integer("port", 1790, 1, 65535)?;
-    let threads = integer("threadCount", 4, 1, 16)?;
-    let draft = integer("bmpV4TlvDraft", 20, 19, 20)?;
-    let marking = integer(
-        "pathMarkingTlvType",
-        if draft == 20 { 8 } else { 5 },
-        1,
-        16383,
-    )?;
-    let source_type = integer("sourceInstanceTlvType", 0, 0, 65535)?;
-    let template = config["sourceInstanceTemplate"].as_str().unwrap_or("h3c");
-    let custom = config["sourceInstanceCustomTemplate"]
-        .as_str()
-        .unwrap_or("bgp instance name:{instance}");
-    ensure!(
-        matches!(template, "fullValue" | "h3c" | "custom")
-            && custom.len() <= 1024
-            && (template != "custom"
-                || custom.matches("{instance}").count() == 1
-                    && !custom.chars().any(char::is_control)),
-        "无效的 BMP 实例模板"
-    );
-    let mode = if let Some(value) = config.get("authType") {
-        value.as_str().unwrap_or("")
-    } else {
-        "none"
-    };
-    ensure!(
-        matches!(mode, "none" | "tcp-ao" | "tcp-md5"),
-        "无效的 BMP 认证方式"
-    );
-    let ids = |name: &str, active: bool| -> Result<Vec<String>> {
-        if !active {
-            return Ok(Vec::new());
-        }
-        let values = config[name]
-            .as_array()
-            .filter(|a| (1..=32).contains(&a.len()))
-            .ok_or_else(|| anyhow!("请选择 1-32 个 TCP 认证配置"))?;
-        let mut result = Vec::new();
-        for value in values {
-            let id = value.as_str().unwrap_or("").trim().to_owned();
-            ensure!(
-                !id.is_empty() && id.len() <= 256 && !result.contains(&id),
-                "TCP 认证配置标识无效或重复"
-            );
-            result.push(id);
-        }
-        Ok(result)
-    };
-    let ao = ids("tcpAoProfileIds", mode == "tcp-ao")?;
-    let md5 = ids("tcpMd5ProfileIds", mode == "tcp-md5")?;
-    Ok(
-        json!({"port":port.to_string(),"threadCount":threads,"bmpV4TlvDraft":draft,
-        "persistenceRefreshTimeoutMs":refresh_ms,"pathMarkingTlvType":marking,"sourceInstanceTemplate":template,"sourceInstanceTlvType":source_type,
-        "sourceInstanceCustomTemplate":custom,"persistenceEnabled":true,"authType":mode,"tcpAoProfileIds":ao,"tcpMd5ProfileIds":md5}),
-    )
 }

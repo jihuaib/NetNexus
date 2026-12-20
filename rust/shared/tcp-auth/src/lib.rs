@@ -1,18 +1,33 @@
 //! Linux TCP authentication for passive sockets. The kernel owns all MAC
-//! processing. Keep the same immutable settings for the life of a listener.
+//! processing. Scheduled listeners also maintain a live key ring for every accepted socket.
 mod config;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::rotation::AoListener;
 
 use anyhow::{ensure, Result};
 use serde_json::Value;
 use socket2::Socket;
 use tokio::net::TcpStream;
 
+// Shared by configuration validation, the profile editor and Linux socket options.
+pub const MAX_PROFILES: usize = 32;
+pub const MAX_KEYS_PER_PROFILE: usize = 16;
+pub const MAX_KEY_BYTES: usize = 80;
+
 /// Validate credentials independently of whether the current host supports
 /// TCP authentication. No socket is opened or modified.
 pub fn validate(config: &Value) -> Result<()> {
     config::profiles(config).map(|_| ())
+}
+
+/// Schedules may have an expired prefix, but never a gap from now onward.
+pub fn validate_schedule(profile: &Value) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    config::validate_windows(profile, now)
 }
 
 /// Call on a fresh TCP socket before bind/listen. Skip this family when false.

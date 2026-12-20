@@ -1,5 +1,7 @@
 //! Incremental TCP framing. A read may split the length prefix, a UTF-8 sequence,
 //! or a delimiter, and a single connection may switch framing between messages.
+const DECIMAL_RADIX: u64 = 10;
+const MAX_LENGTH_DIGITS: usize = 10;
 pub(crate) const MAX_TCP_FRAME: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +56,7 @@ impl Decoder {
     }
 
     pub fn push(&mut self, b: u8) -> Option<Frame> {
-        let delimiter = matches!(b, b'\n' | 0);
+        let delimiter = matches!(b, b'\n' | b'\0');
         match &mut self.mode {
             Mode::Discard(size) => {
                 // Do not interpret the tail of an oversized line as another log entry.
@@ -74,7 +76,7 @@ impl Decoder {
                 }
                 return None;
             }
-            Mode::Prefix if b.is_ascii_digit() && self.bytes.len() < 10 => {
+            Mode::Prefix if b.is_ascii_digit() && self.bytes.len() < MAX_LENGTH_DIGITS => {
                 self.bytes.push(b);
                 return None;
             }
@@ -82,7 +84,7 @@ impl Decoder {
                 let length = self
                     .bytes
                     .iter()
-                    .fold(0u64, |n, digit| 10 * n + u64::from(digit - b'0'));
+                    .fold(0u64, |n, digit| DECIMAL_RADIX * n + u64::from(digit - b'0'));
                 if length == 0 || length > self.limit as u64 {
                     self.bytes.push(b);
                     let reason = if length == 0 {

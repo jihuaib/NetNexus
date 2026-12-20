@@ -9,6 +9,7 @@ const BmpBgpSession = require('./bmpBgpSession');
 const BmpBgpInstance = require('./bmpBgpInstance');
 const BmpBgpRoute = require('./bmpBgpRoute');
 const BmpConst = require('../../const/bmpConst');
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = require('../../const/bgpConst');
 const RouteUpdateAggregator = require('../../utils/bmp/bmpRouteUpdateAggregator');
 const BmpRouteAssuranceService = require('../../utils/bmp/bmpRouteAssuranceService');
 const {
@@ -28,6 +29,32 @@ const { applyIngestSnapshot, cloneIngestValue } = require('./bmpIngestSnapshot')
 const { allocatePersistenceConnection } = require('./bmpPersistenceMutation');
 const { normalizeBmpThreadCount } = require('../../utils/bmp/bmpThreadConfig');
 const { normalizeSourceInstanceConfig } = require('../../../shared/bmpSourceInstance');
+
+const ROUTE_UPDATE_FLUSH_MS = 1000;
+const ROUTE_READ_PAGE_SIZE = 5000;
+const ROUTE_CLEANUP_BATCH = 20000;
+const MIN_REFRESH_TIMEOUT_MS = 60000;
+const DEFAULT_REFRESH_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_TIMER_DELAY_MS = 0x7fffffff;
+const REFRESH_CHECK_DELAY_MS = 25;
+const SWEEP = {
+    MIN_INTERVAL_MS: 1000,
+    DEFAULT_INTERVAL_MS: 30000,
+    DEBOUNCE_MS: 250,
+    MIN_RETENTION_MS: 60000,
+    DEFAULT_STALE_RETENTION_MS: 24 * 60 * 60 * 1000,
+    DEFAULT_EVENT_RETENTION_MS: 7 * 24 * 60 * 60 * 1000,
+    DEFAULT_ROUTE_LIMIT: 5000,
+    DEFAULT_EVENT_LIMIT: 20000,
+    DEFAULT_MAX_PASSES: 16,
+    MIN_BUDGET_MS: 100,
+    DEFAULT_BUDGET_MS: 1000,
+    MIN_DB_BYTES: 256 * 1024 * 1024,
+    DEFAULT_MAX_DB_BYTES: 20 * 1024 * 1024 * 1024,
+    PENDING_DELAY_MS: 25,
+    MIN_CATCHUP_MS: 250,
+    DEFAULT_CATCHUP_MS: 1000
+};
 
 const DEFAULT_READ_FENCE_TIMEOUT_MS = 250;
 const ROUTE_ASSURANCE_REBUILD_QUIET_MS = 2000;
@@ -78,7 +105,7 @@ class BmpWorker {
         this.clientInitializationTimeoutMs = CLIENT_INITIALIZATION_TIMEOUT_MS;
         this.routeUpdateAggregator = new RouteUpdateAggregator();
         this.routeUpdateFlushTimer = null;
-        this.routeUpdateFlushIntervalMs = 1000;
+        this.routeUpdateFlushIntervalMs = ROUTE_UPDATE_FLUSH_MS;
         this.persistence = null;
         this.persistenceReader = null;
         this.persistenceFailure = null;
@@ -800,7 +827,7 @@ class BmpWorker {
                 'queryRoutes',
                 {
                     routeState,
-                    pageSize: 5000,
+                    pageSize: ROUTE_READ_PAGE_SIZE,
                     includeTotal: false,
                     cursor
                 },
@@ -904,7 +931,10 @@ class BmpWorker {
         if (!this.persistence) {
             return;
         }
-        const intervalMs = Math.max(1000, Number(this.bmpConfigData?.persistenceSweepIntervalMs) || 30000);
+        const intervalMs = Math.max(
+            SWEEP.MIN_INTERVAL_MS,
+            Number(this.bmpConfigData?.persistenceSweepIntervalMs) || SWEEP.DEFAULT_INTERVAL_MS
+        );
         this.persistenceSweepTimer = setInterval(() => this.runPersistenceSweep({ mode: 'maintenance' }), intervalMs);
         this.persistenceSweepTimer.unref?.();
     }
@@ -934,8 +964,9 @@ class BmpWorker {
     getPersistenceRefreshTimeoutMs() {
         const configuredFloor = Number(this.bmpConfigData?.persistenceRefreshTimeoutFloorMs);
         const allowTestFloor = process.env.NODE_ENV === 'test' || process.env.NETNEXUS_E2E === '1';
-        const floorMs = allowTestFloor && Number.isFinite(configuredFloor) ? Math.max(0, configuredFloor) : 60000;
-        return Math.max(floorMs, Number(this.bmpConfigData?.persistenceRefreshTimeoutMs) || 30 * 60 * 1000);
+        const floorMs =
+            allowTestFloor && Number.isFinite(configuredFloor) ? Math.max(0, configuredFloor) : MIN_REFRESH_TIMEOUT_MS;
+        return Math.max(floorMs, Number(this.bmpConfigData?.persistenceRefreshTimeoutMs) || DEFAULT_REFRESH_TIMEOUT_MS);
     }
 
     schedulePersistenceRefreshDeadline(
@@ -955,7 +986,10 @@ class BmpWorker {
             return;
         }
         const normalizedSourceId = typeof sourceId === 'string' ? sourceId.trim() : '';
-        const delayMs = Math.min(0x7fffffff, Math.max(25, startedAtMs + refreshTimeoutMs - Date.now()));
+        const delayMs = Math.min(
+            MAX_TIMER_DELAY_MS,
+            Math.max(REFRESH_CHECK_DELAY_MS, startedAtMs + refreshTimeoutMs - Date.now())
+        );
         this.persistenceSweepDeadlineTimer = setTimeout(() => {
             this.persistenceSweepDeadlineTimer = null;
             this.runPersistenceSweep(
@@ -1048,7 +1082,7 @@ class BmpWorker {
                     this.runPersistenceSweep(nextSweep);
                 }
             }
-        }, 250);
+        }, SWEEP.DEBOUNCE_MS);
         this.persistenceSweepRequestTimer.unref?.();
         return true;
     }
@@ -1086,19 +1120,28 @@ class BmpWorker {
             const purgeExpiredStaleRoutes =
                 mode === 'maintenance' && this.bmpConfigData?.persistencePurgeExpiredStaleRoutes === true;
             const staleRetentionMs = purgeExpiredStaleRoutes
-                ? Math.max(60000, Number(this.bmpConfigData?.persistenceStaleRetentionMs) || 24 * 60 * 60 * 1000)
+                ? Math.max(
+                      SWEEP.MIN_RETENTION_MS,
+                      Number(this.bmpConfigData?.persistenceStaleRetentionMs) || SWEEP.DEFAULT_STALE_RETENTION_MS
+                  )
                 : null;
             const eventRetentionMs = Math.max(
-                60000,
-                Number(this.bmpConfigData?.persistenceEventRetentionMs) || 7 * 24 * 60 * 60 * 1000
+                SWEEP.MIN_RETENTION_MS,
+                Number(this.bmpConfigData?.persistenceEventRetentionMs) || SWEEP.DEFAULT_EVENT_RETENTION_MS
             );
-            const routeLimit = Number(this.bmpConfigData?.persistenceSweepRouteLimit) || 5000;
-            const eventLimit = Number(this.bmpConfigData?.persistenceSweepEventLimit) || 20000;
-            const maxPasses = Math.max(1, Number(this.bmpConfigData?.persistenceSweepMaxPasses) || 16);
-            const timeBudgetMs = Math.max(100, Number(this.bmpConfigData?.persistenceSweepTimeBudgetMs) || 1000);
+            const routeLimit = Number(this.bmpConfigData?.persistenceSweepRouteLimit) || SWEEP.DEFAULT_ROUTE_LIMIT;
+            const eventLimit = Number(this.bmpConfigData?.persistenceSweepEventLimit) || SWEEP.DEFAULT_EVENT_LIMIT;
+            const maxPasses = Math.max(
+                1,
+                Number(this.bmpConfigData?.persistenceSweepMaxPasses) || SWEEP.DEFAULT_MAX_PASSES
+            );
+            const timeBudgetMs = Math.max(
+                SWEEP.MIN_BUDGET_MS,
+                Number(this.bmpConfigData?.persistenceSweepTimeBudgetMs) || SWEEP.DEFAULT_BUDGET_MS
+            );
             const maxDbBytes = Math.max(
-                256 * 1024 * 1024,
-                Number(this.bmpConfigData?.persistenceMaxDbBytes) || 20 * 1024 * 1024 * 1024
+                SWEEP.MIN_DB_BYTES,
+                Number(this.bmpConfigData?.persistenceMaxDbBytes) || SWEEP.DEFAULT_MAX_DB_BYTES
             );
             const storageStatus = await this.persistence.getStatus();
             const storagePressure = storageStatus.logicalSize >= maxDbBytes;
@@ -1167,8 +1210,11 @@ class BmpWorker {
             }
             if (this.hasPendingPersistenceSweep()) {
                 const delayMs = pendingRequest
-                    ? 25
-                    : Math.max(250, Number(this.bmpConfigData?.persistenceSweepCatchupDelayMs) || 1000);
+                    ? SWEEP.PENDING_DELAY_MS
+                    : Math.max(
+                          SWEEP.MIN_CATCHUP_MS,
+                          Number(this.bmpConfigData?.persistenceSweepCatchupDelayMs) || SWEEP.DEFAULT_CATCHUP_MS
+                      );
                 this.schedulePendingPersistenceSweep(delayMs);
             }
         }
@@ -1699,10 +1745,9 @@ class BmpWorker {
                 ? BmpConst.BMP_ROUTE_MONITORING_TLV_TYPE_LEGACY.PATH_MARKING
                 : BmpConst.BMP_ROUTE_MONITORING_TLV_TYPE.PATH_MARKING;
         const pathMarkingTlvType = Number(this.bmpConfigData.pathMarkingTlvType);
-        this.bmpConfigData.pathMarkingTlvType =
-            Number.isInteger(pathMarkingTlvType) && pathMarkingTlvType >= 1 && pathMarkingTlvType <= 0x3fff
-                ? pathMarkingTlvType
-                : defaultPathMarkingTlvType;
+        this.bmpConfigData.pathMarkingTlvType = BmpConst.isPathMarkingTlvType(pathMarkingTlvType)
+            ? pathMarkingTlvType
+            : defaultPathMarkingTlvType;
 
         // 设置日志级别
         if (this.bmpConfigData.logLevel) {
@@ -2460,7 +2505,15 @@ class BmpWorker {
         const afi = routeInfo.afi ?? lookup.afi ?? family.afi;
         const safi = routeInfo.safi ?? lookup.safi ?? family.safi;
         if (afi !== undefined && afi !== null && safi !== undefined && safi !== null) {
-            const plainIp = (Number(afi) === 1 || Number(afi) === 2) && [1, 2, 4, 81, 128].includes(Number(safi));
+            const plainIp =
+                (Number(afi) === AFI.AFI_IPV4 || Number(afi) === AFI.AFI_IPV6) &&
+                [
+                    SAFI.SAFI_UNICAST,
+                    SAFI.SAFI_MULTICAST,
+                    SAFI.SAFI_LABEL_UNICAST,
+                    SAFI.SAFI_UNREACHABILITY,
+                    SAFI.SAFI_VPN
+                ].includes(Number(safi));
             const nlri = routeInfo.nlriDetail || routeInfo.nlri;
             if (
                 !plainIp &&
@@ -2825,7 +2878,7 @@ class BmpWorker {
                         sourceId,
                         scopeId,
                         includeDetails: false,
-                        routeLimit: 20000,
+                        routeLimit: ROUTE_CLEANUP_BATCH,
                         reason: 'manual-stale-purge'
                     },
                     { fence: false }
@@ -2904,7 +2957,7 @@ class BmpWorker {
                     safi: target.safi,
                     ribType: String(target.ribType),
                     ribEpochBefore: Number(target.ribEpochBefore),
-                    routeLimit: 20000,
+                    routeLimit: ROUTE_CLEANUP_BATCH,
                     reason
                 });
                 this.handleCommittedPersistenceResult(result);

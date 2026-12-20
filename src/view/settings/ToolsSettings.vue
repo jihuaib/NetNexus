@@ -39,7 +39,7 @@
         </nn-settings-section>
 
         <nn-settings-section
-            v-if="!session"
+            v-if="wiresharkAvailable"
             title="Wireshark"
             description="管理 BMP draft-20 Lua 插件及 TShark 检测状态。"
         >
@@ -58,21 +58,34 @@
                     </nn-descriptions-item>
                 </nn-descriptions>
                 <nn-space wrap class="plugin-actions">
-                    <nn-button type="primary" :loading="wiresharkPluginLoading" @click="installWiresharkBmpPlugin">
+                    <nn-button
+                        type="primary"
+                        :loading="wiresharkAction === 'install'"
+                        :disabled="!!wiresharkAction"
+                        @click="runWireshark('install')"
+                    >
                         安装/更新插件
                     </nn-button>
                     <nn-button
                         danger
-                        :loading="wiresharkPluginUninstalling"
-                        :disabled="!wiresharkPluginStatus.installed"
-                        @click="uninstallWiresharkBmpPlugin"
+                        :loading="wiresharkAction === 'uninstall'"
+                        :disabled="!!wiresharkAction || !wiresharkPluginStatus.installed"
+                        @click="runWireshark('uninstall')"
                     >
                         卸载插件
                     </nn-button>
-                    <nn-button :loading="wiresharkPluginOpening" @click="openWiresharkPluginDirectory">
+                    <nn-button
+                        :loading="wiresharkAction === 'open'"
+                        :disabled="!!wiresharkAction"
+                        @click="runWireshark('open')"
+                    >
                         打开插件目录
                     </nn-button>
-                    <nn-button :loading="wiresharkPluginRefreshing" @click="refreshWiresharkBmpPluginStatus">
+                    <nn-button
+                        :loading="wiresharkAction === 'refresh'"
+                        :disabled="!!wiresharkAction"
+                        @click="runWireshark('refresh')"
+                    >
                         刷新状态
                     </nn-button>
                 </nn-space>
@@ -87,11 +100,11 @@
 
 <script setup>
     import { useToolsPlatform } from '../../platform/tools';
-    import { computed, ref, onMounted } from 'vue';
+    import { computed, ref, onMounted, onActivated, onDeactivated } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_TOOLS_SETTINGS } from '../../const/toolsConst';
 
-    const { commonApi, session } = useToolsPlatform();
+    const { commonApi, session, wiresharkAvailable } = useToolsPlatform();
     const settingsForm = ref({
         packetParser: {
             maxMessageHistory: DEFAULT_TOOLS_SETTINGS.packetParser.maxMessageHistory
@@ -101,12 +114,11 @@
         }
     });
     const wiresharkPluginStatus = ref({});
-    const wiresharkPluginLoading = ref(false);
-    const wiresharkPluginUninstalling = ref(false);
-    const wiresharkPluginOpening = ref(false);
-    const wiresharkPluginRefreshing = ref(false);
+    const wiresharkAction = ref('');
+    const wiresharkFailed = ref(false);
 
     const wiresharkPluginTag = computed(() => {
+        if (wiresharkFailed.value) return { color: 'red', text: '状态未知，请刷新' };
         const status = wiresharkPluginStatus.value || {};
         if (!Object.keys(status).length) {
             return {
@@ -169,80 +181,62 @@
         }
     };
 
-    const refreshWiresharkBmpPluginStatus = async () => {
-        wiresharkPluginRefreshing.value = true;
-        try {
-            const resp = await commonApi.getWiresharkBmpPluginStatus();
-            if (resp.status === 'success') {
-                wiresharkPluginStatus.value = resp.data || {};
-            } else {
-                notify.error(resp.msg || '获取Wireshark插件状态失败');
-            }
-        } catch (error) {
-            console.error('获取Wireshark插件状态失败', error);
-            notify.error('获取Wireshark插件状态失败');
-        } finally {
-            wiresharkPluginRefreshing.value = false;
+    const wiresharkOperations = {
+        refresh: {
+            run: () => commonApi.getWiresharkBmpPluginStatus(),
+            failure: '获取Wireshark插件状态失败'
+        },
+        install: {
+            run: () => commonApi.installWiresharkBmpPlugin(),
+            failure: '安装Wireshark插件失败',
+            success: '插件已安装，重启Wireshark后生效'
+        },
+        uninstall: {
+            run: () => commonApi.uninstallWiresharkBmpPlugin(),
+            failure: '卸载Wireshark插件失败',
+            success: '插件已卸载，重启Wireshark后生效'
+        },
+        open: {
+            run: () => commonApi.openWiresharkPluginDirectory(),
+            failure: '打开Wireshark插件目录失败'
         }
     };
 
-    const installWiresharkBmpPlugin = async () => {
-        wiresharkPluginLoading.value = true;
+    const runWireshark = async action => {
+        if (!wiresharkAvailable || wiresharkAction.value) return;
+        wiresharkAction.value = action;
+        const operation = wiresharkOperations[action];
         try {
-            const resp = await commonApi.installWiresharkBmpPlugin();
-            if (resp.status === 'success') {
-                wiresharkPluginStatus.value = resp.data || {};
-                notify.success('插件已安装，重启Wireshark后生效');
-            } else {
-                notify.error(resp.msg || '安装Wireshark插件失败');
-            }
+            const result = await operation.run();
+            if (result?.status !== 'success' || !result.data) throw new Error(result?.msg || operation.failure);
+            wiresharkPluginStatus.value = result.data;
+            wiresharkFailed.value = false;
+            if (operation.success) notify.success(operation.success);
         } catch (error) {
-            console.error('安装Wireshark插件失败', error);
-            notify.error('安装Wireshark插件失败');
+            wiresharkFailed.value = true;
+            notify.error(error.message || operation.failure);
         } finally {
-            wiresharkPluginLoading.value = false;
+            wiresharkAction.value = '';
         }
     };
 
-    const openWiresharkPluginDirectory = async () => {
-        wiresharkPluginOpening.value = true;
-        try {
-            const resp = await commonApi.openWiresharkPluginDirectory();
-            if (resp.status === 'success') {
-                wiresharkPluginStatus.value = resp.data || {};
-            } else {
-                notify.error(resp.msg || '打开Wireshark插件目录失败');
-            }
-        } catch (error) {
-            console.error('打开Wireshark插件目录失败', error);
-            notify.error('打开Wireshark插件目录失败');
-        } finally {
-            wiresharkPluginOpening.value = false;
-        }
+    let active = false;
+    const resumeBackgroundWork = () => {
+        if (!session || !wiresharkAvailable || active) return;
+        active = true;
+        runWireshark('refresh');
     };
-
-    const uninstallWiresharkBmpPlugin = async () => {
-        wiresharkPluginUninstalling.value = true;
-        try {
-            const resp = await commonApi.uninstallWiresharkBmpPlugin();
-            if (resp.status === 'success') {
-                wiresharkPluginStatus.value = resp.data || {};
-                notify.success('插件已卸载，重启Wireshark后生效');
-            } else {
-                notify.error(resp.msg || '卸载Wireshark插件失败');
-            }
-        } catch (error) {
-            console.error('卸载Wireshark插件失败', error);
-            notify.error('卸载Wireshark插件失败');
-        } finally {
-            wiresharkPluginUninstalling.value = false;
-        }
+    const pauseBackgroundWork = () => {
+        active = false;
     };
-
     onMounted(() => {
         getSettings();
-        if (!session) refreshWiresharkBmpPluginStatus();
+        if (session) resumeBackgroundWork();
+        else runWireshark('refresh');
     });
+    onActivated(resumeBackgroundWork);
+    onDeactivated(pauseBackgroundWork);
+    defineExpose({ pauseBackgroundWork, resumeBackgroundWork });
 </script>
 
 <style scoped>

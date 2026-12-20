@@ -9,6 +9,7 @@ export const GRPC_TABS = Object.freeze([
     { key: 'grpc-workspace', label: 'gRPC工作区', route: GRPC_ROUTE.WORKSPACE }
 ]);
 
+export const GRPC_RESYNC_EVENT = 'grpc:resync';
 export const GRPC_RUNTIME_CHANGED_EVENT = 'grpc:runtimeChanged';
 
 export const GRPC_SUB_EVT_TYPES = {

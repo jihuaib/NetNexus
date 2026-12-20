@@ -1,3 +1,18 @@
+const addressFamilies = require('./bgpAddressFamilies.json');
+const { BGP_AFI_TYPE: AFI } = addressFamilies;
+const IPV4_OCTETS = 4;
+const MAX_OCTET = 0xff;
+const OCTET_BITS = 8n;
+const IPV4_SHIFTS = [24n, 16n, 8n, 0n];
+const IPV6_WORDS = 8;
+const HEX_PER_WORD = 4;
+const MAX_IPV6 = (1n << 128n) - 1n;
+const MAX_STEP_DIGITS = MAX_IPV6.toString().length;
+const MULTICAST_FIRST_OCTET = 224;
+const MULTICAST_END_OCTET = 240;
+const IPV6_MULTICAST_START = 0xffn << 120n;
+const MIN_BINDING_LABEL = 16;
+const MAX_MPLS_LABEL = 0xfffff;
 const MAX_UINT32 = 0xffffffff;
 const IPV4_SR_POLICY = 19;
 
@@ -33,25 +48,32 @@ function ipv6(value, field, label, allowNull) {
 function ipv4Endpoint(value) {
     const text = String(value ?? '').trim();
     const octets = text.split('.');
-    if (octets.length !== 4 || octets.some(octet => !/^(0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > 255))
+    if (
+        octets.length !== IPV4_OCTETS ||
+        octets.some(octet => !/^(0|[1-9]\d{0,2})$/.test(octet) || Number(octet) > MAX_OCTET)
+    )
         invalid('endpoint', 'Endpoint 需要有效的 IPv4 地址');
     const first = Number(octets[0]);
-    if (first >= 224 && first <= 239) invalid('endpoint', 'Endpoint 不能是组播地址');
+    if (first >= MULTICAST_FIRST_OCTET && first < MULTICAST_END_OCTET) invalid('endpoint', 'Endpoint 不能是组播地址');
     if (text === '255.255.255.255') invalid('endpoint', 'Endpoint 不能是广播地址');
     return text;
 }
 
-function normalizeSrPolicyNlri(route, afi = Number(route.addressFamily) === IPV4_SR_POLICY ? 1 : 2) {
+function normalizeSrPolicyNlri(
+    route,
+    afi = Number(route.addressFamily) === IPV4_SR_POLICY ? AFI.AFI_IPV4 : AFI.AFI_IPV6
+) {
     return {
         distinguisher: integer(route.distinguisher, 0, MAX_UINT32, 'distinguisher', 'Distinguisher'),
         color: integer(route.color, 1, MAX_UINT32, 'color', 'Color'),
-        endpoint: afi === 1 ? ipv4Endpoint(route.endpoint) : ipv6(route.endpoint, 'endpoint', 'Endpoint', true)
+        endpoint:
+            afi === AFI.AFI_IPV4 ? ipv4Endpoint(route.endpoint) : ipv6(route.endpoint, 'endpoint', 'Endpoint', true)
     };
 }
 
 function normalizeSid(value, field, label, binding = false) {
     if (typeof value === 'number' || (typeof value === 'string' && /^[-+]?\d+$/.test(value.trim()))) {
-        return integer(value, binding ? 16 : 0, 0xfffff, field, `${label} 的 MPLS Label`);
+        return integer(value, binding ? MIN_BINDING_LABEL : 0, MAX_MPLS_LABEL, field, `${label} 的 MPLS Label`);
     }
     return ipv6(value, field, label, binding);
 }
@@ -101,21 +123,25 @@ function getSrPolicyPattern(config, key) {
 }
 
 function endpointNumber(address) {
-    if (!address.includes(':')) return address.split('.').reduce((value, octet) => (value << 8n) | BigInt(octet), 0n);
+    if (!address.includes(':'))
+        return address.split('.').reduce((value, octet) => (value << OCTET_BITS) | BigInt(octet), 0n);
     const [left, right = ''] = address.split('::');
     const words = left ? left.split(':') : [];
     const tail = right ? right.split(':') : [];
     return BigInt(
         '0x' +
-            [...words, ...Array(8 - words.length - tail.length).fill('0'), ...tail]
-                .map(word => word.padStart(4, '0'))
+            [...words, ...Array(IPV6_WORDS - words.length - tail.length).fill('0'), ...tail]
+                .map(word => word.padStart(HEX_PER_WORD, '0'))
                 .join('')
     );
 }
 
 function endpointString(value, ipv4) {
-    if (ipv4) return [24n, 16n, 8n, 0n].map(shift => Number((value >> shift) & 255n)).join('.');
-    const groups = value.toString(16).padStart(32, '0').match(/.{4}/g);
+    if (ipv4) return IPV4_SHIFTS.map(shift => Number((value >> shift) & BigInt(MAX_OCTET))).join('.');
+    const groups = value
+        .toString(16)
+        .padStart(IPV6_WORDS * HEX_PER_WORD, '0')
+        .match(/.{4}/g);
     return new URL(`http://[${groups.join(':')}]/`).hostname.slice(1, -1);
 }
 
@@ -129,11 +155,11 @@ function sequenceField(config, key, start, count) {
     const wrap = integer(cycle, 0, MAX_UINT32 + 1, `${field}.cycle`, `${label} 循环取值数`);
     const text = String(step ?? '').trim();
     const ipv4 = Number(config.addressFamily) === IPV4_SR_POLICY;
-    const max = key === 'endpoint' && !ipv4 ? (1n << 128n) - 1n : BigInt(MAX_UINT32);
+    const max = key === 'endpoint' && !ipv4 ? MAX_IPV6 : BigInt(MAX_UINT32);
     if (
         !['string', 'number'].includes(typeof step) ||
         (typeof step === 'number' && !Number.isSafeInteger(step)) ||
-        text.length > 39 ||
+        text.length > MAX_STEP_DIGITS ||
         !/^\d+$/.test(text) ||
         BigInt(text) < 1n ||
         BigInt(text) > max
@@ -147,12 +173,13 @@ function sequenceField(config, key, start, count) {
     if (key === 'endpoint') {
         if (ipv4) {
             // A large step may jump over 224/4 without generating a multicast endpoint.
-            const multicast = 224n << 24n;
+            const multicast = BigInt(MULTICAST_FIRST_OCTET) << IPV4_SHIFTS[0];
             const first =
                 start >= multicast ? start : start + ((multicast - start + increment - 1n) / increment) * increment;
-            if (first <= largest && first < 240n << 24n) invalid('count', 'Endpoint 递增进入 IPv4 组播地址范围');
+            if (first <= largest && first < BigInt(MULTICAST_END_OCTET) << IPV4_SHIFTS[0])
+                invalid('count', 'Endpoint 递增进入 IPv4 组播地址范围');
             if (largest === max) invalid('count', 'Endpoint 递增至广播地址');
-        } else if (largest >= 0xffn << 120n) invalid('count', 'Endpoint 递增进入 IPv6 组播地址范围');
+        } else if (largest >= IPV6_MULTICAST_START) invalid('count', 'Endpoint 递增进入 IPv6 组播地址范围');
     }
     return { start, step: increment, repeat: hold, cycle: wrap };
 }

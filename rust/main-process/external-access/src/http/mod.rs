@@ -5,7 +5,7 @@ use crate::{Settings, HOST};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
-    header::{CONTENT_LENGTH, CONTENT_TYPE, HOST as HOST_HEADER, ORIGIN},
+    header::{HeaderValue, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HOST as HOST_HEADER, ORIGIN},
     server::conn::http1,
     service::service_fn,
     Method, Request, Response, StatusCode,
@@ -15,6 +15,14 @@ use netnexus_core::{BmpQuery, BmpReader, Error};
 use serde_json::{json, Value};
 use std::{convert::Infallible, io, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::watch, task::JoinSet, time::timeout};
+
+const ROUTE_DETAIL_BODY_BYTES: usize = 512 * 1024;
+const REQUEST_BODY_BYTES: usize = 64 * 1024;
+const HTTP_PORT: u16 = 80;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_CONNECTIONS: usize = 64;
 
 type Reply = Response<Full<Bytes>>;
 
@@ -87,8 +95,8 @@ impl Endpoint {
         match self {
             Self::Query(
                 BmpQuery::RouteDetail | BmpQuery::InstanceRouteDetail | BmpQuery::PersistedRoutes,
-            ) => 512 * 1024,
-            _ => 64 * 1024,
+            ) => ROUTE_DETAIL_BODY_BYTES,
+            _ => REQUEST_BODY_BYTES,
         }
     }
 }
@@ -120,7 +128,7 @@ fn local(req: &Request<Incoming>, port: u16) -> bool {
     };
     let bound = host == format!("{HOST}:{port}")
         || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
-        || (port == 80 && (host == HOST || host.eq_ignore_ascii_case("localhost")));
+        || (port == HTTP_PORT && (host == HOST || host.eq_ignore_ascii_case("localhost")));
     bound
         && headers
             .get_all(ORIGIN)
@@ -129,8 +137,17 @@ fn local(req: &Request<Incoming>, port: u16) -> bool {
 }
 
 async fn read_body(req: Request<Incoming>, limit: usize) -> Result<Value, Reply> {
+    // An early rejection can leave unread bytes on the HTTP/1 stream. Tell
+    // clients not to return this connection to the pool for the next request.
+    let incomplete = |status, code, message| {
+        let mut reply = error(status, code, message);
+        reply
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+        reply
+    };
     let oversized = || {
-        error(
+        incomplete(
             StatusCode::PAYLOAD_TOO_LARGE,
             "REQUEST_TOO_LARGE",
             "请求体过大",
@@ -146,11 +163,11 @@ async fn read_body(req: Request<Incoming>, limit: usize) -> Result<Value, Reply>
         return Err(oversized());
     }
     let body = timeout(
-        Duration::from_secs(10),
+        QUERY_TIMEOUT,
         Limited::new(req.into_body(), limit).collect(),
     )
     .await
-    .map_err(|_| error(StatusCode::REQUEST_TIMEOUT, "REQUEST_TIMEOUT", "请求超时"))?
+    .map_err(|_| incomplete(StatusCode::REQUEST_TIMEOUT, "REQUEST_TIMEOUT", "请求超时"))?
     .map_err(|_| oversized())?
     .to_bytes();
     if body.iter().all(u8::is_ascii_whitespace) {
@@ -239,7 +256,7 @@ pub(super) async fn serve(
             biased;
             _ = stop.wait_for(|stopped| *stopped) => break,
             Some(_) = clients.join_next(), if !clients.is_empty() => (),
-            incoming = listener.accept(), if clients.len() < 64 => {
+            incoming = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                 let (stream, _) = incoming?;
                 let reader = reader.clone();
                 let settings = settings.clone();
@@ -252,8 +269,8 @@ pub(super) async fn serve(
                     // Bound idle headers and slow readers. All connections are owned by
                     // the listener so no old keep-alive can issue queries after a switch.
                     let mut builder = http1::Builder::new();
-                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(15));
-                    let _ = timeout(Duration::from_secs(120),
+                    builder.timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT);
+                    let _ = timeout(CONNECTION_TIMEOUT,
                         builder.serve_connection(TokioIo::new(stream), service)).await;
                 });
             }

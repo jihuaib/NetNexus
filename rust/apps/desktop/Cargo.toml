@@ -1,6 +1,6 @@
 [package]
 name = "netnexus-desktop"
-version = "0.1.0"
+version.workspace = true
 description = "NetNexus network toolkit"
 authors = ["jihuaibin <jihuaib@163.com>"]
 homepage = "https://jihuaib.github.io/NetNexus/"
@@ -16,12 +16,15 @@ anyhow = "1"
 base64 = "0.22"
 netnexus-api.workspace = true
 serde_json = "1"
-tauri = { version = "2.10", features = ["tray-icon"] }
+tauri = { version = "2.10", features = ["tray-icon", "devtools"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14"
 tempfile = "3"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["time", "sync", "process", "io-util", "rt"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 
 [features]
 default = ["custom-protocol"]

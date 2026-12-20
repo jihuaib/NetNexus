@@ -122,15 +122,14 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated } from 'vue';
-    import { notify } from '../../utils/notify';
+    import { useService } from '../../platform/services';
+    import { ref } from 'vue';
     import { RADIUS_EVENT_PAGE_ID, RADIUS_SUB_EVT_TYPES } from '../../const/radiusConst';
-    import EventBus from '../../utils/eventBus';
+    import { useListenerList } from '../../platform/listenerList';
 
     defineOptions({ name: 'RadiusSession' });
+    const { api } = useService('radius');
 
-    const loading = ref(false);
-    const sessionList = ref([]);
     const detailDrawerVisible = ref(false);
     const detailDrawerTitle = ref('');
     const selectedSession = ref(null);
@@ -177,43 +176,31 @@
         selectedSession.value = null;
     };
 
-    const loadSessionList = async () => {
-        try {
-            loading.value = true;
-            const result = await window.radiusApi.getSessionList();
-            if (result.status === 'success') {
-                sessionList.value = result.data || [];
-            } else {
-                notify.error(result.msg || '获取RADIUS会话列表失败');
-            }
-        } catch (error) {
-            notify.error('获取RADIUS会话列表失败: ' + error.message);
-        } finally {
-            loading.value = false;
-        }
-    };
-
     const handleRadiusEvent = respData => {
         if (respData.status !== 'success') {
             return;
         }
         const payload = respData.data;
         if (payload.type === RADIUS_SUB_EVT_TYPES.SESSION_UPDATED) {
-            sessionList.value = payload.data.sessions || [];
+            if (payload.data.sessions) sessionList.value = payload.data.sessions;
+            else return false;
         } else if (payload.type === RADIUS_SUB_EVT_TYPES.SERVER_STATUS && payload.data.status === 'stopped') {
             sessionList.value = [];
             closeDetailDrawer();
         }
     };
 
-    onActivated(async () => {
-        EventBus.on('radius:event', RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_SESSION, handleRadiusEvent);
-        await loadSessionList();
-    });
-
-    onDeactivated(() => {
-        EventBus.off('radius:event', RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_SESSION);
-    });
+    const {
+        rows: sessionList,
+        loading,
+        refresh: loadSessionList
+    } = useListenerList(
+        'radius',
+        RADIUS_EVENT_PAGE_ID.PAGE_ID_RADIUS_SESSION,
+        api.getSessionList,
+        handleRadiusEvent,
+        '获取会话列表失败'
+    );
 </script>
 
 <style scoped>

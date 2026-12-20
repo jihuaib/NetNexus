@@ -14,6 +14,12 @@ use std::{
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 use tokio::{sync::Mutex, task::spawn_blocking};
 
+const SAMPLE_SCHEMA_VERSION: u32 = 1;
+const MAX_LABEL_BYTES: usize = 128;
+const MILLIS_PER_SECOND: u64 = 1000;
+const PERCENT: f64 = 100.;
+const MILLIS_PER_PERCENT: f64 = MILLIS_PER_SECOND as f64 / PERCENT;
+
 const MIN_INTERVAL: Duration = Duration::from_millis(750);
 const MAX_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_WORKERS: usize = 256;
@@ -63,11 +69,11 @@ impl Sampler {
         for (pid, label) in workers.into_iter().take(MAX_WORKERS) {
             if pid != 0
                 && pid != host
-                && label.len() <= 128
+                && label.len() <= MAX_LABEL_BYTES
                 && !label.trim().is_empty()
                 && label
                     .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '+'))
             {
                 labels.insert(pid, label);
             }
@@ -145,7 +151,7 @@ impl State {
             }
             let memory = process.memory();
             let mut current = Counters {
-                started: process.start_time() * 1000,
+                started: process.start_time() * MILLIS_PER_SECOND,
                 cpu_ms: process.accumulated_cpu_time(),
                 peak: memory,
                 ..Default::default()
@@ -186,7 +192,7 @@ impl State {
         let free = system.available_memory().min(total);
         let used = total - free;
         let snapshot = json!({
-            "schemaVersion": 1,
+            "schemaVersion": SAMPLE_SCHEMA_VERSION,
             "sampledAt": sampled_at,
             "warmingUp": interval.is_none(),
             "app": {"name":"NetNexus","version":env!("CARGO_PKG_VERSION"),"pid":host},
@@ -199,11 +205,11 @@ impl State {
             "summary": {
                 "processCount": rows.len(), "totalCpuPercent": total_cpu,
                 "totalWorkingSetBytes": total_memory, "totalPeakWorkingSetBytes": total_peak,
-                "appMemoryPercent": total_memory as f64 * 100. / total as f64
+                "appMemoryPercent": total_memory as f64 * PERCENT / total as f64
             },
             "systemMemory": {
                 "totalBytes": total, "freeBytes": free, "usedBytes": used,
-                "usagePercent": used as f64 * 100. / total as f64,
+                "usagePercent": used as f64 * PERCENT / total as f64,
                 "swapTotalBytes": system.total_swap(), "swapFreeBytes": system.free_swap()
             },
             "processes": rows
@@ -219,17 +225,19 @@ impl State {
 }
 
 impl Counters {
-    fn rates(&self, previous: Option<&Self>, interval: Option<Duration>) -> (f64, Option<f64>) {
+    fn rates(&self, previous: Option<&Self>, interval: Option<Duration>) -> (f64, Option<i32>) {
         let Some((previous, interval)) = previous.zip(interval) else {
-            return (0., None);
+            return (0., self.wakeups.map(|_| 0));
         };
         // Accumulated CPU covers all threads. A multithreaded process can exceed 100%.
         let seconds = interval.as_secs_f64();
-        let cpu = self.cpu_ms.saturating_sub(previous.cpu_ms) as f64 / (10. * seconds);
-        let wakeups = self
-            .wakeups
-            .zip(previous.wakeups)
-            .map(|(now, old)| now.saturating_sub(old) as f64 / seconds);
+        let cpu =
+            self.cpu_ms.saturating_sub(previous.cpu_ms) as f64 / (MILLIS_PER_PERCENT * seconds);
+        // Match Chromium's integer events/second and initial zero on platforms that expose a counter.
+        let wakeups = self.wakeups.map(|now| match previous.wakeups {
+            Some(old) if old > 0 => (now.saturating_sub(old) as f64 / seconds).round() as i32,
+            _ => 0,
+        });
         (cpu, wakeups)
     }
 }

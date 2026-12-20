@@ -40,7 +40,15 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <nn-settings-section v-if="!session" title="日志" description="控制运行日志级别、单个文件大小和保留文件数量。">
+        <nn-settings-section
+            v-if="loggingState !== 'forbidden'"
+            title="日志"
+            :description="
+                session
+                    ? '日志级别在服务重启后恢复为关闭，文件大小和保留数量会保存。'
+                    : '控制运行日志级别、单个文件大小和保留文件数量。'
+            "
+        >
             <nn-settings-item
                 title="日志级别"
                 description="高频场景建议保持关闭或警告"
@@ -48,7 +56,12 @@
                 :actions-width="240"
             >
                 <template #actions>
-                    <nn-select v-model:value="settingsForm.logLevel" aria-label="日志级别" style="width: 100%">
+                    <nn-select
+                        v-model:value="settingsForm.logLevel"
+                        aria-label="日志级别"
+                        :disabled="!loggingReady"
+                        style="width: 100%"
+                    >
                         <nn-select-option value="off">关闭</nn-select-option>
                         <nn-select-option value="debug">debug</nn-select-option>
                         <nn-select-option value="info">info</nn-select-option>
@@ -68,6 +81,7 @@
                     <nn-input-number
                         id="general-log-max-size"
                         v-model:value="settingsForm.logMaxSizeMb"
+                        :disabled="!loggingReady"
                         :min="LOG_FILE_LIMITS.logMaxSizeMb.min"
                         :max="LOG_FILE_LIMITS.logMaxSizeMb.max"
                         :precision="0"
@@ -86,6 +100,7 @@
                     <nn-input-number
                         id="general-log-max-files"
                         v-model:value="settingsForm.logMaxFiles"
+                        :disabled="!loggingReady"
                         :min="LOG_FILE_LIMITS.logMaxFiles.min"
                         :max="LOG_FILE_LIMITS.logMaxFiles.max"
                         :precision="0"
@@ -95,14 +110,17 @@
             </nn-settings-item>
         </nn-settings-section>
 
-        <div v-if="!session" class="settings-page-actions">
-            <nn-button type="primary" @click="saveSettings">保存设置</nn-button>
+        <div v-if="loggingState !== 'forbidden'" class="settings-page-actions">
+            <nn-button v-if="loggingState === 'failed'" @click="loadLogging">重新加载日志设置</nn-button>
+            <nn-button v-else type="primary" :loading="!loggingReady" @click="saveSettings">
+                {{ session ? '保存日志设置' : '保存设置' }}
+            </nn-button>
         </div>
     </nn-settings>
 </template>
 
 <script setup>
-    import { inject, ref, onMounted } from 'vue';
+    import { computed, inject, ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_LOG_SETTINGS } from '../../const/toolsConst';
     import logSettings from '../../../shared/logSettings';
@@ -113,12 +131,26 @@
     const session = inject('rustSession', null);
     const { themePreset } = getThemeState();
     const savingTheme = ref(false);
+    const loggingState = ref('ready');
+    const loggingReady = computed(() => loggingState.value === 'ready');
     const { LOG_FILE_LIMITS, normalizeLogFileSettings } = logSettings;
     const themePresetOptions = APP_THEME_PRESET_OPTIONS;
     const settingsForm = ref({
         themePreset: normalizeThemePreset(themePreset.value, DEFAULT_THEME_PRESET),
         ...DEFAULT_LOG_SETTINGS
     });
+
+    const loadLogging = async () => {
+        if (!session || (!loggingReady.value && loggingState.value !== 'failed')) return;
+        loggingState.value = 'loading';
+        try {
+            Object.assign(settingsForm.value, await session.settings.getLogging());
+            loggingState.value = 'ready';
+        } catch (error) {
+            loggingState.value = error.status === 403 ? 'forbidden' : 'failed';
+            if (loggingState.value === 'failed') notify.error(error.message || '获取日志设置失败');
+        }
+    };
 
     // 获取设置
     const getSettings = async () => {
@@ -157,10 +189,9 @@
 
     // 保存设置
     const saveSettings = async () => {
-        if (session) return;
+        if (!loggingReady.value) return;
         try {
             const payload = JSON.parse(JSON.stringify(settingsForm.value));
-            payload.themePreset = normalizeThemePreset(payload.themePreset);
             for (const [key, { min, max }] of Object.entries(LOG_FILE_LIMITS)) {
                 if (!Number.isInteger(payload[key]) || payload[key] < min || payload[key] > max) {
                     notify.error(
@@ -169,6 +200,13 @@
                     return;
                 }
             }
+            if (session) {
+                loggingState.value = 'saving';
+                Object.assign(settingsForm.value, await session.settings.saveLogging(payload));
+                notify.success('日志设置已保存');
+                return;
+            }
+            payload.themePreset = normalizeThemePreset(payload.themePreset);
             const result = await window.commonApi.saveGeneralSettings(payload);
             if (result?.status && result.status !== 'success') {
                 throw new Error(result.message || '保存设置失败');
@@ -176,12 +214,20 @@
             setThemePreset(payload.themePreset);
             notify.success('设置已保存');
         } catch (error) {
+            if (session) {
+                if (error.status === 403) loggingState.value = 'forbidden';
+                notify.error(error.message || '保存日志设置失败');
+                return;
+            }
             console.error('保存设置失败', error);
             notify.error('保存设置失败');
+        } finally {
+            if (loggingState.value === 'saving') loggingState.value = 'ready';
         }
     };
 
-    if (!session) onMounted(getSettings);
+    onMounted(session ? loadLogging : getSettings);
+    defineExpose({ resumeBackgroundWork: loadLogging });
 </script>
 
 <style scoped>

@@ -4,6 +4,7 @@ mod worker;
 
 use netnexus_contracts::{process::KINDS, Kind};
 use netnexus_core::Runtime;
+use netnexus_log::Logger;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -15,8 +16,10 @@ pub(super) use worker::Worker;
 
 struct Instance {
     directory: PathBuf,
+    logger: Logger,
     syslog_loopback: bool,
     transfer_loopback: bool,
+    services_loopback: bool,
     stopping: AtomicBool,
     runtime: OnceLock<Weak<Runtime>>,
 }
@@ -43,11 +46,15 @@ impl Registry {
         directory: &Path,
         syslog_loopback: bool,
         transfer_loopback: bool,
+        services_loopback: bool,
+        logger: Logger,
     ) -> Self {
         let instance = Arc::new(Instance {
             directory: directory.to_owned(),
+            logger,
             syslog_loopback,
             transfer_loopback,
+            services_loopback,
             stopping: AtomicBool::new(false),
             runtime: OnceLock::new(),
         });
@@ -72,6 +79,14 @@ impl Registry {
         self.entries
             .iter()
             .filter_map(|w| Some((w.pid()?, w.kind.label())))
+            .collect()
+    }
+
+    pub(super) async fn sync_logging(&self) -> anyhow::Result<()> {
+        // One failed child must not cancel updates to the others.
+        futures_util::future::join_all(self.entries.iter().map(Worker::sync_logging))
+            .await
+            .into_iter()
             .collect()
     }
 

@@ -1,19 +1,33 @@
 const crypto = require('crypto');
 const logger = require('../log/logger');
 
+const { ObjectType } = require('net-snmp');
+const { SNMP_VERSION } = require('../const/snmpConst');
+
+const MAX_PORT = 65535;
+const REQUEST_ID_LIMIT = 0x7fffffff;
+const MAX_COMMUNITY_LENGTH = 255;
+const SNMP_TRAP_OID = '1.3.6.1.6.3.1.1.4.1.0';
+const TICKS_PER_SECOND = 100;
+const SECONDS_PER_MINUTE = 60;
+const SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE;
+const SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR;
+const BER_HEADER_BYTES = 2;
+const INTEGER_BYTES = 4;
+
 class SnmpUtils {
     /**
      * 生成SNMP请求ID
      */
     static generateRequestId() {
-        return Math.floor(Math.random() * 2147483647);
+        return Math.floor(Math.random() * REQUEST_ID_LIMIT);
     }
 
     /**
      * 验证SNMP版本
      */
     static validateSnmpVersion(version) {
-        const validVersions = ['v1', 'v2c', 'v3'];
+        const validVersions = Object.keys(SNMP_VERSION);
         return validVersions.includes(version);
     }
 
@@ -65,7 +79,7 @@ class SnmpUtils {
             '1.3.6.1.2.1.1.4.0': 'sysContact',
             '1.3.6.1.2.1.1.5.0': 'sysName',
             '1.3.6.1.2.1.1.6.0': 'sysLocation',
-            '1.3.6.1.6.3.1.1.4.1.0': 'snmpTrapOID'
+            [SNMP_TRAP_OID]: 'snmpTrapOID'
         };
 
         return oidNames[oid] || oid;
@@ -76,16 +90,16 @@ class SnmpUtils {
      */
     static parseSnmpType(typeTag) {
         const types = {
-            0x02: 'INTEGER',
-            0x04: 'OCTET STRING',
-            0x05: 'NULL',
-            0x06: 'OBJECT IDENTIFIER',
-            0x40: 'IpAddress',
-            0x41: 'Counter32',
-            0x42: 'Gauge32',
-            0x43: 'TimeTicks',
-            0x44: 'Opaque',
-            0x46: 'Counter64'
+            [ObjectType.Integer]: 'INTEGER',
+            [ObjectType.OctetString]: 'OCTET STRING',
+            [ObjectType.Null]: 'NULL',
+            [ObjectType.OID]: 'OBJECT IDENTIFIER',
+            [ObjectType.IpAddress]: 'IpAddress',
+            [ObjectType.Counter32]: 'Counter32',
+            [ObjectType.Gauge32]: 'Gauge32',
+            [ObjectType.TimeTicks]: 'TimeTicks',
+            [ObjectType.Opaque]: 'Opaque',
+            [ObjectType.Counter64]: 'Counter64'
         };
 
         return types[typeTag] || 'Unknown';
@@ -104,11 +118,11 @@ class SnmpUtils {
 
                 case 'TimeTicks': {
                     const ticks = parseInt(value);
-                    const seconds = Math.floor(ticks / 100);
-                    const days = Math.floor(seconds / 86400);
-                    const hours = Math.floor((seconds % 86400) / 3600);
-                    const minutes = Math.floor((seconds % 3600) / 60);
-                    const secs = seconds % 60;
+                    const seconds = Math.floor(ticks / TICKS_PER_SECOND);
+                    const days = Math.floor(seconds / SECONDS_PER_DAY);
+                    const hours = Math.floor((seconds % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
+                    const minutes = Math.floor((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
+                    const secs = seconds % SECONDS_PER_MINUTE;
 
                     if (days > 0) {
                         return `${days}d ${hours}h ${minutes}m ${secs}s`;
@@ -178,17 +192,17 @@ class SnmpUtils {
      */
     static validatePort(port) {
         const portNum = parseInt(port);
-        return portNum >= 1 && portNum <= 65535;
+        return portNum >= 1 && portNum <= MAX_PORT;
     }
 
     /**
      * 创建简单的ASN.1 BER编码器（用于测试）
      */
     static encodeAsn1Integer(value) {
-        const buffer = Buffer.alloc(6);
-        buffer[0] = 0x02; // INTEGER tag
-        buffer[1] = 0x04; // length
-        buffer.writeInt32BE(value, 2);
+        const buffer = Buffer.alloc(BER_HEADER_BYTES + INTEGER_BYTES);
+        buffer[0] = ObjectType.Integer; // INTEGER tag
+        buffer[1] = INTEGER_BYTES; // length
+        buffer.writeInt32BE(value, BER_HEADER_BYTES);
         return buffer;
     }
 
@@ -196,18 +210,18 @@ class SnmpUtils {
      * 解析ASN.1 BER编码的整数（简化版）
      */
     static decodeAsn1Integer(buffer, offset = 0) {
-        if (buffer[offset] !== 0x02) {
+        if (buffer[offset] !== ObjectType.Integer) {
             throw new Error('不是INTEGER类型');
         }
 
         const length = buffer[offset + 1];
-        if (length > 4) {
+        if (length > INTEGER_BYTES) {
             throw new Error('INTEGER长度超出范围');
         }
 
         let value = 0;
         for (let i = 0; i < length; i++) {
-            value = (value << 8) + buffer[offset + 2 + i];
+            value = (value << 8) + buffer[offset + BER_HEADER_BYTES + i];
         }
 
         return value;
@@ -273,7 +287,7 @@ class SnmpUtils {
         }
 
         // Community字符串长度限制
-        if (community.length > 255) {
+        if (community.length > MAX_COMMUNITY_LENGTH) {
             return false;
         }
 
@@ -296,3 +310,5 @@ class SnmpUtils {
 }
 
 module.exports = SnmpUtils;
+module.exports.SNMP_TRAP_OID = SNMP_TRAP_OID;
+module.exports.MAX_PORT = MAX_PORT;

@@ -1,0 +1,30 @@
+{
+    "BGP_AFI_TYPE": {
+        "AFI_IPV4": 1,
+        "AFI_IPV6": 2,
+        "AFI_L2VPN": 25,
+        "AFI_BGP_LS": 16388,
+        "AFI_OPAQUE": 16397
+    },
+    "BGP_SAFI_TYPE": {
+        "SAFI_UNICAST": 1,
+        "SAFI_MULTICAST": 2,
+        "SAFI_LABEL_UNICAST": 4,
+        "SAFI_MVPN": 5,
+        "SAFI_ENCAP": 7,
+        "SAFI_VPLS": 65,
+        "SAFI_MDT": 66,
+        "SAFI_EVPN": 70,
+        "SAFI_BGP_LS": 71,
+        "SAFI_BGP_LS_VPN": 72,
+        "SAFI_SR_POLICY": 73,
+        "SAFI_UNREACHABILITY": 81,
+        "SAFI_MUP": 85,
+        "SAFI_VPN": 128,
+        "SAFI_VPN_MULTICAST": 129,
+        "SAFI_RTC": 132,
+        "SAFI_FLOW_SPEC": 133,
+        "SAFI_VPN_FLOW_SPEC": 134,
+        "SAFI_QP": 241
+    }
+}

@@ -1,5 +1,8 @@
 import { createRoutingApi } from './routing';
 
+const FIRST_PAGE = 1;
+const DEFAULT_ROUTE_PAGE_SIZE = 25;
+
 const families = [
     'Vpnv4',
     'Vpnv6',
@@ -43,13 +46,22 @@ export function createBgpApi(request) {
         withdrawRouteGroup: group => post('/groups/withdraw', group),
         // The editable workspace owns only locally originated routes. Received paths can
         // have exactly the same NLRI and path ID, and require an explicit peer selection.
-        getRoutes: (addressFamily, page = 1, pageSize = 25, options = {}) =>
+        getRoutes: (addressFamily, page = FIRST_PAGE, pageSize = DEFAULT_ROUTE_PAGE_SIZE, options = {}) =>
             post('/routes/query', { addressFamily, page, pageSize, options: { peerIp: '', ...options } }),
         getRouteDetail: (addressFamily, route) =>
             post('/routes/detail', { addressFamily, route: { peerIp: '', ...route } }),
         deleteAllRoutesByFamily: (addressFamily, options = {}) => post('/routes/clear', { addressFamily, options }),
         getDefaultMrtFiles: () => request('/bgp/mrt/samples'),
-        importRouteViewsData: (file, limit, addressFamily) => post('/mrt/import', { file, limit, addressFamily }),
+        importRouteViewsData(file, limit, addressFamily) {
+            if (typeof Blob !== 'undefined' && file instanceof Blob) {
+                const query = new URLSearchParams({ addressFamily });
+                if (limit !== undefined && limit !== null) query.set('limit', limit);
+                return request('/bgp/mrt/stream?' + query, 'POST', file, {
+                    'Content-Type': 'application/octet-stream'
+                });
+            }
+            return post('/mrt/import', { file, limit, addressFamily });
+        },
         exportMrt: options => post('/mrt/export', options)
     });
     return bgp;

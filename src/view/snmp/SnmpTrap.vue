@@ -95,7 +95,12 @@
                     </template>
                     <template v-else-if="column.key === 'action'">
                         <nn-space>
-                            <nn-button type="link" size="small" @click="showTrapDetail(record)">
+                            <nn-button
+                                type="link"
+                                size="small"
+                                :loading="pendingDetail?.id === record.id"
+                                @click="showTrapDetail(record)"
+                            >
                                 <template #icon><EyeOutlined /></template>
                                 详情
                             </nn-button>
@@ -195,7 +200,18 @@
 </template>
 
 <script setup>
-    import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
+    import { useSnmp } from '../../platform/snmp';
+    import {
+        computed,
+        onActivated,
+        onBeforeUnmount,
+        onDeactivated,
+        onMounted,
+        reactive,
+        ref,
+        shallowRef,
+        watch
+    } from 'vue';
     import { notify } from '../../utils/notify';
     import { DeleteOutlined, EyeOutlined } from 'netnexus-ui/icons';
 
@@ -204,6 +220,8 @@
     import EventBus from '../../utils/eventBus';
     import { useSnmpRuntime } from './useSnmpRuntime';
 
+    const { snmpApi } = useSnmp();
+
     defineOptions({ name: 'SnmpTrap' });
 
     const loading = ref(false);
@@ -211,6 +229,7 @@
     const detailModalVisible = ref(false);
     const detailTabKey = ref('basic');
     const selectedTrap = ref(null);
+    const pendingDetail = shallowRef(null);
     const traps = ref([]);
     const snmpRuntime = useSnmpRuntime();
     const runtimeReady = computed(() => snmpRuntime.ready);
@@ -220,6 +239,8 @@
     let lastTrapListRefreshAt = 0;
     let pendingTrapListRefresh = false;
     let trapListRequestRevision = 0;
+    let pendingClear = null;
+    const resyncRevision = ref(0);
 
     const isCurrentRuntime = runtimeRevision => snmpRuntime.ready && runtimeRevision === snmpRuntime.runtimeRevision;
 
@@ -479,6 +500,10 @@
     };
 
     const resetTrapPage = () => {
+        trapListRequestRevision += 1;
+        trapListLoading = false;
+        loading.value = false;
+        clearScheduledTrapRefresh();
         setTrapPage({
             list: [],
             page: 1,
@@ -491,14 +516,12 @@
         });
         detailModalVisible.value = false;
         selectedTrap.value = null;
+        pendingDetail.value = null;
     };
 
     const clearRuntimeDataset = () => {
-        trapListRequestRevision += 1;
-        trapListLoading = false;
-        loading.value = false;
+        pendingClear = null;
         clearLoading.value = false;
-        clearScheduledTrapRefresh();
         resetTrapPage();
     };
 
@@ -529,10 +552,11 @@
             resetTrapPage();
             return;
         }
-        if (trapListLoading) {
+        if (trapListLoading && !showLoading) {
             pendingTrapListRefresh = true;
             return;
         }
+        if (showLoading) clearScheduledTrapRefresh();
 
         const requestRevision = ++trapListRequestRevision;
         const runtimeRevision = snmpRuntime.runtimeRevision;
@@ -542,7 +566,7 @@
                 loading.value = true;
             }
 
-            const result = await window.snmpApi.getTrapList(buildTrapListQuery());
+            const result = await snmpApi.getTrapList(buildTrapListQuery());
             if (requestRevision !== trapListRequestRevision || !isCurrentRuntime(runtimeRevision)) return;
             if (result.status === 'success') {
                 setTrapPage(normalizeTrapListPayload(result.data));
@@ -566,23 +590,27 @@
     };
 
     const clearHistory = async () => {
-        if (!runtimeReady.value) return;
-        const runtimeRevision = snmpRuntime.runtimeRevision;
+        if (!runtimeReady.value || pendingClear) return;
+        const request = { confirmed: false };
+        pendingClear = request;
         try {
             clearLoading.value = true;
-            const result = await window.snmpApi.clearTrapHistory();
-            if (!isCurrentRuntime(runtimeRevision)) return;
+            const result = await snmpApi.clearTrapHistory();
+            if (pendingClear !== request) return;
             if (result.status === 'success') {
-                clearScheduledTrapRefresh();
-                resetTrapPage();
+                // The event may already have cleared the page and newer Traps may have arrived.
+                if (!request.confirmed) resetTrapPage();
                 notify.success(result.msg || '历史记录清空成功');
             } else {
                 notify.error(result.msg || '清空失败');
             }
         } catch (error) {
-            if (isCurrentRuntime(runtimeRevision)) notify.error('清空失败: ' + error.message);
+            if (pendingClear === request) notify.error('清空失败: ' + error.message);
         } finally {
-            if (isCurrentRuntime(runtimeRevision)) clearLoading.value = false;
+            if (pendingClear === request) {
+                pendingClear = null;
+                clearLoading.value = false;
+            }
         }
     };
 
@@ -596,8 +624,26 @@
         loadTrapList();
     };
 
-    const showTrapDetail = trap => {
-        selectedTrap.value = trap;
+    const showTrapDetail = async trap => {
+        let detail = trap;
+        // Electron already supplies full rows. The Rust monitor fetches bindings
+        // with the current MIB, even if no new traps arrived after a recompile.
+        if (snmpApi.getTrapDetail) {
+            const request = { id: trap.id };
+            pendingDetail.value = request;
+            const result = await snmpApi.getTrapDetail(request.id);
+            // A later click, clearing the history or leaving the monitor invalidates this reply.
+            if (pendingDetail.value !== request) return;
+            pendingDetail.value = null;
+            if (result.status !== 'success') {
+                notify.error(result.msg || '获取 Trap 详情失败');
+                return;
+            }
+            detail = result.data;
+            const current = traps.value.find(row => row.id === request.id);
+            if (current) current.trapName = detail.trapName;
+        }
+        selectedTrap.value = detail;
         detailTabKey.value = 'basic';
         detailModalVisible.value = true;
     };
@@ -619,10 +665,7 @@
             ) {
                 scheduleTrapListRefresh();
             } else if (type === SNMP_SUB_EVT_TYPES.HISTORY_CLEARED) {
-                clearScheduledTrapRefresh();
-                resetTrapPage();
-            } else if (type === SNMP_SUB_EVT_TYPES.SERVER_STATUS && payload.data?.status === 'stopped') {
-                clearScheduledTrapRefresh();
+                if (pendingClear) pendingClear.confirmed = true;
                 resetTrapPage();
             }
         }
@@ -636,6 +679,9 @@
         }
         pageActive = true;
         EventBus.on('snmp:event', SNMP_EVENT_PAGE_ID.PAGE_ID_SNMP_TRAP, handleSnmpEvent);
+        EventBus.on('snmp:resync', SNMP_EVENT_PAGE_ID.PAGE_ID_SNMP_TRAP, () => {
+            resyncRevision.value++;
+        });
         if (runtimeReady.value) await loadTrapList();
     };
 
@@ -644,14 +690,18 @@
             return;
         }
         pageActive = false;
-        clearScheduledTrapRefresh();
+        clearRuntimeDataset();
         EventBus.off('snmp:event', SNMP_EVENT_PAGE_ID.PAGE_ID_SNMP_TRAP);
+        EventBus.off('snmp:resync', SNMP_EVENT_PAGE_ID.PAGE_ID_SNMP_TRAP);
     };
 
     watch(
-        () => snmpRuntime.runtimeRevision,
-        () => {
+        [() => snmpRuntime.runtimeRevision, () => snmpRuntime.trapRevision, resyncRevision],
+        ([runtime, listener], [oldRuntime, oldListener]) => {
+            // Stopping the listener retains history. A new listener starts with an empty history.
+            const page = runtime === oldRuntime && listener === oldListener ? pagination.current : 1;
             clearRuntimeDataset();
+            pagination.current = page;
             if (runtimeReady.value && pageActive) void loadTrapList();
         }
     );
@@ -659,10 +709,7 @@
     onMounted(activatePage);
     onActivated(activatePage);
     onDeactivated(deactivatePage);
-    onBeforeUnmount(() => {
-        deactivatePage();
-        clearRuntimeDataset();
-    });
+    onBeforeUnmount(deactivatePage);
 </script>
 
 <style scoped>

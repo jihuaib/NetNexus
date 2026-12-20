@@ -198,11 +198,14 @@
 </template>
 
 <script setup>
+    import { useSnmp } from '../../platform/snmp';
     import { computed, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
     import { DEFAULT_VALUES } from '../../const/snmpConst';
     import { ReloadOutlined, SendOutlined } from 'netnexus-ui/icons';
     import { notify } from '../../utils/notify';
     import { usePaneResize } from '../yang/usePaneResize';
+
+    const { snmpApi, savedCredentials } = useSnmp();
 
     defineOptions({ name: 'SnmpMibOperations' });
 
@@ -426,13 +429,15 @@
         const requestRevision = ++configRequestRevision;
         const runtimeRevision = props.runtimeRevision;
         try {
-            const response = await window.snmpApi.getSnmpConfig();
+            const response = await snmpApi.getSnmpConfig();
             if (requestRevision !== configRequestRevision || !isCurrentRuntime(runtimeRevision)) return false;
             const next = response?.status === 'success' && response.data ? response.data : {};
             const versions = Array.isArray(next.supportedVersions) ? next.supportedVersions : [];
             config.targetHost = next.targetHost || DEFAULT_VALUES.DEFAULT_SNMP_TARGET_HOST;
             config.targetPort = next.queryPort || DEFAULT_VALUES.DEFAULT_SNMP_QUERY_PORT;
-            config.community = next.community || DEFAULT_VALUES.DEFAULT_COMMUNITY;
+            config.community = savedCredentials.value.includes('community')
+                ? '••••••••'
+                : next.community || DEFAULT_VALUES.DEFAULT_COMMUNITY;
             config.version = versions.length
                 ? ['v1', 'v2c'].includes(versions[0])
                     ? versions[0]
@@ -497,18 +502,18 @@
             }
             let data;
             if (activeOperation.value === 'get') {
-                data = ensureSuccessfulResponse(await window.snmpApi.sendGetRequest({ oid }));
+                data = ensureSuccessfulResponse(await snmpApi.sendGetRequest({ oid }));
                 const row = normalizeVarbind(unwrapVarbind(data));
                 if (requestRevision !== executionRevision || !isCurrentRuntime(runtimeRevision)) return;
                 varbindResult.value = row || { oid };
             } else if (activeOperation.value === 'getNext') {
-                data = ensureSuccessfulResponse(await window.snmpApi.sendGetNextRequest({ oid }));
+                data = ensureSuccessfulResponse(await snmpApi.sendGetNextRequest({ oid }));
                 const row = normalizeVarbind(unwrapVarbind(data));
                 if (requestRevision !== executionRevision || !isCurrentRuntime(runtimeRevision)) return;
                 varbindResult.value = row || { oid };
             } else if (activeOperation.value === 'walk') {
                 data = ensureSuccessfulResponse(
-                    await window.snmpApi.sendWalkRequest({
+                    await snmpApi.sendWalkRequest({
                         oid,
                         limit: Number(form.limit) || 100,
                         maxRepetitions: Number(form.maxRepetitions) || 20
@@ -520,7 +525,7 @@
                 walkMeta.value = data && typeof data === 'object' && !Array.isArray(data) ? data : { rows };
             } else if (activeOperation.value === 'set') {
                 data = ensureSuccessfulResponse(
-                    await window.snmpApi.sendSetRequest({
+                    await snmpApi.sendSetRequest({
                         oid,
                         type: form.type,
                         value: form.value
@@ -555,7 +560,7 @@
                 return;
             }
             const data = ensureSuccessfulResponse(
-                await window.snmpApi.listOidInstances({
+                await snmpApi.listOidInstances({
                     oid: targetNode.value.oid,
                     limit: 100
                 })

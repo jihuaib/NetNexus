@@ -1,3 +1,7 @@
+const JSON_INDENT_SPACES = 2;
+const MAX_COLUMN_WIDTH = 80;
+const ELLIPSIS = '...';
+
 function formatDate(value) {
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) {
@@ -21,7 +25,7 @@ function formatPrefix(row) {
 }
 
 function formatJson(value) {
-    return `${JSON.stringify(value, null, 2)}\r\n`;
+    return `${JSON.stringify(value, null, JSON_INDENT_SPACES)}\r\n`;
 }
 
 function formatIndexedTable(rows, columns, options = {}) {
@@ -44,7 +48,7 @@ function formatTable(rows, columns) {
         columns.map(column => stringifyCell(column.formatter ? column.formatter(row) : row[column.key]))
     );
     const widths = columns.map((column, index) =>
-        Math.min(80, Math.max(String(column.title).length, ...renderedRows.map(row => row[index].length)))
+        Math.min(MAX_COLUMN_WIDTH, Math.max(String(column.title).length, ...renderedRows.map(row => row[index].length)))
     );
     const header = columns.map((column, index) => padCell(column.title, widths[index])).join('  ');
     const separator = widths.map(width => '-'.repeat(width)).join('  ');
@@ -74,10 +78,10 @@ function truncateCell(value, width) {
     if (value.length <= width) {
         return value;
     }
-    if (width <= 3) {
+    if (width <= ELLIPSIS.length) {
         return value.slice(0, width);
     }
-    return `${value.slice(0, width - 3)}...`;
+    return `${value.slice(0, width - ELLIPSIS.length)}${ELLIPSIS}`;
 }
 
 function padCell(value, width, truncate = true) {

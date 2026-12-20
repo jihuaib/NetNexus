@@ -3,6 +3,24 @@ export function createTools(request) {
     const revisions = new Map();
     const post = (path, input) => request('/tools/' + path, 'POST', input);
 
+    // A settings dialog and the settings route can share the same desktop session.
+    let wiresharkPending;
+    async function requestWireshark(method, suffix = '') {
+        if (wiresharkPending) {
+            if (method === 'GET') return wiresharkPending;
+            throw new Error('请等待当前 Wireshark 操作完成');
+        }
+        try {
+            wiresharkPending = request('/desktop/wireshark' + suffix, method).catch(error => {
+                if (error.name === 'AbortError') throw new Error('Wireshark 操作超时，请刷新状态后重试');
+                throw error;
+            });
+            return await wiresharkPending;
+        } finally {
+            wiresharkPending = null;
+        }
+    }
+
     function document(name) {
         const path = '/tools/' + name;
         async function update(method, input) {
@@ -50,6 +68,12 @@ export function createTools(request) {
             createVlanInterface: input => post('vlans', input),
             deleteVlanInterface: input => request('/tools/vlans', 'DELETE', input)
         },
-        settings: { getToolsSettings: settings.load, saveToolsSettings: settings.save }
+        settings: { getToolsSettings: settings.load, saveToolsSettings: settings.save },
+        wireshark: {
+            getWiresharkBmpPluginStatus: () => requestWireshark('GET'),
+            installWiresharkBmpPlugin: () => requestWireshark('PUT'),
+            uninstallWiresharkBmpPlugin: () => requestWireshark('DELETE'),
+            openWiresharkPluginDirectory: () => requestWireshark('POST', '/directory')
+        }
     };
 }

@@ -230,6 +230,7 @@
 </template>
 
 <script setup>
+    import { useSnmp } from '../../platform/snmp';
     import {
         computed,
         nextTick,
@@ -262,6 +263,8 @@
     import { usePaneResize } from '../yang/usePaneResize';
     import SnmpMibOperations from './SnmpMibOperations.vue';
     import { useSnmpRuntime } from './useSnmpRuntime';
+
+    const { snmpApi, windowApi, mibRevision } = useSnmp();
 
     defineOptions({ name: 'SnmpMibWorkspace' });
 
@@ -345,7 +348,7 @@
     const workspaceLayoutStyle = computed(() =>
         treePaneWidth.value > 0 ? { '--mib-tree-pane-width': `${treePaneWidth.value}px` } : undefined
     );
-    const canOpenMonitorWindow = computed(() => typeof window.windowApi?.openMonitor === 'function');
+    const canOpenMonitorWindow = computed(() => typeof windowApi?.openMonitor === 'function');
 
     const openMonitorWindow = async () => {
         if (!runtimeReady.value || !canOpenMonitorWindow.value || monitorOpening.value) {
@@ -355,7 +358,7 @@
         const runtimeRevision = snmpRuntime.runtimeRevision;
         monitorOpening.value = true;
         try {
-            const result = await window.windowApi.openMonitor('snmp-trap');
+            const result = await windowApi.openMonitor('snmp-trap');
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result?.status !== 'success') {
                 notify.error(result?.msg || '打开 Trap 监控窗口失败');
@@ -470,7 +473,7 @@
             targetNode.loading = true;
             refreshTreeData();
             try {
-                const result = await window.snmpApi.getMibTreeChildren(key);
+                const result = await snmpApi.getMibTreeChildren(key);
                 if (requestedTreeRevision !== treeDataRevision || !isCurrentRuntime(runtimeRevision)) return [];
                 if (result.status !== 'success') {
                     notify.error(result.msg || '获取 MIB 树节点失败');
@@ -583,7 +586,7 @@
         currentPromise = (async () => {
             loading.value = true;
             try {
-                const result = await window.snmpApi.getMibStatus();
+                const result = await snmpApi.getMibStatus();
                 if (requestRevision !== statusRequestRevision || !isCurrentRuntime(runtimeRevision)) return;
                 if (result.status !== 'success') {
                     notify.error(result.msg || '获取 MIB 工作区失败');
@@ -695,7 +698,7 @@
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
             oidTranslateLoading.value = true;
-            const result = await window.snmpApi.translateOid(oid);
+            const result = await snmpApi.translateOid(oid);
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || 'OID 定位失败');
@@ -805,6 +808,15 @@
             if (runtimeReady.value && pageActive) void loadMibStatus();
         }
     );
+
+    if (mibRevision) {
+        watch(mibRevision, () => {
+            statusLoaded = false;
+            statusRequestRevision += 1;
+            statusLoadPromise = null;
+            if (runtimeReady.value && pageActive) void loadMibStatus();
+        });
+    }
 
     onMounted(activatePage);
     onActivated(activatePage);

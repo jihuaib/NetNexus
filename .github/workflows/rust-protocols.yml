@@ -1,0 +1,35 @@
+name: Rust protocol regressions
+
+on:
+    pull_request:
+    push:
+        branches: [main, master, feat/rust-m1-desktop]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    browser:
+        name: Rust server, Chromium and GoBGP
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: '16.20.2'
+                  cache: npm
+            - uses: actions/setup-go@v5
+              with:
+                  go-version-file: scripts/e2e-support/gobgp/go.mod
+                  cache-dependency-path: scripts/e2e-support/gobgp/go.sum
+            - run: rustup update stable --no-self-update && rustup default stable
+            - run: npm ci --ignore-scripts
+            - run: npx playwright install --with-deps chromium
+            - run: npm run test:rust-e2e
+            - run: npm run test:rust-interop
+            - run: node scripts/run-rust.js cargo build --locked --manifest-path rust/Cargo.toml -p netnexus-api --example ci_desktop
+            - run: node node_modules/@playwright/test/cli.js test --config scripts/rust-desktop/playwright.config.js
+            - run: node node_modules/@playwright/test/cli.js test --config scripts/rust-powershell/playwright.config.js
+            - run: npm run audit:rust-ci

@@ -7,9 +7,13 @@ use serde_json::{json, Value};
 use std::{collections::VecDeque, net::SocketAddr, sync::Arc};
 use tokio::sync::{broadcast, Mutex};
 
+const FIRST_PAGE: usize = 1;
+const DEFAULT_PAGE_SIZE: usize = 20;
+const MAX_PAGE_SIZE: usize = 100;
+const SUMMARY_CHARS: usize = 160;
+const ELLIPSIS: &str = "...";
+const PREVIEW_BYTES: usize = 256;
 const HISTORY_LIMIT: usize = 500;
-const MESSAGE_RECEIVED: u8 = 1;
-const HISTORY_CLEARED: u8 = 3;
 
 // Keep one bounded packet copy. Only detail requests need the raw body
 // and structured data.
@@ -33,20 +37,21 @@ fn summarize(input: &str) -> String {
         }
         summary.push(c);
         space = false;
-        if summary.len() > 160 * 4 {
+        if summary.len() > SUMMARY_CHARS * char::MAX.len_utf8() {
             break;
         }
     }
-    if summary.chars().count() > 160 {
-        summary.truncate(summary.char_indices().nth(157).unwrap().0);
-        summary.push_str("...");
+    if summary.chars().count() > SUMMARY_CHARS {
+        let keep = SUMMARY_CHARS - ELLIPSIS.chars().count();
+        summary.truncate(summary.char_indices().nth(keep).unwrap().0);
+        summary.push_str(ELLIPSIS);
     }
     summary
 }
 
 fn preview(field: &str) -> &str {
     // A malformed header may contain a token as long as the whole packet.
-    &field[..field.floor_char_boundary(256)]
+    &field[..field.floor_char_boundary(PREVIEW_BYTES)]
 }
 
 impl Entry {
@@ -161,9 +166,9 @@ impl History {
                 .filter(|&n| n > 0)
                 .unwrap_or(fallback)
         };
-        let page = positive(&query["page"], 1);
-        let size = positive(&query["pageSize"], 20).min(100);
-        let start = (page - 1).saturating_mul(size);
+        let page = positive(&query["page"], FIRST_PAGE);
+        let size = positive(&query["pageSize"], DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
+        let start = (page - FIRST_PAGE).saturating_mul(size);
         let rows: Vec<_> = self
             .entries
             .iter()
@@ -206,7 +211,7 @@ impl Sink {
         history.entries.push_front(row);
         if self.events.receiver_count() > 0 {
             let _ = self.events.send(json!({
-                "type": MESSAGE_RECEIVED, "data": history.entries[0].summary, "stats": history.stats()
+                "type": crate::event::MESSAGE_RECEIVED, "data": history.entries[0].summary, "stats": history.stats()
             }));
         }
     }
@@ -214,9 +219,9 @@ impl Sink {
     pub async fn clear(&self) {
         let mut history = self.history.lock().await;
         history.clear();
-        let _ = self
-            .events
-            .send(json!({"type": HISTORY_CLEARED, "data": null, "stats": history.stats()}));
+        let _ = self.events.send(
+            json!({"type": crate::event::HISTORY_CLEARED, "data": null, "stats": history.stats()}),
+        );
     }
 }
 

@@ -6,6 +6,8 @@ const BgpRouteSqliteStore = require('../../../worker/bgp/bgpRouteSqliteStore');
 const { getAfiAndSafi } = require('../bgpUtils');
 const { createMrtEncoder } = require('./bgpMrtEncoder');
 
+// An unsigned 32-bit sequence starts at zero.
+const MAX_MRT_RECORDS = 2 ** 32;
 const MRT_FAMILIES = new Set([
     BgpConst.BGP_ADDR_FAMILY.IPV4_UNC,
     BgpConst.BGP_ADDR_FAMILY.IPV6_UNC,
@@ -36,7 +38,7 @@ function openSnapshot(options) {
             groupName = group.groupName;
         } else routeCount = store.getRouteCount(instanceKey);
         if (!routeCount) throw new Error('没有可导出的已生成路由');
-        if (!Number.isSafeInteger(routeCount) || routeCount > 0x100000000)
+        if (!Number.isSafeInteger(routeCount) || routeCount > MAX_MRT_RECORDS)
             throw new Error('导出路由数超出 MRT 序列号范围');
         return {
             store,

@@ -1,26 +1,36 @@
+const { MAX_AFI, MAX_SAFI } = require('../../utils/bgp/bgpWire');
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = require('../../../shared/bgpAddressFamilies.json');
+
+const PARTITION_SCOPE_STRIDE = 100;
+
 const BMP_ROUTE_SCOPE_KINDS = Object.freeze({
     PEER: 'peer',
     LOC_RIB: 'loc-rib'
 });
 
+// Family IDs are stable storage identifiers, independent of the wire AFI/SAFI.
+function routeFamily(familyId, familyKey, token, afi, safi) {
+    return Object.freeze({ familyId, familyKey, token, afi, safi });
+}
+
 const BMP_ROUTE_FAMILIES = Object.freeze([
-    Object.freeze({ familyId: 1, familyKey: 'ipv4-unicast', token: 'ipv4_unicast', afi: 1, safi: 1 }),
-    Object.freeze({ familyId: 2, familyKey: 'ipv6-unicast', token: 'ipv6_unicast', afi: 2, safi: 1 }),
-    Object.freeze({ familyId: 3, familyKey: 'ipv4-multicast', token: 'ipv4_multicast', afi: 1, safi: 2 }),
-    Object.freeze({ familyId: 4, familyKey: 'ipv6-multicast', token: 'ipv6_multicast', afi: 2, safi: 2 }),
-    Object.freeze({ familyId: 5, familyKey: 'ipv4-labeled-unicast', token: 'ipv4_labeled_unicast', afi: 1, safi: 4 }),
-    Object.freeze({ familyId: 6, familyKey: 'ipv6-labeled-unicast', token: 'ipv6_labeled_unicast', afi: 2, safi: 4 }),
-    Object.freeze({ familyId: 7, familyKey: 'ipv4-mvpn', token: 'ipv4_mvpn', afi: 1, safi: 5 }),
-    Object.freeze({ familyId: 8, familyKey: 'ipv6-mvpn', token: 'ipv6_mvpn', afi: 2, safi: 5 }),
-    Object.freeze({ familyId: 9, familyKey: 'l2vpn-evpn', token: 'l2vpn_evpn', afi: 25, safi: 70 }),
-    Object.freeze({ familyId: 10, familyKey: 'vpnv4', token: 'vpnv4', afi: 1, safi: 128 }),
-    Object.freeze({ familyId: 11, familyKey: 'vpnv6', token: 'vpnv6', afi: 2, safi: 128 }),
-    Object.freeze({ familyId: 12, familyKey: 'ipv4-flowspec', token: 'ipv4_flowspec', afi: 1, safi: 133 }),
-    Object.freeze({ familyId: 13, familyKey: 'ipv6-flowspec', token: 'ipv6_flowspec', afi: 2, safi: 133 }),
-    Object.freeze({ familyId: 14, familyKey: 'ipv4-qp', token: 'ipv4_qp', afi: 1, safi: 241 }),
-    Object.freeze({ familyId: 15, familyKey: 'ipv6-qp', token: 'ipv6_qp', afi: 2, safi: 241 }),
-    Object.freeze({ familyId: 16, familyKey: 'bgp-ls', token: 'bgp_ls', afi: 16388, safi: 71 }),
-    Object.freeze({ familyId: 17, familyKey: 'bgp-ls-vpn', token: 'bgp_ls_vpn', afi: 16388, safi: 72 }),
+    routeFamily(1, 'ipv4-unicast', 'ipv4_unicast', AFI.AFI_IPV4, SAFI.SAFI_UNICAST),
+    routeFamily(2, 'ipv6-unicast', 'ipv6_unicast', AFI.AFI_IPV6, SAFI.SAFI_UNICAST),
+    routeFamily(3, 'ipv4-multicast', 'ipv4_multicast', AFI.AFI_IPV4, SAFI.SAFI_MULTICAST),
+    routeFamily(4, 'ipv6-multicast', 'ipv6_multicast', AFI.AFI_IPV6, SAFI.SAFI_MULTICAST),
+    routeFamily(5, 'ipv4-labeled-unicast', 'ipv4_labeled_unicast', AFI.AFI_IPV4, SAFI.SAFI_LABEL_UNICAST),
+    routeFamily(6, 'ipv6-labeled-unicast', 'ipv6_labeled_unicast', AFI.AFI_IPV6, SAFI.SAFI_LABEL_UNICAST),
+    routeFamily(7, 'ipv4-mvpn', 'ipv4_mvpn', AFI.AFI_IPV4, SAFI.SAFI_MVPN),
+    routeFamily(8, 'ipv6-mvpn', 'ipv6_mvpn', AFI.AFI_IPV6, SAFI.SAFI_MVPN),
+    routeFamily(9, 'l2vpn-evpn', 'l2vpn_evpn', AFI.AFI_L2VPN, SAFI.SAFI_EVPN),
+    routeFamily(10, 'vpnv4', 'vpnv4', AFI.AFI_IPV4, SAFI.SAFI_VPN),
+    routeFamily(11, 'vpnv6', 'vpnv6', AFI.AFI_IPV6, SAFI.SAFI_VPN),
+    routeFamily(12, 'ipv4-flowspec', 'ipv4_flowspec', AFI.AFI_IPV4, SAFI.SAFI_FLOW_SPEC),
+    routeFamily(13, 'ipv6-flowspec', 'ipv6_flowspec', AFI.AFI_IPV6, SAFI.SAFI_FLOW_SPEC),
+    routeFamily(14, 'ipv4-qp', 'ipv4_qp', AFI.AFI_IPV4, SAFI.SAFI_QP),
+    routeFamily(15, 'ipv6-qp', 'ipv6_qp', AFI.AFI_IPV6, SAFI.SAFI_QP),
+    routeFamily(16, 'bgp-ls', 'bgp_ls', AFI.AFI_BGP_LS, SAFI.SAFI_BGP_LS),
+    routeFamily(17, 'bgp-ls-vpn', 'bgp_ls_vpn', AFI.AFI_BGP_LS, SAFI.SAFI_BGP_LS_VPN),
     Object.freeze({ familyId: 18, familyKey: 'other', token: 'other', afi: null, safi: null, fallback: true })
 ]);
 
@@ -51,7 +61,7 @@ scopeKinds.forEach((scopeKind, scopeIndex) => {
         }
         partitions.push(
             Object.freeze({
-                partitionId: (scopeIndex + 1) * 100 + family.familyId,
+                partitionId: (scopeIndex + 1) * PARTITION_SCOPE_STRIDE + family.familyId,
                 key: `${scopeKind}:${family.familyKey}`,
                 scopeKind,
                 familyKey: family.familyKey,
@@ -82,11 +92,11 @@ function normalizeBmpRouteScopeKind(value) {
 function normalizeBmpAfiSafi(afi, safi) {
     const normalizedAfi = Number(afi);
     const normalizedSafi = Number(safi);
-    if (!Number.isInteger(normalizedAfi) || normalizedAfi < 0 || normalizedAfi > 0xffff) {
-        throw new Error(`BMP route AFI must be an integer between 0 and 65535: ${afi}`);
+    if (!Number.isInteger(normalizedAfi) || normalizedAfi < 0 || normalizedAfi > MAX_AFI) {
+        throw new Error(`BMP route AFI must be an integer between 0 and ${MAX_AFI}: ${afi}`);
     }
-    if (!Number.isInteger(normalizedSafi) || normalizedSafi < 0 || normalizedSafi > 0xff) {
-        throw new Error(`BMP route SAFI must be an integer between 0 and 255: ${safi}`);
+    if (!Number.isInteger(normalizedSafi) || normalizedSafi < 0 || normalizedSafi > MAX_SAFI) {
+        throw new Error(`BMP route SAFI must be an integer between 0 and ${MAX_SAFI}: ${safi}`);
     }
     return { afi: normalizedAfi, safi: normalizedSafi };
 }
@@ -120,11 +130,11 @@ function selectBmpRoutePartitions(query = {}) {
     const normalizedScopeKind = hasScopeKind ? normalizeBmpRouteScopeKind(query.scopeKind) : null;
     const normalizedAfi = hasAfi ? Number(query.afi) : null;
     const normalizedSafi = hasSafi ? Number(query.safi) : null;
-    if (hasAfi && (!Number.isInteger(normalizedAfi) || normalizedAfi < 0 || normalizedAfi > 0xffff)) {
-        throw new Error(`BMP route AFI must be an integer between 0 and 65535: ${query.afi}`);
+    if (hasAfi && (!Number.isInteger(normalizedAfi) || normalizedAfi < 0 || normalizedAfi > MAX_AFI)) {
+        throw new Error(`BMP route AFI must be an integer between 0 and ${MAX_AFI}: ${query.afi}`);
     }
-    if (hasSafi && (!Number.isInteger(normalizedSafi) || normalizedSafi < 0 || normalizedSafi > 0xff)) {
-        throw new Error(`BMP route SAFI must be an integer between 0 and 255: ${query.safi}`);
+    if (hasSafi && (!Number.isInteger(normalizedSafi) || normalizedSafi < 0 || normalizedSafi > MAX_SAFI)) {
+        throw new Error(`BMP route SAFI must be an integer between 0 and ${MAX_SAFI}: ${query.safi}`);
     }
     const normalized = hasAfi && hasSafi ? { afi: normalizedAfi, safi: normalizedSafi } : null;
 

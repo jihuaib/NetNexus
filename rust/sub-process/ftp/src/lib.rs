@@ -1,5 +1,6 @@
 //! FTP control and data connections owned by one service instance.
 mod data;
+mod replies;
 mod session;
 
 use netnexus_transfer_fs::Root;
@@ -22,8 +23,19 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+const MIN_LISTEN_PORT: u16 = 1;
+const DEFAULT_PORT: u16 = 21;
+const MAX_CREDENTIAL_BYTES: usize = 4096;
+const EVENT_CAPACITY: usize = 256;
+const DUAL_STACK_LISTENERS: usize = 2;
+const LISTEN_BACKLOG: i32 = 128;
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const MAX_CLIENTS_PER_LISTENER: usize = 64;
-const SERVER_STATUS: u8 = 2;
+/// Event identifiers shared by the worker and host.
+pub mod event {
+    pub const CLIENT_EVENT: u8 = 1;
+    pub const SERVER_STATUS: u8 = 2;
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -33,14 +45,17 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { port: 21 }
+        Self { port: DEFAULT_PORT }
     }
 }
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
-        if self.port == 0 {
-            return Err("FTP 监听端口范围应为 1-65535".into());
+        if self.port < MIN_LISTEN_PORT {
+            return Err(format!(
+                "FTP 监听端口范围应为 {MIN_LISTEN_PORT}-{}",
+                u16::MAX
+            ));
         }
         Ok(())
     }
@@ -59,7 +74,10 @@ impl User {
             return Err("请配置有效的 FTP 根目录绝对路径".into());
         }
         for field in [&self.username, &self.password] {
-            if field.trim().is_empty() || field.contains(['\r', '\n', '\0']) || field.len() > 4096 {
+            if field.trim().is_empty()
+                || field.contains(['\r', '\n', '\0'])
+                || field.len() > MAX_CREDENTIAL_BYTES
+            {
                 return Err("FTP 用户名或密码无效".into());
             }
         }
@@ -94,7 +112,7 @@ impl Ftp {
     pub fn new(loopback: bool) -> Self {
         Self {
             active: Arc::default(),
-            events: broadcast::channel(256).0,
+            events: broadcast::channel(EVENT_CAPACITY).0,
             loopback,
         }
     }
@@ -150,10 +168,10 @@ impl Ftp {
         }
 
         let (shutdown, _) = watch::channel(());
-        let ipv6 = listeners.len() == 2;
+        let ipv6 = listeners.len() == DUAL_STACK_LISTENERS;
         let mut tasks = JoinSet::new();
         let _ = self.events.send(json!({
-            "type": SERVER_STATUS, "data": {"status":"running", "port":port}
+            "type": event::SERVER_STATUS, "data": {"status":"running", "port":port}
         }));
         for listener in listeners {
             tasks.spawn(accept(listener, server.clone(), shutdown.subscribe()));
@@ -184,7 +202,7 @@ impl Ftp {
                 }
             }
             let _ = runtime.server.events.send(json!({
-                "type": SERVER_STATUS, "data": {"status":"stopped", "port":runtime.config.port}
+                "type": event::SERVER_STATUS, "data": {"status":"stopped", "port":runtime.config.port}
             }));
             drop(active);
         })
@@ -232,7 +250,7 @@ fn listen(address: SocketAddr) -> io::Result<TcpListener> {
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
-    socket.listen(128)?;
+    socket.listen(LISTEN_BACKLOG)?;
     TcpListener::from_std(socket.into())
 }
 
@@ -254,7 +272,7 @@ async fn accept(listener: TcpListener, server: Arc<Server>, mut shutdown: watch:
                     }
                     Err(error) => {
                         tracing::warn!(%error, "FTP accept failed");
-                        sleep(Duration::from_millis(100)).await;
+                        sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 }
             }

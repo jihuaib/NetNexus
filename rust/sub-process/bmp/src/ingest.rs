@@ -1,17 +1,18 @@
 //! The parser owns all wire state. A writer receives a FIFO of decoded frames
 //! for one connection and publishes UI changes only after their transactions commit.
+mod diagnostics;
 mod parser;
 
 use crate::{
     refresh, routes,
     store::invalidate,
-    topology as topo,
+    topology::{self as topo, route_update},
     write::{Scope, Writer},
     Emit,
 };
 use anyhow::{ensure, Context as _, Result};
-use netnexus_bgp_codec::{AddressFamily, BgpUpdate, Context};
-use netnexus_bmp_codec::{Peer, Tlv};
+use netnexus_bgp_codec::{summary, AddressFamily, BgpUpdate, Context};
+use netnexus_bmp_codec::{peer_type, Peer, Tlv};
 pub(crate) use parser::Parser;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -120,6 +121,7 @@ impl Client {
         )?;
         if closed == 0 {
             // A late close must never mark a replacement session's routes stale.
+            tracing::debug!(source = %self.src, "忽略已被替换的 BMP 连接关闭事件");
             self.src.clear();
             return Ok(());
         }
@@ -127,9 +129,10 @@ impl Client {
             "UPDATE owners SET data=json_set(data,'$.isOnline',json('false')) WHERE src=?",
             [&self.src],
         )?;
-        refresh::mark_stale(&tx, &self.src, None, "bmp-session-close")?;
+        let stale = refresh::mark_stale(&tx, &self.src, None, "bmp-session-close")?;
         refresh::disconnect(&tx, &self.src)?;
         tx.commit()?;
+        tracing::info!(source = %self.src, stale, "BMP 源已离线，路由已标记为陈旧");
         self.src.clear();
         emit("bmp:termination", self.info.clone());
         invalidate(emit);
@@ -173,11 +176,19 @@ impl Client {
                     data,
                 } => self.establish(db, &peer, &families, &data)?,
                 Operation::Down(down) => self.peer_down(db, down)?,
-                Operation::Statistics { key, rib, report } => {
+                Operation::Statistics {
+                    key,
+                    rib,
+                    mut report,
+                } => {
+                    // Each RIB may have last reported on a different connection.
+                    // Retain its provenance even after clients.data is replaced.
+                    report["client"] = json!({"connectionId": self.info["connectionId"]});
                     db.execute(
                         "INSERT OR REPLACE INTO statistics(src,owner,rib,data) VALUES(?,?,?,?)",
                         params![self.src, key, rib, report.to_string()],
                     )?;
+                    report.as_object_mut().unwrap().remove("client");
                     topo::event(emit, &self.info, "bmp:statisticsReport", report);
                 }
             }
@@ -202,18 +213,20 @@ impl Client {
         for af in families {
             let owner = topo::owner(peer, *af);
             tx.execute("INSERT INTO owners VALUES(?,?,?,?) ON CONFLICT(src,owner) DO UPDATE SET data=excluded.data",
-                        params![self.src,owner,peer.peer_type==3,data])?;
+                        params![self.src,owner,peer.peer_type == peer_type::LOC_RIB,data])?;
             let (scope, created) = topo::ensure_scope(&tx, &self.src, peer, *af)?;
             if !created {
                 refresh::start(&tx, &scope, true)?;
                 let count = refresh::mark_stale(&tx, &self.src, Some(&scope), "peer-up")?;
                 if count > 0 {
-                    changes.insert(scope, (2, count));
+                    changes.insert(scope, (route_update::STALE, count));
                 }
             }
             owners.insert(owner);
         }
         tx.commit()?;
+        tracing::info!(source = %self.src, peer = %diagnostics::peer(peer), families = families.len(),
+            stale = changes.values().map(|(_, count)| count).sum::<usize>(), "BMP Peer Up 已提交");
         self.owners.extend(owners);
         self.changes.extend(changes);
 
@@ -237,8 +250,7 @@ impl Client {
         )?;
         let mut rows = st.query(params![self.src, key, format!("{key}%")])?;
         while let Some(row) = rows.next()? {
-            let scope: String = row.get(0)?;
-            let owner: String = row.get(1)?;
+            let (scope, owner): (String, String) = row.try_into()?;
             let reason_text = if loc_rib {
                 "loc-rib-peer-down"
             } else {
@@ -260,12 +272,26 @@ impl Client {
                 params![reason, data, tlvs, self.src, owner],
             )?;
             owners.insert(owner);
-            changes.insert(scope, (if notification { 0 } else { 2 }, count));
+            changes.insert(
+                scope,
+                (
+                    if notification {
+                        route_update::DELETE
+                    } else {
+                        route_update::STALE
+                    },
+                    count,
+                ),
+            );
         }
         drop(rows);
         drop(st);
         refresh::collect(&tx)?;
         tx.commit()?;
+        tracing::info!(source = %self.src, peer = %key, reason, notification_only = notification, scopes = changes.len(),
+            routes = changes.values().map(|(_, count)| count).sum::<usize>(),
+            action = if notification && !loc_rib { "purge" } else { "mark-stale" },
+            "BMP Peer Down 已提交");
         self.owners.extend(owners);
         self.changes.extend(changes);
 
@@ -284,6 +310,7 @@ impl Client {
         let mut result = Ok(());
         for frame in frames {
             let point = tx.savepoint()?;
+            let peer = frame.peer;
             match self.monitor(&point, frame) {
                 Ok(changes) => {
                     point.commit()?;
@@ -292,6 +319,8 @@ impl Client {
                 Err(error) => {
                     // Roll back this frame but commit all preceding good frames.
                     point.finish()?;
+                    tracing::error!(source = %self.src, peer = %diagnostics::peer(&peer),
+                        reason = %crate::failure_reason(&error), "BMP Route Monitoring 写入失败，本帧已回滚");
                     result = Err(error);
                     break;
                 }
@@ -299,6 +328,9 @@ impl Client {
         }
         refresh::collect(&tx)?;
         tx.commit()?;
+        tracing::debug!(source = %self.src, frames = committed.len(),
+            scope_changes = committed.iter().map(|frame| frame.routes.len()).sum::<usize>(),
+            "BMP Route Monitoring 批次已提交");
         for frame in committed {
             self.owners.extend(frame.owners);
             for (scope, (kind, count)) in frame.routes {
@@ -333,7 +365,12 @@ impl Client {
                              DO UPDATE SET data=json_set(data,'$.isOnline',json('true'))
                              WHERE json_extract(data,'$.isOnline')=0",
                     )?
-                    .execute(params![self.src, owner, peer.peer_type == 3, peer_data])?;
+                    .execute(params![
+                        self.src,
+                        owner,
+                        peer.peer_type == peer_type::LOC_RIB,
+                        peer_data
+                    ])?;
                 let (s, added) = topo::ensure_scope(tx, &self.src, &peer, af)?;
                 if !added {
                     refresh::start(tx, &s, false)?;
@@ -349,16 +386,21 @@ impl Client {
                 let s = scope(nlri.family)?;
                 tx.prepare_cached("DELETE FROM routes WHERE scope=? AND key=?")?
                     .execute(params![s.seq, routes::key(nlri)])?;
-                changes.entry(s.id).or_insert((0, 0)).1 += 1;
+                changes.entry(s.id).or_insert((route_update::DELETE, 0)).1 += 1;
             }
             writer.announce(&update, &context, &tlvs, marking, |af, count| {
                 let s = scope(af)?;
-                changes.entry(s.id.clone()).or_insert((1, 0)).1 += count;
+                changes
+                    .entry(s.id.clone())
+                    .or_insert((route_update::UPDATE, 0))
+                    .1 += count;
                 Ok(s)
             })?;
             if let Some(af) = update.eor {
                 let s = scope(af)?;
                 let count = refresh::end(tx, &s.id)?;
+                tracing::debug!(source = %self.src, scope = %s.id, family = %summary::family(&af),
+                    stale = count, "BMP End-of-RIB 陈旧路由清理等待提交");
                 if count > 0 {
                     changes.insert(s.id, (0, count));
                 }

@@ -1,4 +1,5 @@
 //! A single-use data endpoint belongs to its control peer.
+use crate::replies::{self, EXTENDED_PASSIVE, PASSIVE};
 use chrono::{DateTime, Local};
 use netnexus_transfer_fs::{Entry, Root, Upload};
 use std::{
@@ -13,6 +14,13 @@ use tokio::{
     time::timeout,
 };
 
+const LIST_LINK_COUNT: u8 = 1;
+const EPHEMERAL_PORT: u16 = 0;
+const PORT_OCTETS: usize = Ipv4Addr::UNSPECIFIED.octets().len() + size_of::<u16>();
+const EPRT_IPV4: &str = "1";
+const EPRT_IPV6: &str = "2";
+const MIN_ACTIVE_PORT: u16 = 1024;
+const TRANSFER_BUFFER_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -23,15 +31,15 @@ pub(super) enum Endpoint {
 
 impl Endpoint {
     pub fn passive(mut local: SocketAddr, extended: bool) -> io::Result<(Self, String)> {
-        local.set_port(0);
+        local.set_port(EPHEMERAL_PORT);
         let listener = super::listen(local)?;
         let port = listener.local_addr()?.port();
         let response = if extended {
-            format!("229 Entering Extended Passive Mode (|||{port}|)")
+            format!("{EXTENDED_PASSIVE} Entering Extended Passive Mode (|||{port}|)")
         } else {
             let ip = local.ip().to_string().replace('.', ",");
             let [high, low] = port.to_be_bytes();
-            format!("227 Entering Passive Mode ({ip},{high},{low})")
+            format!("{PASSIVE} Entering Passive Mode ({ip},{high},{low})")
         };
         Ok((Self::Passive(listener), response))
     }
@@ -43,7 +51,7 @@ impl Endpoint {
             parse_port(arg)?
         };
         // Refuse third-party transfers and privileged ports (FTP bounce).
-        if ip != peer.ip() || port < 1024 {
+        if ip != peer.ip() || port < MIN_ACTIVE_PORT {
             return None;
         }
         peer.set_port(port);
@@ -64,19 +72,19 @@ impl Endpoint {
 
     pub async fn run(self, peer: SocketAddr, transfer: Transfer) -> &'static str {
         let Ok(Ok(mut stream)) = timeout(CONNECT_TIMEOUT, self.connect(peer)).await else {
-            return "425 Cannot open data connection";
+            return replies::CONNECTION_FAILED;
         };
         if transfer.send_or_receive(&mut stream).await.is_err() {
-            return "426 Transfer aborted";
+            return replies::TRANSFER_ABORTED;
         }
         let _ = stream.shutdown().await;
-        "226 Transfer complete"
+        replies::TRANSFER_COMPLETE
     }
 }
 
 fn parse_port(arg: &str) -> Option<(IpAddr, u16)> {
     let mut parts = arg.split(',');
-    let mut bytes = [0u8; 6];
+    let mut bytes = [0u8; PORT_OCTETS];
     for byte in &mut bytes {
         *byte = parts.next()?.parse().ok()?;
     }
@@ -89,13 +97,13 @@ fn parse_port(arg: &str) -> Option<(IpAddr, u16)> {
 
 fn parse_eprt(arg: &str) -> Option<(IpAddr, u16)> {
     let delimiter = arg.chars().next().filter(char::is_ascii_graphic)?;
-    let mut parts = arg[1..].split(delimiter);
+    let mut parts = arg.strip_prefix(delimiter)?.split(delimiter);
     let family = parts.next()?;
     let ip: IpAddr = parts.next()?.parse().ok()?;
     let port = parts.next()?.parse().ok()?;
     if !parts.next()?.is_empty()
         || parts.next().is_some()
-        || family != if ip.is_ipv4() { "1" } else { "2" }
+        || family != if ip.is_ipv4() { EPRT_IPV4 } else { EPRT_IPV6 }
     {
         return None;
     }
@@ -144,7 +152,7 @@ impl Transfer {
                         let date = DateTime::<Local>::from(entry.modified)
                             .format("%b %e %Y")
                             .to_string();
-                        format!("{mode} 1 owner group {size} {date} {name}\r\n")
+                        format!("{mode} {LIST_LINK_COUNT} owner group {size} {date} {name}\r\n")
                     };
                     timeout(IDLE_TIMEOUT, writer.write_all(line.as_bytes())).await??;
                 }
@@ -159,7 +167,7 @@ async fn copy(
     source: &mut (impl AsyncRead + Unpin),
     destination: &mut (impl AsyncWrite + Unpin),
 ) -> io::Result<()> {
-    let mut buf = vec![0; 64 * 1024];
+    let mut buf = vec![0; TRANSFER_BUFFER_BYTES];
     loop {
         let count = timeout(IDLE_TIMEOUT, source.read(&mut buf)).await??;
         if count == 0 {

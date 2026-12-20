@@ -19,6 +19,10 @@ const {
     DEFAULT_RADIUS_CONFIG
 } = RadiusConst;
 
+const MAX_PORT = 65535;
+const CHALLENGE_STATE_BYTES = 16;
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+
 const IDENTIFICATION_ATTRIBUTES = new Set([
     RADIUS_ATTRIBUTES.USER_NAME,
     RADIUS_ATTRIBUTES.NAS_IP_ADDRESS,
@@ -154,7 +158,7 @@ class RadiusWorker {
         const allowZeroPort = process.env.NODE_ENV === 'test';
         const validatePort = (value, label) => {
             const min = allowZeroPort ? 0 : 1;
-            if (!Number.isInteger(value) || value < min || value > 65535) {
+            if (!Number.isInteger(value) || value < min || value > MAX_PORT) {
                 throw new Error(`${label}范围应为 ${min}-65535`);
             }
         };
@@ -598,11 +602,11 @@ class RadiusWorker {
     handleChallengeAuth(packet, user, secret) {
         const stateAttr = Radius.getFirstAttribute(packet, RADIUS_ATTRIBUTES.STATE);
         if (!stateAttr) {
-            const state = crypto.randomBytes(16);
+            const state = crypto.randomBytes(CHALLENGE_STATE_BYTES);
             this.pendingChallenges.set(state.toString('hex'), {
                 username: user.username,
                 response: String(user.challengeResponse || user.password),
-                expiresAt: Date.now() + 5 * 60 * 1000
+                expiresAt: Date.now() + CHALLENGE_TTL_MS
             });
             return {
                 code: RADIUS_CODES.ACCESS_CHALLENGE,

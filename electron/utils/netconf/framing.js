@@ -1,5 +1,11 @@
 'use strict';
 
+const CHUNK_PREFIX = '\n#';
+const END_OF_CHUNKS = Buffer.from('\n##\n', 'ascii');
+const LF = 0x0a;
+const HASH = 0x23;
+const MAX_PENDING_HEADER_BYTES = 14;
+const RFC6242_MAX_CHUNK_BYTES = 0xffffffff;
 const NETCONF_10_DELIMITER = Buffer.from(']]>]]>', 'ascii');
 const DEFAULT_MAX_MESSAGE_SIZE = 64 * 1024 * 1024;
 const DEFAULT_MAX_CHUNK_SIZE = 16 * 1024 * 1024;
@@ -184,27 +190,27 @@ class ChunkedFramer {
             if (this.buffer.length === 0) {
                 break;
             }
-            if (this.buffer[0] !== 0x0a) {
+            if (this.buffer[0] !== LF) {
                 throw new NetconfFramingError(
                     'Malformed NETCONF 1.1 framing: chunk header must start with LF',
                     'NETCONF_INVALID_CHUNK_HEADER'
                 );
             }
-            if (this.buffer.length < 3) {
+            if (this.buffer.length <= CHUNK_PREFIX.length) {
                 break;
             }
-            if (this.buffer[1] !== 0x23) {
+            if (this.buffer[1] !== HASH) {
                 throw new NetconfFramingError(
                     'Malformed NETCONF 1.1 framing: LF must be followed by #',
                     'NETCONF_INVALID_CHUNK_HEADER'
                 );
             }
 
-            if (this.buffer[2] === 0x23) {
-                if (this.buffer.length < 4) {
+            if (this.buffer[CHUNK_PREFIX.length] === HASH) {
+                if (this.buffer.length < END_OF_CHUNKS.length) {
                     break;
                 }
-                if (this.buffer[3] !== 0x0a) {
+                if (this.buffer[END_OF_CHUNKS.length - 1] !== LF) {
                     throw new NetconfFramingError(
                         'Malformed NETCONF 1.1 framing: end marker must be LF##LF',
                         'NETCONF_INVALID_END_MARKER'
@@ -216,16 +222,16 @@ class ChunkedFramer {
                         'NETCONF_EMPTY_CHUNKED_MESSAGE'
                     );
                 }
-                this.pending.consume(4);
+                this.pending.consume(END_OF_CHUNKS.length);
                 messages.push(this.message.data.toString(this.encoding));
                 this.message.reset();
                 this.messageSize = 0;
                 continue;
             }
 
-            const lineEnd = this.buffer.indexOf(0x0a, 2);
+            const lineEnd = this.buffer.indexOf(LF, CHUNK_PREFIX.length);
             if (lineEnd < 0) {
-                if (this.buffer.length > 14) {
+                if (this.buffer.length > MAX_PENDING_HEADER_BYTES) {
                     throw new NetconfFramingError(
                         'Malformed NETCONF 1.1 framing: chunk size header is too long',
                         'NETCONF_INVALID_CHUNK_SIZE'
@@ -234,7 +240,7 @@ class ChunkedFramer {
                 break;
             }
 
-            const sizeText = this.buffer.subarray(2, lineEnd).toString('ascii');
+            const sizeText = this.buffer.subarray(CHUNK_PREFIX.length, lineEnd).toString('ascii');
             if (!/^[1-9][0-9]*$/.test(sizeText)) {
                 throw new NetconfFramingError(
                     `Malformed NETCONF 1.1 chunk size: ${JSON.stringify(sizeText)}`,
@@ -242,7 +248,7 @@ class ChunkedFramer {
                 );
             }
             const chunkSize = Number(sizeText);
-            if (!Number.isSafeInteger(chunkSize) || chunkSize > 0xffffffff) {
+            if (!Number.isSafeInteger(chunkSize) || chunkSize > RFC6242_MAX_CHUNK_BYTES) {
                 throw new NetconfFramingError(
                     `NETCONF 1.1 chunk size is outside the RFC 6242 range: ${sizeText}`,
                     'NETCONF_INVALID_CHUNK_SIZE'
@@ -298,16 +304,20 @@ function encodeChunked(message, options = {}) {
     }
 
     const requestedChunkSize = options.chunkSize || body.length;
-    if (!Number.isSafeInteger(requestedChunkSize) || requestedChunkSize <= 0 || requestedChunkSize > 0xffffffff) {
+    if (
+        !Number.isSafeInteger(requestedChunkSize) ||
+        requestedChunkSize <= 0 ||
+        requestedChunkSize > RFC6242_MAX_CHUNK_BYTES
+    ) {
         throw new TypeError('chunkSize must be an integer between 1 and 4294967295');
     }
 
     const parts = [];
     for (let offset = 0; offset < body.length; offset += requestedChunkSize) {
         const chunk = body.subarray(offset, Math.min(offset + requestedChunkSize, body.length));
-        parts.push(Buffer.from(`\n#${chunk.length}\n`, 'ascii'), chunk);
+        parts.push(Buffer.from(`${CHUNK_PREFIX}${chunk.length}\n`, 'ascii'), chunk);
     }
-    parts.push(Buffer.from('\n##\n', 'ascii'));
+    parts.push(END_OF_CHUNKS);
     return Buffer.concat(parts);
 }
 

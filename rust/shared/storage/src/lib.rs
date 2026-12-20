@@ -1,8 +1,10 @@
 //! Exclusive instance directory and atomic file replacement.
 mod secrets;
+mod services;
 use anyhow::{Context, Result};
 pub use secrets::{Secrets, ToolFile};
 use serde::{de::DeserializeOwned, Serialize};
+pub use services::ServiceFile;
 use std::{
     fs::{self, File},
     io::Write,
@@ -21,7 +23,8 @@ impl Store {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            const OWNER_DIRECTORY_MODE: u32 = 0o700;
+            builder.mode(OWNER_DIRECTORY_MODE);
         }
         builder.create(&directory)?;
         let lock = File::options()

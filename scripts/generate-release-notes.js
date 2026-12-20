@@ -21,6 +21,10 @@ function loadReleaseNotes({ projectRoot = PROJECT_ROOT, tag } = {}) {
         throw new Error(`Release tag ${tag} does not match package version ${expectedTag}`);
     }
 
+    return releaseNotesForVersion(projectRoot, version, expectedTag);
+}
+
+function releaseNotesForVersion(projectRoot, version, expectedTag) {
     const releases = JSON.parse(fs.readFileSync(path.join(projectRoot, 'src', 'data', 'releaseNotes.json'), 'utf8'));
     const notes = releases?.[version];
     if (!notes || typeof notes !== 'object' || Array.isArray(notes)) {
@@ -97,4 +101,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { generateReleaseNotes, loadReleaseNotes, verifyReleaseNotes };
+module.exports = { generateReleaseNotes, loadReleaseNotes, releaseNotesForVersion, verifyReleaseNotes };

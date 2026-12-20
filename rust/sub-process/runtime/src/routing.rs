@@ -22,10 +22,12 @@ use serde_json::{json, Value};
 use std::{env, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, watch};
 
+const EXTERNAL_QUERY_BYTES: usize = 1024 * 1024;
+
 pub(super) async fn serve(protocol: Protocol, generation: u64) -> Result<()> {
     let directory = PathBuf::from(env::var_os(DATA_DIR).context("缺少数据目录")?);
     let (stop, stopping) = watch::channel(false);
-    let (tx, rx) = broadcast::channel(256);
+    let (tx, rx) = broadcast::channel(netnexus_contracts::process::EVENT_CAPACITY);
     let emit = Arc::new(move |name: &str, data: Value| {
         let _ = tx.send(json!({"type":name,"data":data}));
     });
@@ -42,7 +44,7 @@ pub(super) async fn serve(protocol: Protocol, generation: u64) -> Result<()> {
         // from the public management router.
         .route(
             EXTERNAL_QUERY,
-            post(external_query).layer(DefaultBodyLimit::max(1024 * 1024)),
+            post(external_query).layer(DefaultBodyLimit::max(EXTERNAL_QUERY_BYTES)),
         )
         .route_layer(from_fn(worker_role))
         .route(
@@ -57,7 +59,21 @@ pub(super) async fn serve(protocol: Protocol, generation: u64) -> Result<()> {
             ),
         )
         .with_state(controller.clone());
-    netnexus_transport::server::serve(router, rx).await;
+    let router = if protocol == Protocol::Bmp {
+        let bmp = controller.clone();
+        router.route(
+            netnexus_contracts::process::BMP_RELOAD_AO,
+            axum::routing::put(move |Json(auth): Json<Value>| async move {
+                bmp.request(Protocol::Bmp, "reloadTcpAo", vec![auth])
+                    .await
+                    .map(Json)
+                    .map_err(Error::from)
+            }),
+        )
+    } else {
+        router
+    };
+    super::serve(router, rx).await;
     stop.send_replace(true);
     controller.shutdown().await;
     Ok(())

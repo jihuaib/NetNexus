@@ -1,5 +1,10 @@
 const ipaddr = require('ipaddr.js');
 
+const DEFAULT_STRING_MAX_LENGTH = 255;
+const UINT32_MAX = 0xffffffff;
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
 function parseNumericRange(range, defaultMin, defaultMax) {
     if (!range) {
         return [defaultMin, defaultMax];
@@ -33,11 +38,11 @@ class ParamType {
         const range = open >= 0 && close > open ? source.slice(open + 1, close) : '';
 
         if (this.name === 'string') {
-            [this.min, this.max] = parseNumericRange(range, 0, 255);
+            [this.min, this.max] = parseNumericRange(range, 0, DEFAULT_STRING_MAX_LENGTH);
         } else if (this.name === 'uint') {
-            [this.min, this.max] = parseNumericRange(range, 0, 0xffffffff);
+            [this.min, this.max] = parseNumericRange(range, 0, UINT32_MAX);
         } else if (this.name === 'int') {
-            [this.min, this.max] = parseNumericRange(range, -0x80000000, 0x7fffffff);
+            [this.min, this.max] = parseNumericRange(range, INT32_MIN, INT32_MAX);
         } else if (this.name === 'enum') {
             this.choices = range
                 .split(',')
@@ -99,4 +104,5 @@ class ParamType {
     }
 }
 
+ParamType.DEFAULT_STRING_TYPE = `string(0-${DEFAULT_STRING_MAX_LENGTH})`;
 module.exports = ParamType;

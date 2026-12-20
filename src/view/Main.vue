@@ -57,10 +57,10 @@
                         <SettingOutlined />
                         <span v-if="!isCollapsed">设置</span>
                     </router-link>
-                    <router-link to="/about" aria-label="关于" title="关于">
+                    <a :href="router.resolve('/about').href" aria-label="关于" title="关于" @click.prevent="showAbout">
                         <InfoCircleOutlined />
                         <span v-if="!isCollapsed">关于</span>
-                    </router-link>
+                    </a>
                 </template>
                 <nn-dropdown v-else :trigger="['click']" placement="topRight">
                     <nn-button type="text" aria-label="更多选项" title="更多选项">
@@ -85,7 +85,7 @@
                                     <span>进程资源管理器</span>
                                 </nn-space>
                             </nn-menu-item>
-                            <nn-menu-item v-if="!session" key="developer" @click="handleBottomMenuClick('developer')">
+                            <nn-menu-item key="developer" @click="handleBottomMenuClick('developer')">
                                 <nn-space>
                                     <ToolOutlined />
                                     <span>开发人员选项</span>
@@ -122,11 +122,12 @@
 
         <!-- 设置弹窗 -->
         <SettingsDialog ref="settingsDialog" @open-changelog="openChangelog" />
+        <AboutDialog v-if="aboutOpen" @close="closeAbout" @open-changelog="openChangelog" />
 
-        <ChangelogDialog v-if="!session" ref="changelogDialog" />
+        <ChangelogDialog ref="changelogDialog" />
 
         <!-- 更新通知 -->
-        <UpdateNotification v-if="!session" />
+        <UpdateNotification v-if="!browser" />
     </div>
 </template>
 
@@ -143,8 +144,18 @@
         ToolOutlined
     } from 'netnexus-ui/icons';
     import { moduleNavigationIcons } from '../const/navigationIcons';
-    import { onOpenSettings, openProcessMonitor, processMonitorPath } from '../platform/windows';
+    import {
+        getChangelogState,
+        markChangelogSeen,
+        onOpenAbout,
+        onOpenSettings,
+        openSoftwareInfo,
+        openDeveloperOptions,
+        openProcessMonitor,
+        processMonitorPath
+    } from '../platform/windows';
 
+    import AboutDialog from '../components/AboutDialog.vue';
     import SettingsDialog from '../components/SettingsDialog.vue';
     import ChangelogDialog from '../components/ChangelogDialog.vue';
     import UpdateNotification from '../components/UpdateNotification.vue';
@@ -165,20 +176,34 @@
     const processResourceOpening = ref(false);
     let unmounted = false;
 
-    const openChangelog = version => changelogDialog.value?.openDialog(version);
+    const openChangelog = (version, info) => changelogDialog.value?.openDialog(version, info);
+    const aboutOpen = ref(false);
+    const showAbout = () => {
+        if (session) aboutOpen.value = true;
+        else openSoftwareInfo();
+    };
+    const closeAbout = () => {
+        aboutOpen.value = false;
+        if (route.path === '/about') router.replace('/settings');
+    };
+    // Preserve existing bookmarks. Ordinary menu actions leave the active workspace mounted.
+    if (session) {
+        watch(
+            () => route.path,
+            path => {
+                aboutOpen.value = path === '/about';
+            },
+            { immediate: true }
+        );
+    }
 
     const showChangelogOnFirstLaunch = async () => {
-        if (!window.commonApi?.getChangelogState || !window.commonApi?.markChangelogSeen) return;
-
         try {
-            const result = await window.commonApi.getChangelogState();
-            if (result?.status !== 'success') throw new Error(result?.msg || '读取更新日志状态失败');
-            if (unmounted || !result.data?.shouldShow || !result.data?.version) return;
-
-            await openChangelog(result.data.version);
+            const state = await getChangelogState(session);
+            if (unmounted || !state?.shouldShow || !state.version || !changelogDialog.value) return;
+            await openChangelog(state.version);
             if (unmounted) return;
-            const saved = await window.commonApi.markChangelogSeen(result.data.version);
-            if (saved?.status !== 'success') throw new Error(saved?.msg || '保存更新日志状态失败');
+            await markChangelogSeen(session, state.version);
         } catch (error) {
             console.warn('初始化更新日志失败:', error);
         }
@@ -337,12 +362,15 @@
         }
     };
 
-    const handleBottomMenuClick = key => {
+    const handleBottomMenuClick = async key => {
         if (key === 'developer') {
-            window.commonApi.openDeveloperOptions();
+            try {
+                await openDeveloperOptions(session);
+            } catch (error) {
+                notify.error('打开开发人员选项失败。' + error.message);
+            }
         } else if (key === 'about') {
-            if (session) router.push('/about');
-            else window.commonApi.openSoftwareInfo();
+            showAbout();
         } else if (key === 'settings') {
             handleOpenSettings();
         } else if (key === 'process-resource-manager') {
@@ -357,8 +385,8 @@
     };
 
     if (session && !browser) {
-        const unsubscribe = onOpenSettings(() => handleOpenSettings());
-        onUnmounted(unsubscribe);
+        onUnmounted(onOpenSettings(() => handleOpenSettings()));
+        onUnmounted(onOpenAbout(showAbout));
     }
 
     // 切换菜单收缩状态
@@ -407,7 +435,7 @@
 
         // 注册到 modalResizeHandler 的回调
         modalResizeHandler.onZoomChange(handleSidebarResize);
-        if (!session) showChangelogOnFirstLaunch();
+        if (!browser) showChangelogOnFirstLaunch();
     });
 
     // 组件卸载时移除监听器

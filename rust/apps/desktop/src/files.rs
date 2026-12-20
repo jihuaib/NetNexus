@@ -51,6 +51,30 @@ pub fn save_mrt(app: &AppHandle, name: &str, encoded: &str) -> Result<Option<Str
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+pub fn save_reply(app: &AppHandle, name: &str, data: &str) -> Result<bool> {
+    let Some(selection) = app
+        .dialog()
+        .file()
+        .set_title("保存完整 NETCONF 响应")
+        .add_filter("XML", &["xml"])
+        .set_file_name(name)
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    let path = selection.into_path().context("请选择本地文件")?;
+    ensure!(
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xml")),
+        "请选择 .xml 文件"
+    );
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("无效的目标目录")?)?;
+    file.write_all(data.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(&path).context("无法保存 NETCONF XML")?;
+    Ok(true)
+}
+
 fn read_config(path: &Path) -> Result<Value> {
     ensure!(fs::metadata(path)?.is_file(), "请选择普通 JSON 文件");
     let mut bytes = Vec::new();

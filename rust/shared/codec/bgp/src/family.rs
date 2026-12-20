@@ -1,3 +1,4 @@
+use crate::{afi, safi};
 use netnexus_wire::number;
 use serde::{Deserialize, Serialize};
 
@@ -9,28 +10,28 @@ pub struct AddressFamily {
 
 // Stable protocol identifiers used in the application's route and peer records.
 const FAMILIES: &[(u16, u8, &str)] = &[
-    (1, 1, "IPV4_UNC"),
-    (2, 1, "IPV6_UNC"),
-    (25, 70, "L2VPN_EVPN"),
-    (1, 128, "VPNV4"),
-    (2, 128, "VPNV6"),
-    (1, 5, "IPV4_MVPN"),
-    (2, 5, "IPV6_MVPN"),
-    (1, 241, "IPV4_QP"),
-    (2, 241, "IPV6_QP"),
-    (1, 133, "IPV4_FLOWSPEC"),
-    (2, 133, "IPV6_FLOWSPEC"),
-    (1, 4, "IPV4_LABEL_UNICAST"),
-    (2, 4, "IPV6_LABEL_UNICAST"),
-    (16388, 71, "LINK_STATE"),
-    (16388, 72, "LINK_STATE_VPN"),
-    (1, 2, "IPV4_MULTICAST"),
-    (2, 2, "IPV6_MULTICAST"),
-    (2, 73, "IPV6_SR_POLICY"),
-    (1, 73, "IPV4_SR_POLICY"),
-    (1, 66, "IPV4_MDT"),
-    (1, 81, "IPV4_UNREACHABILITY"),
-    (2, 81, "IPV6_UNREACHABILITY"),
+    (afi::IPV4, safi::UNICAST, "IPV4_UNC"),
+    (afi::IPV6, safi::UNICAST, "IPV6_UNC"),
+    (afi::L2VPN, safi::EVPN, "L2VPN_EVPN"),
+    (afi::IPV4, safi::VPN_UNICAST, "VPNV4"),
+    (afi::IPV6, safi::VPN_UNICAST, "VPNV6"),
+    (afi::IPV4, safi::MVPN, "IPV4_MVPN"),
+    (afi::IPV6, safi::MVPN, "IPV6_MVPN"),
+    (afi::IPV4, safi::QP, "IPV4_QP"),
+    (afi::IPV6, safi::QP, "IPV6_QP"),
+    (afi::IPV4, safi::FLOWSPEC, "IPV4_FLOWSPEC"),
+    (afi::IPV6, safi::FLOWSPEC, "IPV6_FLOWSPEC"),
+    (afi::IPV4, safi::LABELED_UNICAST, "IPV4_LABEL_UNICAST"),
+    (afi::IPV6, safi::LABELED_UNICAST, "IPV6_LABEL_UNICAST"),
+    (afi::LINK_STATE, safi::LINK_STATE, "LINK_STATE"),
+    (afi::LINK_STATE, safi::LINK_STATE_VPN, "LINK_STATE_VPN"),
+    (afi::IPV4, safi::MULTICAST, "IPV4_MULTICAST"),
+    (afi::IPV6, safi::MULTICAST, "IPV6_MULTICAST"),
+    (afi::IPV6, safi::SR_POLICY, "IPV6_SR_POLICY"),
+    (afi::IPV4, safi::SR_POLICY, "IPV4_SR_POLICY"),
+    (afi::IPV4, safi::MDT, "IPV4_MDT"),
+    (afi::IPV4, safi::UNREACHABILITY, "IPV4_UNREACHABILITY"),
+    (afi::IPV6, safi::UNREACHABILITY, "IPV6_UNREACHABILITY"),
 ];
 
 impl Default for AddressFamily {
@@ -40,8 +41,14 @@ impl Default for AddressFamily {
 }
 
 impl AddressFamily {
-    pub const IPV4_UNICAST: Self = Self { afi: 1, safi: 1 };
-    pub const IPV6_UNICAST: Self = Self { afi: 2, safi: 1 };
+    pub const IPV4_UNICAST: Self = Self {
+        afi: afi::IPV4,
+        safi: safi::UNICAST,
+    };
+    pub const IPV6_UNICAST: Self = Self {
+        afi: afi::IPV6,
+        safi: safi::UNICAST,
+    };
     pub fn app_id(self) -> u8 {
         FAMILIES
             .iter()
@@ -59,11 +66,11 @@ impl AddressFamily {
             .find(|&&(afi, safi, _)| afi == self.afi && safi == self.safi)
             .map_or("UNKNOWN", |&(_, _, name)| name)
     }
-    pub(crate) fn with_reserved(self) -> [u8; 4] {
+    pub(crate) fn with_reserved(self) -> [u8; crate::AFI_RESERVED_SAFI_LEN] {
         let [a, b] = self.afi.to_be_bytes();
         [a, b, 0, self.safi]
     }
-    pub(crate) fn bytes(self) -> [u8; 3] {
+    pub(crate) fn bytes(self) -> [u8; crate::AFI_SAFI_LEN] {
         let [a, b] = self.afi.to_be_bytes();
         [a, b, self.safi]
     }

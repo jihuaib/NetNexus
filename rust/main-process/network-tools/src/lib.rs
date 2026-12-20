@@ -2,6 +2,7 @@
 mod command;
 mod network;
 mod vlan;
+mod vlan_types;
 
 #[cfg_attr(target_os = "macos", path = "macos.rs")]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
@@ -15,9 +16,14 @@ use serde_json::Value;
 use std::future::Future;
 use tokio::sync::{Mutex, Semaphore, SemaphorePermit};
 
+const MAX_CONCURRENT_READS: usize = 4;
+const MAX_INTERFACE_FIELD_BYTES: usize = 256;
+// 802.1Q reserves VID 0 for priority tags and 4095 for implementation use.
+const VLAN_IDS: std::ops::RangeInclusive<u64> = 1..=4094;
+
 // Auto-refreshing tabs cannot exhaust resources needed to roll back a failed write.
 fn reader() -> Result<SemaphorePermit<'static>, String> {
-    static READS: Semaphore = Semaphore::const_new(4);
+    static READS: Semaphore = Semaphore::const_new(MAX_CONCURRENT_READS);
     READS
         .try_acquire()
         .map_err(|_| "系统查询繁忙，请稍后重试".into())
@@ -130,3 +136,6 @@ fn port(
         "remoteAddress": remote_address, "remotePort": remote_port, "pid": pid, "process": process
     }))
 }
+
+#[cfg(all(unix, test))]
+mod ci_platform;

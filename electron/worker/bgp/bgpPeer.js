@@ -1,9 +1,19 @@
+const {
+    MAX_AS2,
+    OCTET_BITS,
+    MPLS_LABEL_SHIFT,
+    MPLS_BOTTOM_OF_STACK,
+    QP_TLV,
+    PREFIX_SID_TLV,
+    SID_INFORMATION_SUB_TLV,
+    SID_STRUCTURE_SUB_SUB_TLV
+} = require('../../utils/bgp/bgpWire');
 const BgpConst = require('../../const/bgpConst');
 const { encodeVpnNlri, encodeEvpnNlri, encodeVpnNextHop } = require('../../utils/bgp/simulator/bgpVpnEvpn');
 const { encodeBgpLsNlri } = require('../../utils/bgp/simulator/bgpLs');
 const { encodeBgpLsAttribute } = require('../../utils/bgp/bgpLsAttribute');
 const { encodeSrPolicyNlri, encodeSrPolicyTunnel } = require('../../utils/bgp/addressFamily/srPolicy');
-const { writeUInt32, ipToBytes, writeUInt16 } = require('../../utils/ipUtils');
+const { writeUInt32, ipToBytes, writeUInt16, writeUInt24 } = require('../../utils/ipUtils');
 const { getIpType, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
 const { isConfederation } = require('../../utils/bgp/bgpAsPath');
 const {
@@ -23,18 +33,29 @@ const BgpRoute = require('./bgpRoute');
 const { ATTRIBUTE_DEFAULTS } = require('../../utils/bgp/bgpAttributeRegistry');
 const { encodeExtendedCommunities } = require('../../../shared/bgpExtendedCommunities');
 
+const MAX_ASNS_PER_SEGMENT = 255;
+const MAX_SHORT_ATTRIBUTE_BYTES = 255;
+const MAX_QP_NLRI_BYTES = 255;
+const MAX_DQPN_ONE_OCTET = 0xff;
+const MAX_DQPN_TWO_OCTETS = 0xffff;
+const MAX_DQPN = 0xffffff;
+const VPN_IPV6_NEXT_HOP_BYTES = BgpConst.BGP_RD_LEN + BgpConst.IPV6_HOST_BYTE_LEN;
+const MP_REACH_RESERVED = 0;
+const SID_RESERVED = 0;
+const SID_FLAGS_NONE = 0;
+
 const MAX_PENDING_ROUTE_STREAM_ROUTES = 2000;
 const MAX_CONFIGURED_ATTRIBUTE_CACHE_ENTRIES = 64;
 
 function encodeAsPathSegments(segments, use4ByteAsn) {
     const bytes = [];
     for (const { type, asNumbers } of segments) {
-        for (let index = 0; index < asNumbers.length; index += 255) {
-            const segment = asNumbers.slice(index, index + 255);
+        for (let index = 0; index < asNumbers.length; index += MAX_ASNS_PER_SEGMENT) {
+            const segment = asNumbers.slice(index, index + MAX_ASNS_PER_SEGMENT);
             bytes.push(type, segment.length);
             for (const asn of segment)
                 bytes.push(
-                    ...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn > 0xffff ? BgpConst.BGP_AS_TRANS : asn))
+                    ...(use4ByteAsn ? writeUInt32(asn) : writeUInt16(asn > MAX_AS2 ? BgpConst.BGP_AS_TRANS : asn))
                 );
         }
     }
@@ -57,28 +78,13 @@ function parseRouteCommunities(communities) {
 }
 
 function encodeQpDqpn(dqpn) {
-    if (!Number.isInteger(dqpn) || dqpn < 0 || dqpn > 0xffffff) {
+    if (!Number.isInteger(dqpn) || dqpn < 0 || dqpn > MAX_DQPN) {
         throw new Error(`DQPN ${dqpn} exceeds supported 24-bit range`);
     }
 
-    if (dqpn <= 0xff) {
-        return {
-            bitLength: 8,
-            bytes: [dqpn]
-        };
-    }
-
-    if (dqpn <= 0xffff) {
-        return {
-            bitLength: 16,
-            bytes: [(dqpn >> 8) & 0xff, dqpn & 0xff]
-        };
-    }
-
-    return {
-        bitLength: 24,
-        bytes: [(dqpn >> 16) & 0xff, (dqpn >> 8) & 0xff, dqpn & 0xff]
-    };
+    const bytes =
+        dqpn <= MAX_DQPN_ONE_OCTET ? [dqpn] : dqpn <= MAX_DQPN_TWO_OCTETS ? writeUInt16(dqpn) : writeUInt24(dqpn);
+    return { bitLength: bytes.length * OCTET_BITS, bytes };
 }
 
 function normalizeMplsLabel(label) {
@@ -91,8 +97,8 @@ function normalizeMplsLabel(label) {
 }
 
 function encodeMplsLabel(label, bottom = true) {
-    const value = (normalizeMplsLabel(label) << 4) | (bottom ? 1 : 0);
-    return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+    const value = (normalizeMplsLabel(label) << MPLS_LABEL_SHIFT) | (bottom ? MPLS_BOTTOM_OF_STACK : 0);
+    return writeUInt24(value);
 }
 
 class BgpPeer {
@@ -221,7 +227,7 @@ class BgpPeer {
 
     buildIpPrefixNlri(route, includePathId = false) {
         const prefixBytes = ipToBytes(route.ip);
-        const prefixLength = Math.ceil(route.mask / 8);
+        const prefixLength = Math.ceil(route.mask / OCTET_BITS);
         const nlri = [];
         if (includePathId) {
             nlri.push(...writeUInt32(this.getRoutePathId(route)));
@@ -305,7 +311,7 @@ class BgpPeer {
         if (fourOctet) return path;
         // RFC 6793 §4.2.2 excludes confederation segments from AS4_PATH.
         const as4Segments = segments.filter(segment => !isConfederation(segment));
-        if (as4Segments.some(segment => segment.asNumbers.some(asn => asn > 0xffff))) {
+        if (as4Segments.some(segment => segment.asNumbers.some(asn => asn > MAX_AS2))) {
             path.push(
                 ...this.buildPathAttribute(
                     types.AS4_PATH,
@@ -372,23 +378,35 @@ class BgpPeer {
             routeAttr.attributePolicy === 'configured'
                 ? structureFields.map(key => {
                       const value = routeAttr.srv6SidStructure?.[key];
-                      if (!Number.isInteger(value) || value < 0 || value > 128)
+                      if (!Number.isInteger(value) || value < 0 || value > BgpConst.IPV6_HOST_LEN)
                           throw new Error(`SRv6 SID结构字段 ${key} 无效`);
                       return value;
                   })
                 : structureFields.map(key => ATTRIBUTE_DEFAULTS.srv6[key]);
-        const sidStructureSubSubTlv = [0x01, ...writeUInt16(6), ...structureValues];
+        const sidStructureSubSubTlv = [
+            SID_STRUCTURE_SUB_SUB_TLV,
+            ...writeUInt16(structureValues.length),
+            ...structureValues
+        ];
         const sidInformationValue = [
-            0x00,
+            SID_RESERVED,
             ...sidBytes,
-            0x00,
+            SID_FLAGS_NONE,
             ...writeUInt16(endpointBehavior),
-            0x00,
+            SID_RESERVED,
             ...sidStructureSubSubTlv
         ];
-        const sidInformationSubTlv = [0x01, ...writeUInt16(sidInformationValue.length), ...sidInformationValue];
-        const serviceTlvValue = [0x00, ...sidInformationSubTlv];
-        return [serviceType === 'l2' ? 0x06 : 0x05, ...writeUInt16(serviceTlvValue.length), ...serviceTlvValue];
+        const sidInformationSubTlv = [
+            SID_INFORMATION_SUB_TLV,
+            ...writeUInt16(sidInformationValue.length),
+            ...sidInformationValue
+        ];
+        const serviceTlvValue = [SID_RESERVED, ...sidInformationSubTlv];
+        return [
+            serviceType === 'l2' ? PREFIX_SID_TLV.SRV6_L2_SERVICE : PREFIX_SID_TLV.SRV6_L3_SERVICE,
+            ...writeUInt16(serviceTlvValue.length),
+            ...serviceTlvValue
+        ];
     }
 
     buildEvpnSrv6PrefixSidAttribute(entries) {
@@ -418,7 +436,7 @@ class BgpPeer {
         const address = ipToBytes(ip);
         if (this.usesFourOctetAs())
             return this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt32(as), ...address]);
-        if (as <= 0xffff) return this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt16(as), ...address]);
+        if (as <= MAX_AS2) return this.buildPathAttribute(types.AGGREGATOR, flags, [...writeUInt16(as), ...address]);
 
         // RFC 6793 §4.2.2 preserves a non-mappable ASN across a two-octet peer.
         return [
@@ -641,10 +659,10 @@ class BgpPeer {
 
     buildPathAttribute(type, flags, value) {
         const attr = [];
-        if (value.length > 255) flags |= BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH;
+        if (value.length > MAX_SHORT_ATTRIBUTE_BYTES) flags |= BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH;
         attr.push(flags);
         attr.push(type);
-        if (value.length > 255 || flags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) {
+        if (value.length > MAX_SHORT_ATTRIBUTE_BYTES || flags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) {
             attr.push(...writeUInt16(value.length));
         } else {
             attr.push(value.length);
@@ -821,7 +839,7 @@ class BgpPeer {
         msgLen += 1 + nextHopBytes.length;
 
         // Reserved
-        attr.push(0x00);
+        attr.push(MP_REACH_RESERVED);
         msgLen += 1;
 
         // NLRI
@@ -1257,8 +1275,12 @@ class BgpPeer {
             route &&
             this.instance.afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 &&
             this.instance.safi === BgpConst.BGP_SAFI_TYPE.SAFI_VPN &&
-            this.getMpReachNextHopBytes(route).length === 24 &&
-            !this.session.isExtendedNextHopEnabled?.(this.instance.afi, this.instance.safi, 2)
+            this.getMpReachNextHopBytes(route).length === VPN_IPV6_NEXT_HOP_BYTES &&
+            !this.session.isExtendedNextHopEnabled?.(
+                this.instance.afi,
+                this.instance.safi,
+                BgpConst.BGP_AFI_TYPE.AFI_IPV6
+            )
         )
             return null;
         if (this.getFamilyNlriEncoder()) return this.buildUpdateMpMsg.bind(this);
@@ -1707,10 +1729,14 @@ class BgpPeer {
         const label = route.label ?? ATTRIBUTE_DEFAULTS.label.value;
         const labelBytes = labelAbsent ? [] : encodeMplsLabel(label, true);
         const prefixBytes = ipToBytes(route.ip);
-        const prefixByteLength = Math.ceil(route.mask / 8);
-        const nlriBitLength = labelBytes.length * 8 + Number(route.mask);
+        const prefixByteLength = Math.ceil(route.mask / OCTET_BITS);
+        const nlriBitLength = labelBytes.length * OCTET_BITS + Number(route.mask);
 
-        if (!Number.isInteger(Number(route.mask)) || Number(route.mask) < 0 || Number(route.mask) > 32) {
+        if (
+            !Number.isInteger(Number(route.mask)) ||
+            Number(route.mask) < 0 ||
+            Number(route.mask) > BgpConst.IP_HOST_LEN
+        ) {
             throw new Error(`Invalid IPv4 labeled-unicast NLRI length ${nlriBitLength}`);
         }
 
@@ -1732,15 +1758,15 @@ class BgpPeer {
         if (!dqpnAbsent) {
             const dqpn = Number(route.dqpn || 0);
             const { bitLength: dqpnBitLength, bytes: dqpnBytes } = encodeQpDqpn(dqpn);
-            nlri.push(1); // type = 1
+            nlri.push(QP_TLV.DQPN);
             nlri.push(dqpnBitLength); // length（bit 数）
             nlri.push(...dqpnBytes); // DQPN 值
         }
 
         // TLV 2: prefix，length 为 bit 数，value 为 ceil(mask/8) 字节
         const prefixBytes = ipToBytes(route.ip);
-        const prefixByteLength = Math.ceil(route.mask / 8);
-        nlri.push(2); // type = 2
+        const prefixByteLength = Math.ceil(route.mask / OCTET_BITS);
+        nlri.push(QP_TLV.PREFIX);
         nlri.push(route.mask); // length（bit 数）
         nlri.push(...prefixBytes.slice(0, prefixByteLength)); // 前缀字节
 
@@ -1748,8 +1774,8 @@ class BgpPeer {
         const totalLength = nlri.length;
 
         // 检查长度是否超过255
-        if (totalLength > 255) {
-            throw new Error(`NLRIs total length ${totalLength} exceeds 255`);
+        if (totalLength > MAX_QP_NLRI_BYTES) {
+            throw new Error(`NLRIs total length ${totalLength} exceeds ${MAX_QP_NLRI_BYTES}`);
         }
 
         // 在最前面加上总长度（1字节）

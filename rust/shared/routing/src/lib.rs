@@ -15,8 +15,15 @@ use std::{
 };
 use tokio::sync::{watch, RwLock};
 
+pub use netnexus_bgp::MrtImport;
 pub use netnexus_bmp::BmpQuery;
 pub use netnexus_contracts::Error;
+pub use profiles::{ao_change, rpki_credentials};
+
+// Revision and worker generation must fit exactly in a JavaScript number.
+const REVISION_BITS: u32 = u32::BITS;
+const GENERATION_BITS: u32 = f64::MANTISSA_DIGITS - REVISION_BITS;
+const MAX_CONCURRENT_READERS: u32 = 4;
 
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
@@ -43,7 +50,44 @@ enum Driver {
 }
 
 impl Driver {
+    fn bgp(&self) -> Result<&Bgp, Error> {
+        match self {
+            Self::Bgp(bgp) => Ok(bgp),
+            _ => Err(Error::Invalid("请先启动 BGP 服务".into())),
+        }
+    }
+
     async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value, Error> {
+        let result = self.dispatch(method, args).await;
+        match &result {
+            Ok(data)
+                if method.starts_with("get") && tracing::event_enabled!(tracing::Level::INFO) =>
+            {
+                // Only the operation and numeric result metadata are safe to log.
+                // The returned rows can contain untrusted packet data or settings.
+                let rows = data.as_array().or_else(|| data["list"].as_array());
+                if let Some(rows) = rows {
+                    tracing::info!(
+                        method,
+                        count = rows.len(),
+                        total = data["total"].as_u64(),
+                        page = data["page"].as_u64(),
+                        page_size = data["pageSize"].as_u64(),
+                        "路由协议查询完成"
+                    );
+                } else {
+                    tracing::debug!(method, "路由协议查询完成");
+                }
+            }
+            Err(_) if matches!(self, Self::Settings(..)) || method.ends_with("Settings") => {
+                tracing::error!(method, "路由协议配置或离线操作失败");
+            }
+            _ => {}
+        }
+        result
+    }
+
+    async fn dispatch(&self, method: &str, args: Vec<Value>) -> Result<Value, Error> {
         match self {
             Driver::Settings(protocol, directory) => {
                 let (protocol, directory, method) =
@@ -60,9 +104,6 @@ impl Driver {
                 match method {
                     "loadTcpAoSettings" | "saveTcpAoSettings" | "loadTcpMd5Settings"
                     | "saveTcpMd5Settings" => {
-                        if method.starts_with("save") && bmp.running().await {
-                            return Err(Error::Invalid("修改 TCP 认证前请先停止 BMP 服务".into()));
-                        }
                         let current = config().await.map_err(Error::Internal)?;
                         profiles::settings(
                             secrets,
@@ -77,6 +118,7 @@ impl Driver {
                             .next()
                             .ok_or_else(|| Error::Invalid("缺少 BMP 配置".into()))?;
                         let auth = profiles::credentials(secrets, &config)
+                            .inspect_err(|_| tracing::error!(method, "读取 BMP TCP 认证配置失败"))
                             .map_err(|err| Error::Invalid(err.to_string()))?;
                         if method == "startBmp" {
                             bmp.start_authenticated(config, auth).await
@@ -112,9 +154,12 @@ pub struct RoutingRevisions {
 impl RoutingRevisions {
     pub fn new(generation: u64) -> anyhow::Result<Self> {
         // Revisions must be exact JSON numbers in the shared renderer.
-        anyhow::ensure!(generation < (1 << 21), "路由服务重启次数超出范围");
+        anyhow::ensure!(
+            generation < (1 << GENERATION_BITS),
+            "路由服务重启次数超出范围"
+        );
         Ok(Self {
-            initial: generation << 32,
+            initial: generation << REVISION_BITS,
             documents: HashMap::new(),
         })
     }
@@ -132,6 +177,7 @@ struct Controller {
 
 enum Operation {
     Request(String, Vec<Value>),
+    ImportMrt(MrtImport, std::fs::File),
     Config {
         name: String,
         update: Option<(u64, Value)>,
@@ -163,10 +209,17 @@ impl Controller {
         }
         match op {
             Operation::Request(method, args) => self.driver.call(&method, args).await,
+            Operation::ImportMrt(job, file) => self
+                .driver
+                .bgp()?
+                .import_mrt(job, file)
+                .await
+                .map_err(|e| Error::Invalid(e.to_string())),
             Operation::Config { name, update } => {
                 let revision = revisions.get(&name);
                 if let Some((expected, config)) = update {
                     if revision != expected {
+                        tracing::warn!(document = %name, revision, expected, "路由协议配置版本冲突");
                         return Err(Error::StaleRevision);
                     }
                     if !config.is_object() {
@@ -184,10 +237,12 @@ impl Controller {
                     self.driver
                         .call(&format!("save{name}"), vec![config])
                         .await?;
+                    tracing::info!(document = %name, revision = next, "路由协议配置已保存");
                     revisions.documents.insert(name, next);
                     Ok(json!({"revision":next}))
                 } else {
                     let config = self.driver.call(&format!("load{name}"), vec![]).await?;
+                    tracing::debug!(document = %name, revision, "路由协议配置已读取");
                     Ok(json!({"revision":revision,"config":config}))
                 }
             }
@@ -226,6 +281,7 @@ impl Controller {
 
 pub struct Routing {
     controllers: HashMap<Protocol, Arc<Controller>>,
+    bmp_failure: std::sync::Mutex<Option<Value>>,
 }
 
 impl Routing {
@@ -258,6 +314,7 @@ impl Routing {
     pub fn disabled() -> Self {
         Self {
             controllers: HashMap::new(),
+            bmp_failure: Default::default(),
         }
     }
 
@@ -292,12 +349,32 @@ impl Routing {
                 protocol,
                 Arc::new(Controller {
                     driver,
-                    revisions: RwLock::with_max_readers(RoutingRevisions::new(generation)?, 4),
+                    revisions: RwLock::with_max_readers(
+                        RoutingRevisions::new(generation)?,
+                        MAX_CONCURRENT_READERS,
+                    ),
                     stopping: stopping.clone(),
                 }),
             );
         }
-        Ok(Self { controllers })
+        Ok(Self {
+            controllers,
+            bmp_failure: Default::default(),
+        })
+    }
+
+    /// Retain a terminal listener error across the handoff to offline settings.
+    pub fn observe_bmp_runtime(&self, data: &Value) {
+        let mut failure = self.bmp_failure.lock().unwrap();
+        if data["running"] == true {
+            failure.take();
+        } else if data["unexpected"] == true {
+            *failure = Some(data.clone());
+        }
+    }
+
+    pub fn bmp_stopped_with_error(&self) -> bool {
+        self.bmp_failure.lock().unwrap().is_some()
     }
 
     fn controller(&self, protocol: Protocol) -> Result<&Arc<Controller>, Error> {
@@ -318,6 +395,12 @@ impl Routing {
             return Err(Error::Stopping);
         }
         if revisions.get(protocol.config()) != revision {
+            tracing::warn!(
+                document = protocol.config(),
+                expected = revision,
+                revision = revisions.get(protocol.config()),
+                "协议启停配置版本冲突"
+            );
             return Err(Error::StaleRevision);
         }
         Ok(revisions.clone())
@@ -328,8 +411,41 @@ impl Routing {
         protocol: Protocol,
         revisions: RoutingRevisions,
     ) -> Result<(), Error> {
-        *self.controller(protocol)?.revisions.write().await = revisions;
+        let controller = self.controller(protocol)?;
+        let mut current = controller.revisions.write().await;
+        let mut revisions = revisions;
+        // Profile edits stay on the host while the collector is running.
+        // Its older copy cannot roll the editor revision back on clean stop.
+        if protocol == Protocol::Bmp
+            && matches!(controller.driver, Driver::Settings(..))
+            && revisions.initial == current.initial
+        {
+            for name in ["TcpAoSettings", "TcpMd5Settings"] {
+                if let Some(&latest) = current.documents.get(name) {
+                    revisions.documents.insert(name.to_owned(), latest);
+                }
+            }
+        }
+        *current = revisions;
         Ok(())
+    }
+
+    pub async fn prepare_mrt(&self, family: u8, limit: Option<u32>) -> Result<MrtImport, Error> {
+        let controller = self.controller(Protocol::Bgp)?;
+        if *controller.stopping.borrow() {
+            return Err(Error::Stopping);
+        }
+        controller
+            .driver
+            .bgp()?
+            .prepare_mrt(family, limit)
+            .await
+            .map_err(|e| Error::Invalid(e.to_string()))
+    }
+
+    pub async fn import_mrt(&self, job: MrtImport, file: std::fs::File) -> Result<Value, Error> {
+        self.run(Protocol::Bgp, Operation::ImportMrt(job, file))
+            .await
     }
 
     async fn run(&self, protocol: Protocol, op: Operation) -> Result<Value, Error> {
@@ -371,8 +487,17 @@ impl Routing {
         method: &str,
         args: Vec<Value>,
     ) -> Result<Value, Error> {
-        self.run(protocol, Operation::Request(method.to_owned(), args))
-            .await
+        let mut result = self
+            .run(protocol, Operation::Request(method.to_owned(), args))
+            .await?;
+        if protocol == Protocol::Bmp && method == "getRuntimeState" && result["running"] == false {
+            if let Some(error) = self.bmp_failure.lock().unwrap().as_ref() {
+                for key in ["unexpected", "code", "reason"] {
+                    result[key] = error[key].clone();
+                }
+            }
+        }
+        Ok(result)
     }
 
     pub async fn running(&self) -> bool {

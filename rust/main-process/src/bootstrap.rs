@@ -5,6 +5,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+const INVALID_WORKER_ARGUMENTS: i32 = 2;
+
 static PROCESS_HOST: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn is_process_host() -> bool {
@@ -24,7 +26,7 @@ pub fn init_process_host() {
         .next()
         .and_then(|name| KINDS.into_iter().find(|k| k.name() == name));
     let Some(kind) = kind.filter(|_| args.next().is_none()) else {
-        std::process::exit(2);
+        std::process::exit(INVALID_WORKER_ARGUMENTS);
     };
     netnexus_sub_process::run(kind)
 }

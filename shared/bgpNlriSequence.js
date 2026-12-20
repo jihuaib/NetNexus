@@ -1,4 +1,5 @@
 const ipaddr = require('ipaddr.js');
+const routeTypes = require('./bgpRouteTypes.json');
 const rdCodec = require('./bgpRouteDistinguisher.js');
 const srPolicy = require('./bgpSrPolicy.js');
 const conditions = require('./bgpAttributeConditions.js');
@@ -25,7 +26,37 @@ const AF = {
     UNREACH4: 21,
     UNREACH6: 22
 };
+const { EVPN, MVPN } = routeTypes;
+const { BEHAVIOR } = evpn;
 const UINT32 = 0xffffffff;
+const IPV4_BITS = 32;
+const IPV6_BITS = 128;
+const OCTET_BITS = 8;
+const OCTET_MASK = 0xffn;
+const MAC_BITS = 48;
+const ESI_BITS = 80;
+const ESI_TYPE_SHIFT = BigInt(ESI_BITS - OCTET_BITS);
+const HEX_PER_OCTET = 2;
+const BITS_PER_HEX_DIGIT = OCTET_BITS / HEX_PER_OCTET;
+const MVPN_HEADER_BYTES = 2;
+const MVPN_HEADER_DIGITS = MVPN_HEADER_BYTES * HEX_PER_OCTET;
+const MAX_MVPN_VALUE_BYTES = 255;
+const MAX_LEAF_V4_DIGITS = (MAX_MVPN_VALUE_BYTES - IPV4_BITS / OCTET_BITS) * HEX_PER_OCTET;
+const MAX_LEAF_V6_DIGITS = (MAX_MVPN_VALUE_BYTES - IPV6_BITS / OCTET_BITS) * HEX_PER_OCTET;
+const DEFAULT_QP_START_BIT = 112;
+const QP_START_BITS = [64, 80, 92, 96, DEFAULT_QP_START_BIT];
+const IPV4_UNICAST_START = 0x01000000n;
+const IPV4_MULTICAST_START = 0xe0000000n;
+const IPV4_MULTICAST_END = 0xf0000000n;
+
+// SplitMix64 keeps route previews and generated rows reproducible for the same seed.
+const SAMPLE_BITS = 64n;
+const SAMPLE_MASK = (1n << SAMPLE_BITS) - 1n;
+const SAMPLE_INCREMENT = 0x9e3779b97f4a7c15n;
+const MIX_FIRST = 0xbf58476d1ce4e5b9n;
+const MIX_SECOND = 0x94d049bb133111ebn;
+const MIX_SHIFTS = [30n, 27n, 31n];
+const SEED_MULTIPLIER = 131n;
 const MODES = ['fixed', 'increment', 'random', 'list'];
 const ruleKeys = {
     addPath: 'pathId',
@@ -58,8 +89,8 @@ function bitsFor(config) {
               : (config.prefix ?? config.ip ?? config.ipPrefix);
     return [AF.IPV6, AF.VPNV6, AF.QP6, AF.MULTICAST6, AF.UNREACH6].includes(family(config)) ||
         (family(config) === AF.EVPN && String(first).includes(':'))
-        ? 128
-        : 32;
+        ? IPV6_BITS
+        : IPV4_BITS;
 }
 const labels = {
     prefix: 'Prefix',
@@ -121,27 +152,34 @@ function getNlriFields(config) {
     }
     if (af === AF.MDT4) {
         add('rd', 'rd');
-        add('originatingRouterIp', 'ip', { bits: 32, label: 'PE Address' });
-        add('groupIp', 'ip', { bits: 32, label: 'MDT Group' });
+        add('originatingRouterIp', 'ip', { bits: IPV4_BITS, label: 'PE Address' });
+        add('groupIp', 'ip', { bits: IPV4_BITS, label: 'MDT Group' });
     } else if (isMvpn(af)) {
-        const bits = af === AF.MVPN6 ? 128 : 32;
-        if (type !== 4) add('rd', 'rd');
-        if ([2, 6, 7].includes(type)) add('sourceAs', 'number', { max: UINT32 });
-        if ([3, 5, 6, 7].includes(type)) {
+        const bits = af === AF.MVPN6 ? IPV6_BITS : IPV4_BITS;
+        if (type !== MVPN.LEAF_AD) add('rd', 'rd');
+        if ([MVPN.INTER_AS_I_PMSI_AD, MVPN.SHARED_TREE_JOIN, MVPN.SOURCE_TREE_JOIN].includes(type))
+            add('sourceAs', 'number', { max: UINT32 });
+        if ([MVPN.S_PMSI_AD, MVPN.SOURCE_ACTIVE_AD, MVPN.SHARED_TREE_JOIN, MVPN.SOURCE_TREE_JOIN].includes(type)) {
             add('sourceIp', 'ip', { bits });
             add('groupIp', 'ip', { bits });
         }
-        if (type === 4) add('leafRouteKey', 'leaf', { modes: ['fixed', 'list'] });
-        if ([1, 3, 4].includes(type)) add('originatingRouterIp', 'ip', { bits: af === AF.MVPN4 ? 32 : undefined });
+        if (type === MVPN.LEAF_AD) add('leafRouteKey', 'leaf', { modes: ['fixed', 'list'] });
+        if ([MVPN.INTRA_AS_I_PMSI_AD, MVPN.S_PMSI_AD, MVPN.LEAF_AD].includes(type))
+            add('originatingRouterIp', 'ip', { bits: af === AF.MVPN4 ? IPV4_BITS : undefined });
     } else if (af === AF.EVPN) {
-        if ([1, 2, 4, 5].includes(type)) add('esi', 'hex', { bits: 80, identity: [1, 4].includes(type) });
-        if ([1, 2, 3, 5].includes(type)) add('ethernetTagId', 'number', { max: UINT32 });
-        if (type === 2) {
-            add('macAddress', 'hex', { bits: 48 });
+        if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.ETHERNET_SEGMENT, EVPN.IP_PREFIX].includes(type))
+            add('esi', 'hex', {
+                bits: ESI_BITS,
+                identity: [EVPN.AUTO_DISCOVERY, EVPN.ETHERNET_SEGMENT].includes(type)
+            });
+        if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.INCLUSIVE_MULTICAST, EVPN.IP_PREFIX].includes(type))
+            add('ethernetTagId', 'number', { max: UINT32 });
+        if (type === EVPN.MAC_IP) {
+            add('macAddress', 'hex', { bits: MAC_BITS });
             add('ipAddress', 'ip', { optional: true });
         }
-        if ([3, 4].includes(type)) add('originatingRouterIp', 'ip');
-        if (type === 5) {
+        if ([EVPN.INCLUSIVE_MULTICAST, EVPN.ETHERNET_SEGMENT].includes(type)) add('originatingRouterIp', 'ip');
+        if (type === EVPN.IP_PREFIX) {
             prefixes();
             add('gatewayIp', 'ip', { optional: true, identity: false, bits: bitsFor(config) });
         }
@@ -159,7 +197,7 @@ function getNlriFields(config) {
         if (
             !configured.has(def.type) ||
             !conditions.isAttributeApplicable(def, config) ||
-            (af === AF.EVPN && type === 3 && ['label', 'vni'].includes(def.type))
+            (af === AF.EVPN && type === EVPN.INCLUSIVE_MULTICAST && ['label', 'vni'].includes(def.type))
         )
             continue;
         if (!fields.some(item => item.key === ruleKeys[def.type])) fields.push(ruleField(def));
@@ -201,13 +239,21 @@ function defaultPattern(config, key) {
     if (key === 'prefix') step = config.ipStep ?? 1;
     if (af === AF.EVPN) {
         if (key === 'macAddress') step = config.macStep ?? 1;
-        if (key === 'ethernetTagId' && type === 1 && Number(config.ethernetTagId) !== UINT32)
+        if (key === 'ethernetTagId' && type === EVPN.AUTO_DISCOVERY && Number(config.ethernetTagId) !== UINT32)
             step = config.ethernetTagStep ?? 1;
         if (key === 'originatingRouterIp' || (key === 'ipAddress' && present(config.ipAddress)))
             step = config.ipStep ?? 1;
     }
     if (af === AF.MDT4 && key === 'originatingRouterIp') step = 1;
-    if (isMvpn(af) && key === (type === 2 ? 'sourceAs' : [1, 4].includes(type) ? 'originatingRouterIp' : 'groupIp'))
+    if (
+        isMvpn(af) &&
+        key ===
+            (type === MVPN.INTER_AS_I_PMSI_AD
+                ? 'sourceAs'
+                : [MVPN.INTRA_AS_I_PMSI_AD, MVPN.LEAF_AD].includes(type)
+                  ? 'originatingRouterIp'
+                  : 'groupIp')
+    )
         step = 1;
     const mode =
         key === 'prefix' && config.ipGenerationMode === 'rangeIncrement'
@@ -263,10 +309,14 @@ function valueCodec(f, value, config) {
         const rd = rdCodec.parseRouteDistinguisher(value);
         const perEs =
             family(config) === AF.EVPN &&
-            Number(config.routeType) === 1 &&
+            Number(config.routeType) === EVPN.AUTO_DISCOVERY &&
             Number(config.ethernetTagId) === UINT32 &&
             getNlriPattern(config, 'ethernetTagId').mode === 'fixed';
-        if (family(config) === AF.EVPN && (Number(config.routeType) === 4 || perEs) && rd.type !== 1)
+        if (
+            family(config) === AF.EVPN &&
+            (Number(config.routeType) === EVPN.ETHERNET_SEGMENT || perEs) &&
+            rd.type !== rdCodec.RD_TYPE.IPV4
+        )
             fail('必须使用 IPv4 管理员');
         if (perEs && rd.assigned === 0) fail('数值必须为非零值');
         return {
@@ -287,17 +337,19 @@ function valueCodec(f, value, config) {
             fail('需要有效的 IP 地址');
         const address = ipaddr.parse(input);
         const bytes = address.toByteArray();
-        const bits = bytes.length * 8;
-        if (f.bits && f.bits !== bits) fail(`需要 IPv${f.bits === 32 ? '4' : '6'} 地址`);
+        const bits = bytes.length * OCTET_BITS;
+        if (f.bits && f.bits !== bits) fail(`需要 IPv${f.bits === IPV4_BITS ? '4' : '6'} 地址`);
         return {
             domain: 'ip:' + bits,
             bits,
-            number: bytes.reduce((n, b) => (n << 8n) + BigInt(b), 0n),
+            number: bytes.reduce((n, b) => (n << BigInt(OCTET_BITS)) + BigInt(b), 0n),
             max: bitMax(bits),
             format: n =>
                 ipaddr
                     .fromByteArray(
-                        Array.from({ length: bits / 8 }, (_, i) => Number((n >> BigInt(bits - 8 - i * 8)) & 255n))
+                        Array.from({ length: bits / OCTET_BITS }, (_, i) =>
+                            Number((n >> BigInt(bits - OCTET_BITS * (i + 1))) & OCTET_MASK)
+                        )
                     )
                     .toString()
         };
@@ -308,29 +360,39 @@ function valueCodec(f, value, config) {
         .toLowerCase();
     if (!/^(?:[\da-f]{2})+$/.test(hex)) fail('需要十六进制字节');
     if (f.kind === 'leaf') {
-        if (hex.length / 2 > 251 || hex.length < 4 || parseInt(hex.slice(2, 4), 16) !== hex.length / 2 - 2)
+        if (
+            hex.length > MAX_LEAF_V4_DIGITS ||
+            hex.length < MVPN_HEADER_DIGITS ||
+            parseInt(hex.slice(HEX_PER_OCTET, MVPN_HEADER_DIGITS), 16) !==
+                hex.length / HEX_PER_OCTET - MVPN_HEADER_BYTES
+        )
             fail('Route Key 的长度与引用的 NLRI 不符');
-    } else if (hex.length * 4 !== f.bits) fail(`需要 ${f.bits / 8} 字节`);
+    } else if (hex.length * BITS_PER_HEX_DIGIT !== f.bits) fail(`需要 ${f.bits / OCTET_BITS} 字节`);
     const format = n => {
         const text = n.toString(16).padStart(hex.length, '0');
         return f.kind === 'leaf' ? text : text.match(/../g).join(':');
     };
-    return { domain: f.kind + ':' + hex.length, number: BigInt('0x' + hex), max: bitMax(hex.length * 4), format };
+    return {
+        domain: f.kind + ':' + hex.length,
+        number: BigInt('0x' + hex),
+        max: bitMax(hex.length * BITS_PER_HEX_DIGIT),
+        format
+    };
 }
 
 // A seed and row index give a repeatable sample for the preview, validation, and
 // worker, independent of the order in which each consumer requests rows.
 function sample(min, max, tick, seed) {
-    const mask = bitMax(64);
+    const mask = SAMPLE_MASK;
     let x = (BigInt(tick) + seed) & mask;
     let value = 0n;
     const span = max - min + 1n;
-    for (let word = 0n; 1n << word < span; word += 64n) {
-        x = (x + 0x9e3779b97f4a7c15n) & mask;
+    for (let word = 0n; 1n << word < span; word += SAMPLE_BITS) {
+        x = (x + SAMPLE_INCREMENT) & mask;
         let z = x;
-        z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
-        z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
-        value = (value << 64n) | (z ^ (z >> 31n));
+        z = ((z ^ (z >> MIX_SHIFTS[0])) * MIX_FIRST) & mask;
+        z = ((z ^ (z >> MIX_SHIFTS[1])) * MIX_SECOND) & mask;
+        value = (value << SAMPLE_BITS) | (z ^ (z >> MIX_SHIFTS[2]));
     }
     return min + (value % span);
 }
@@ -387,7 +449,7 @@ function compileField(f, pattern, value, config, count) {
         if (lo.domain !== hi.domain || lo.number > hi.number)
             invalid(key, `${f.label} 随机最大值必须与最小值同类型且不小于最小值`);
         const seed = [...(String(config.nlriSeed ?? 0) + ':' + key)].reduce(
-            (n, ch) => (n * 131n + BigInt(ch.charCodeAt(0))) & bitMax(64),
+            (n, ch) => (n * SEED_MULTIPLIER + BigInt(ch.charCodeAt(0))) & SAMPLE_MASK,
             0n
         );
         return {
@@ -412,12 +474,16 @@ function compileField(f, pattern, value, config, count) {
     const step = mode === 'fixed' ? 0n : decimal(pattern.step ?? 1, key, f.label + ' 步长', true) * unit;
     if (!f.ruleType && mode !== 'fixed' && step < 1n) invalid(key, `${f.label} 步长必须为正整数`);
     if (mode === 'rangeIncrement') {
-        if (family(config) !== AF.QP6 || Number(config.mask) !== 128 || getNlriPattern(config, 'mask').mode !== 'fixed')
+        if (
+            family(config) !== AF.QP6 ||
+            Number(config.mask) !== IPV6_BITS ||
+            getNlriPattern(config, 'mask').mode !== 'fixed'
+        )
             invalid('mask', '区间递增仅支持 IPv6 QP /128 主机路由');
-        const bit = Number(config.ipRangeStartBit ?? 112);
-        if (![64, 80, 92, 96, 112].includes(bit)) invalid('ipRangeStartBit', '递增起始位请选择 64、80、92、96 或 112');
+        const bit = Number(config.ipRangeStartBit ?? DEFAULT_QP_START_BIT);
+        if (!QP_START_BITS.includes(bit)) invalid('ipRangeStartBit', '递增起始位请选择 64、80、92、96 或 112');
         if (step < 1n) invalid(key, 'QP指定范围递增IP步长必须为正整数');
-        const suffix = bitMax(128 - bit);
+        const suffix = bitMax(IPV6_BITS - bit);
         const capacity = (suffix - (initial & suffix)) / step + 1n;
         if (BigInt(Math.min(Math.floor((count - 1) / repeat), cycle ? cycle - 1 : count)) >= capacity)
             invalid('count', `递增范围超出低位地址 bit ${bit}–127，当前起点和步长最多生成 ${capacity} 个不同地址`);
@@ -452,7 +518,7 @@ function compileNlriRule(rule, config = {}, count = Number(config.count ?? 1)) {
 
 function identityRd(config, row) {
     if (isUnreachability(family(config))) return '0:0';
-    if (isMvpn(family(config)) && Number(config.routeType) === 4) return '0:0';
+    if (isMvpn(family(config)) && Number(config.routeType) === MVPN.LEAF_AD) return '0:0';
     const rd = row.rd || '0:0';
     try {
         return rdCodec.normalizeRouteDistinguisher(rd);
@@ -545,12 +611,12 @@ function validateMvpnLeafSize(axes, count) {
     // Leaf keys may occupy 251 bytes with an IPv4 PE address or 239 with an IPv6 PE address.
     if (
         !origin.domains.has('ip:128') ||
-        [...key.domains].every(domain => Number(domain.slice('leaf:'.length)) <= 239 * 2)
+        [...key.domains].every(domain => Number(domain.slice('leaf:'.length)) <= MAX_LEAF_V6_DIGITS)
     )
         return;
     const changing = origin.domains.size === 1 ? [key] : [key, origin];
     visitFieldChanges(changing, 0, count, index => {
-        if (key.at(index).length > 239 * 2 && origin.at(index).includes(':'))
+        if (key.at(index).length > MAX_LEAF_V6_DIGITS && origin.at(index).includes(':'))
             invalid('leafRouteKey', `第 ${index + 1} 条 NLRI 的 Route Key 与 IPv6 Orig Router 合计超过 255 字节`);
     });
 }
@@ -561,15 +627,22 @@ function validateEvpnRows(config, axes, count) {
     const { esi, gatewayIp, ethernetTagId, rd, ipAddress } = fields;
     const reject = (key, i, message) => invalid(key, `第 ${i + 1} 条 NLRI 的${message}`);
     const isZero = (axis, i) => valueCodec(axis, axis.at(i), config).number === 0n;
-    if (type === 5 && esi.high > 0n && gatewayIp.high > 0n) {
+    if (type === EVPN.IP_PREFIX && esi.high > 0n && gatewayIp.high > 0n) {
         visitFieldChanges([esi, gatewayIp], 0, count, i => {
             if (!isZero(esi, i) && !isZero(gatewayIp, i)) reject('gatewayIp', i, ' ESI 与 Gateway IP 不能同时为非零值');
         });
     }
-    if (type === 4) {
+    if (type === EVPN.ETHERNET_SEGMENT) {
         if (config.esImportRt)
-            valueCodec(field('esImportRt', 'hex', { bits: 48, label: 'ES-Import RT' }), config.esImportRt, config);
-        if (esi.low === 0n || (!config.esImportRt && (esi.low < 1n << 72n || esi.high >= 4n << 72n))) {
+            valueCodec(
+                field('esImportRt', 'hex', { bits: MAC_BITS, label: 'ES-Import RT' }),
+                config.esImportRt,
+                config
+            );
+        if (
+            esi.low === 0n ||
+            (!config.esImportRt && (esi.low < 1n << ESI_TYPE_SHIFT || esi.high >= 4n << ESI_TYPE_SHIFT))
+        ) {
             visitFieldChanges([esi], 0, count, i => {
                 if (isZero(esi, i)) reject('esi', i, ' ESI 不能为零');
                 if (!config.esImportRt && !['01', '02', '03'].includes(esi.at(i).slice(0, 2)))
@@ -577,12 +650,15 @@ function validateEvpnRows(config, axes, count) {
             });
         }
     }
-    const l3 = type === 2 && rulesOf(config).find(rule => rule.type === 'srv6L3');
+    const l3 = type === EVPN.MAC_IP && rulesOf(config).find(rule => rule.type === 'srv6L3');
     if (l3) {
-        const behavior = Number(l3.endpointBehavior ?? 20);
+        const behavior = Number(l3.endpointBehavior ?? BEHAVIOR.DT46);
         const wrongDomain = domain =>
             domain === 'empty' ||
-            (behavior !== 20 && (domain === 'ip:32' ? ![17, 19].includes(behavior) : ![16, 18].includes(behavior)));
+            (behavior !== BEHAVIOR.DT46 &&
+                (domain === 'ip:32'
+                    ? ![BEHAVIOR.DX4, BEHAVIOR.DT4].includes(behavior)
+                    : ![BEHAVIOR.DX6, BEHAVIOR.DT6].includes(behavior)));
         if ([...ipAddress.domains].some(wrongDomain)) {
             visitFieldChanges([ipAddress], 0, count, i => {
                 const value = ipAddress.at(i);
@@ -592,7 +668,7 @@ function validateEvpnRows(config, axes, count) {
             });
         }
     }
-    if (type !== 1 || ethernetTagId.high < BigInt(UINT32)) return;
+    if (type !== EVPN.AUTO_DISCOVERY || ethernetTagId.high < BigInt(UINT32)) return;
     const label = config.encapsulationType === 'vxlan' ? fields.vni : fields.label;
     const validRd =
         rd && rd.low > 0n && [...rd.domains].every(domain => domain.startsWith('rd:') && domain.includes('.'));
@@ -600,8 +676,10 @@ function validateEvpnRows(config, axes, count) {
     // The rule validator covers a group whose Tag is always per-ES. Here
     // check any rows that cross into per-ES while the rest use per-EVI rules.
     const changesService = service && ethernetTagId.low !== BigInt(UINT32);
-    const serviceBehavior = service && Number(service.endpointBehavior ?? (evpn.isEvpnPerEsTemplate(config) ? 24 : 23));
-    if (changesService && serviceBehavior === 24) {
+    const serviceBehavior =
+        service &&
+        Number(service.endpointBehavior ?? (evpn.isEvpnPerEsTemplate(config) ? BEHAVIOR.DT2M : BEHAVIOR.DT2U));
+    if (changesService && serviceBehavior === BEHAVIOR.DT2M) {
         visitFieldChanges([ethernetTagId], 0, count, i => {
             if (ethernetTagId.at(i) !== UINT32)
                 reject('ethernetTagId', i, ' per-EVI 路由不能使用 per-ES 的 End.DT2M Service SID');
@@ -620,7 +698,7 @@ function validateEvpnRows(config, axes, count) {
     visitFieldChanges(relevant, start, count, i => {
         if (ethernetTagId.at(i) !== UINT32) return;
         const parsed = rd && rdCodec.parseRouteDistinguisher(rd.at(i));
-        if (!parsed || parsed.type !== 1 || !parsed.assigned)
+        if (!parsed || parsed.type !== rdCodec.RD_TYPE.IPV4 || !parsed.assigned)
             reject('rd', i, ' per-ES RD 必须使用 IPv4 管理员和非零数值');
         if (isZero(esi, i)) reject('esi', i, ' per-ES ESI 必须为非零值');
         if (label && !isZero(label, i)) reject(label.key, i, ' per-ES NLRI Label必须为0');
@@ -636,7 +714,7 @@ function validateEvpnRows(config, axes, count) {
                         ? service.values[i % service.values.length]
                         : service.mode === 'increment'
                           ? compileField(
-                                field('sid', 'ip', { bits: 128 }),
+                                field('sid', 'ip', { bits: IPV6_BITS }),
                                 { mode: 'increment', step: service.step ?? 1 },
                                 service.start,
                                 perEs,
@@ -656,7 +734,14 @@ function buildNlriSequence(config) {
     if (isSrPolicy(af)) return srPolicy.buildSrPolicySequence(config);
     if (isUnreachability(af)) unreachability.assertNoAddPath(config);
     const count = bounded(config.count ?? 1, 1, Number.MAX_SAFE_INTEGER, 'count', 'Count');
-    if (af === AF.EVPN || isMvpn(af)) bounded(config.routeType, 1, af === AF.EVPN ? 5 : 7, 'routeType', 'Route Type');
+    if (af === AF.EVPN || isMvpn(af))
+        bounded(
+            config.routeType,
+            1,
+            af === AF.EVPN ? EVPN.IP_PREFIX : MVPN.SOURCE_TREE_JOIN,
+            'routeType',
+            'Route Type'
+        );
     const fields = getNlriFields(config);
     const rules = rulesOf(config);
     const defaults = {
@@ -681,12 +766,12 @@ function buildNlriSequence(config) {
     if (af === AF.MDT4) {
         const pe = axes.find(axis => axis.key === 'originatingRouterIp');
         const group = axes.find(axis => axis.key === 'groupIp');
-        if (pe.low < 0x01000000n || pe.high >= 0xe0000000n)
+        if (pe.low < IPV4_UNICAST_START || pe.high >= IPV4_MULTICAST_START)
             invalid('originatingRouterIp', 'PE Address 必须为 IPv4 单播地址');
-        if (group.low < 0xe0000000n || group.high >= 0xf0000000n)
+        if (group.low < IPV4_MULTICAST_START || group.high >= IPV4_MULTICAST_END)
             invalid('groupIp', 'MDT Group 必须为 IPv4 组播地址（224.0.0.0–239.255.255.255）');
     }
-    if (af === AF.MVPN6 && Number(config.routeType) === 4) validateMvpnLeafSize(axes, count);
+    if (af === AF.MVPN6 && Number(config.routeType) === MVPN.LEAF_AD) validateMvpnLeafSize(axes, count);
     if (af === AF.EVPN) validateEvpnRows(config, axes, count);
     const hasPrefix = fields.some(f => f.key === 'prefix');
     const mask = axes.find(f => f.key === 'mask');
@@ -694,7 +779,7 @@ function buildNlriSequence(config) {
     const align = hasPrefix && (mask.step !== 0n || prefix.mode === 'list' || prefix.mode === 'random');
     const fixed = {};
     if (config.routeType !== undefined) fixed.routeType = Number(config.routeType);
-    if (present(config.rd) && !isUnreachability(af) && !(isMvpn(af) && Number(config.routeType) === 4))
+    if (present(config.rd) && !isUnreachability(af) && !(isMvpn(af) && Number(config.routeType) === MVPN.LEAF_AD))
         fixed.rd = config.rd;
     if (present(config.pathId) && !isUnreachability(af)) fixed.pathId = Number(config.pathId);
     const at = index => {

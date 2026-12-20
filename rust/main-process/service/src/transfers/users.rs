@@ -4,6 +4,10 @@ use netnexus_ftp::User;
 use netnexus_transfer_fs::Root;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ops::RangeInclusive;
+
+const DEFAULT_USER_LIMIT: usize = 10;
+const USER_LIMITS: RangeInclusive<usize> = DEFAULT_USER_LIMIT..=1000;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -23,7 +27,7 @@ impl Default for Accounts {
     fn default() -> Self {
         Self {
             revision: 0,
-            limit: 10,
+            limit: DEFAULT_USER_LIMIT,
             users: vec![],
         }
     }
@@ -123,8 +127,12 @@ impl Runtime {
             }
             FtpUserChange::Delete(name) => accounts.users.retain(|u| u.username != name),
             FtpUserChange::Limit(limit) => {
-                if !(10..=1000).contains(&limit) {
-                    return Err(Error::Invalid("FTP 用户存储条数应为 10-1000".into()));
+                if !USER_LIMITS.contains(&limit) {
+                    return Err(Error::Invalid(format!(
+                        "FTP 用户存储条数应为 {}-{}",
+                        USER_LIMITS.start(),
+                        USER_LIMITS.end()
+                    )));
                 }
                 accounts.limit = limit;
             }

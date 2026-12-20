@@ -14,6 +14,8 @@ use tokio::{
     sync::broadcast::{self, error::RecvError},
 };
 
+const EVENT_PIPE_BYTES: usize = 64 * 1024;
+
 pub async fn serve(router: Router, events: broadcast::Receiver<Value>) {
     let events = Arc::new(events);
     let router = router.route(
@@ -43,7 +45,7 @@ pub async fn serve(router: Router, events: broadcast::Receiver<Value>) {
     );
     // Observe EOF independently of any long-lived HTTP streams. This also
     // covers SIGKILL, native crashes and the Windows host being terminated.
-    let (mut writer, reader) = aio::duplex(64 * 1024);
+    let (mut writer, reader) = aio::duplex(EVENT_PIPE_BYTES);
     let mut stdin = aio::stdin();
     let pipe = TokioIo::new(aio::join(reader, aio::stdout()));
     let http = hyper::server::conn::http2::Builder::new(TokioExecutor::new())

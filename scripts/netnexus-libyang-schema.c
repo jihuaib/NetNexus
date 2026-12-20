@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef NETNEXUS_YANG_LIBRARY
+#define schema_error(...) fprintf(stderr, __VA_ARGS__)
+#endif
+
 #define EXPORT_SCHEMA_VERSION 5
 #define ROOT_NODE_ID "yang-schema-root"
 #define MAX_EXPORT_NODES ((size_t)100000)
@@ -175,31 +179,31 @@ load_schema_path_list(const char *path, struct string_list *schema_paths)
 
     stream = fopen(path, "rb");
     if (!stream) {
-        fprintf(stderr, "Unable to open schema path list '%s': %s.\n", path, strerror(errno));
+        schema_error("Unable to open schema path list '%s': %s.\n", path, strerror(errno));
         goto cleanup;
     }
     if (fseek(stream, 0, SEEK_END)) {
-        fprintf(stderr, "Unable to determine the size of schema path list '%s'.\n", path);
+        schema_error("Unable to determine the size of schema path list '%s'.\n", path);
         goto cleanup;
     }
     file_length = ftell(stream);
     if ((file_length < 0) || fseek(stream, 0, SEEK_SET)) {
-        fprintf(stderr, "Unable to determine the size of schema path list '%s'.\n", path);
+        schema_error("Unable to determine the size of schema path list '%s'.\n", path);
         goto cleanup;
     }
     length = (size_t)file_length;
     if (!length || (length > MAX_SCHEMA_LIST_BYTES)) {
-        fprintf(stderr, "Schema path list '%s' must contain 1 to %" PRIuMAX " bytes.\n", path,
+        schema_error("Schema path list '%s' must contain 1 to %" PRIuMAX " bytes.\n", path,
                 (uintmax_t)MAX_SCHEMA_LIST_BYTES);
         goto cleanup;
     }
     buffer = malloc(length);
     if (!buffer) {
-        fprintf(stderr, "Out of memory while reading schema path list '%s'.\n", path);
+        schema_error("Out of memory while reading schema path list '%s'.\n", path);
         goto cleanup;
     }
     if (fread(buffer, 1, length, stream) != length) {
-        fprintf(stderr, "Unable to read schema path list '%s'.\n", path);
+        schema_error("Unable to read schema path list '%s'.\n", path);
         goto cleanup;
     }
 
@@ -208,11 +212,11 @@ load_schema_path_list(const char *path, struct string_list *schema_paths)
     while (cursor < end) {
         terminator = memchr(cursor, '\0', (size_t)(end - cursor));
         if (!terminator || (terminator == cursor)) {
-            fprintf(stderr, "Schema path list '%s' is not a valid non-empty NUL-separated list.\n", path);
+            schema_error("Schema path list '%s' is not a valid non-empty NUL-separated list.\n", path);
             goto cleanup;
         }
         if (string_list_add(schema_paths, cursor, 1)) {
-            fprintf(stderr, "Unable to add an entry from schema path list '%s'.\n", path);
+            schema_error("Unable to add an entry from schema path list '%s'.\n", path);
             goto cleanup;
         }
         cursor = terminator + 1;
@@ -250,7 +254,7 @@ feature_specs_add(struct feature_specs *specs, const char *argument)
 
     separator = strchr(argument, ':');
     if (!separator || (separator == argument)) {
-        fprintf(stderr, "Invalid feature argument '%s'; expected module:feature1,feature2.\n", argument);
+        schema_error("Invalid feature argument '%s'; expected module:feature1,feature2.\n", argument);
         return -1;
     }
     module_length = (size_t)(separator - argument);
@@ -285,7 +289,7 @@ feature_specs_add(struct feature_specs *specs, const char *argument)
             *next = '\0';
         }
         if (!*cursor) {
-            fprintf(stderr, "Invalid empty feature in '%s'.\n", argument);
+            schema_error("Invalid empty feature in '%s'.\n", argument);
             free(feature_text);
             return -1;
         }
@@ -491,11 +495,11 @@ apply_feature_spec(struct feature_specs *specs, struct lys_module *module)
     }
     features = feature_values(spec, &allocated);
     if (!features) {
-        fprintf(stderr, "Out of memory while applying features for module '%s'.\n", spec->module);
+        schema_error("Out of memory while applying features for module '%s'.\n", spec->module);
         return -1;
     }
     if (lys_set_implemented(module, features) != LY_SUCCESS) {
-        fprintf(stderr, "Unable to apply specified features for module '%s'.\n", spec->module);
+        schema_error("Unable to apply specified features for module '%s'.\n", spec->module);
         if (allocated) {
             free((void *)features);
         }
@@ -525,7 +529,7 @@ apply_remaining_features(struct feature_specs *specs, struct ly_ctx *context)
             module = (struct lys_module *)ly_ctx_get_module_latest(context, spec->module);
         }
         if (!module) {
-            fprintf(stderr, "Specified features not applied; module '%s' is not loaded.\n", spec->module);
+            schema_error("Specified features not applied; module '%s' is not loaded.\n", spec->module);
             return -1;
         }
         if (apply_feature_spec(specs, module)) {
@@ -549,12 +553,12 @@ parse_schema_file(struct ly_ctx *context, struct feature_specs *specs, const cha
     *module = NULL;
     directory = path_directory(path);
     if (!directory) {
-        fprintf(stderr, "Out of memory while preparing '%s'.\n", path);
+        schema_error("Out of memory while preparing '%s'.\n", path);
         return -1;
     }
     result = ly_ctx_set_searchdir(context, directory);
     if ((result != LY_SUCCESS) && (result != LY_EEXIST)) {
-        fprintf(stderr, "Unable to add schema search directory '%s'.\n", directory);
+        schema_error("Unable to add schema search directory '%s'.\n", directory);
         free(directory);
         return -1;
     }
@@ -564,13 +568,13 @@ parse_schema_file(struct ly_ctx *context, struct feature_specs *specs, const cha
     features = specs->count ? no_features : all_features;
     result = ly_in_new_filepath(path, 0, &input);
     if (result != LY_SUCCESS) {
-        fprintf(stderr, "Unable to open YANG schema '%s': %s.\n", path, strerror(errno));
+        schema_error("Unable to open YANG schema '%s': %s.\n", path, strerror(errno));
         return -1;
     }
     result = lys_parse(context, input, LYS_IN_UNKNOWN, features, module);
     ly_in_free(input, 1);
     if (result != LY_SUCCESS) {
-        fprintf(stderr, "Authoritative libyang compilation failed for '%s'.\n", path);
+        schema_error("Authoritative libyang compilation failed for '%s'.\n", path);
         return -1;
     }
     if (specs->count && apply_feature_spec(specs, *module)) {
@@ -701,7 +705,7 @@ static int
 export_tree_new_node(struct export_tree *tree, struct export_node **node, size_t *index)
 {
     if (tree->count >= MAX_EXPORT_NODES) {
-        fprintf(stderr, "Schema export exceeded the maxNodes limit of %" PRIuMAX ".\n",
+        schema_error("Schema export exceeded the maxNodes limit of %" PRIuMAX ".\n",
                 (uintmax_t)MAX_EXPORT_NODES);
         return -1;
     }
@@ -741,7 +745,7 @@ export_schema_node(struct export_tree *tree, const struct lysc_node *schema, siz
     size_t index;
 
     if (depth > MAX_EXPORT_DEPTH) {
-        fprintf(stderr, "Schema export exceeded the maxDepth limit of %" PRIuMAX " at node '%s'.\n",
+        schema_error("Schema export exceeded the maxDepth limit of %" PRIuMAX " at node '%s'.\n",
                 (uintmax_t)MAX_EXPORT_DEPTH, schema->name ? schema->name : "<unknown>");
         return -1;
     }
@@ -857,7 +861,7 @@ json_reserve(struct json_buffer *buffer, size_t additional)
         return -1;
     }
     if ((buffer->length > MAX_JSON_BYTES) || (additional > MAX_JSON_BYTES - buffer->length)) {
-        fprintf(stderr, "Schema export exceeded the maxJsonBytes limit of %" PRIuMAX ".\n",
+        schema_error("Schema export exceeded the maxJsonBytes limit of %" PRIuMAX ".\n",
                 (uintmax_t)MAX_JSON_BYTES);
         buffer->failed = 1;
         return -1;
@@ -1026,19 +1030,36 @@ schema_type(const struct lysc_node *node)
     return NULL;
 }
 
+/* Some libyang type plugins restore default log options after parsing the
+ * probe value. A rejected empty string is an expected schema property, never
+ * a failure in the user's YANG. Confine this callback to that probe only. */
+static void
+ignore_probe_log(LY_LOG_LEVEL level, const char *message, const char *data_path,
+        const char *schema_path, uint64_t line)
+{
+    (void)level;
+    (void)message;
+    (void)data_path;
+    (void)schema_path;
+    (void)line;
+}
+
 static int
 schema_accepts_empty_string(const struct lysc_node *node, int *accepts)
 {
     LY_ERR result;
     uint32_t quiet_log_options = 0;
     uint32_t *previous_log_options;
+    ly_log_clb previous_callback;
 
     if (!node || !accepts || !(node->nodetype & (LYS_LEAF | LYS_LEAFLIST))) {
         return -1;
     }
 
     previous_log_options = ly_temp_log_options(&quiet_log_options);
+    previous_callback = ly_temp_log_clb(ignore_probe_log);
     result = lyd_value_validate(node, "", 0, NULL, NULL, NULL);
+    ly_temp_log_clb(previous_callback);
     ly_temp_log_options(previous_log_options);
 
     if ((result == LY_SUCCESS) || (result == LY_EINCOMPLETE)) {
@@ -1050,7 +1071,7 @@ schema_accepts_empty_string(const struct lysc_node *node, int *accepts)
         return 0;
     }
 
-    fprintf(stderr,
+    schema_error(
             "Unable to determine whether schema node '%s:%s' accepts an empty string: %s (%d).\n",
             node->module && node->module->name ? node->module->name : "<unknown>",
             node->name ? node->name : "<unknown>", ly_strerr(result), (int)result);
@@ -1499,8 +1520,28 @@ json_metadata(struct json_buffer *json, const struct lys_module *module)
     json_raw(json, "]}");
 }
 
+/* Both the command-line exporter and the embedded library use the same
+ * parser, feature selection, search ordering and schema closure. The library
+ * takes ownership of the result buffer, never writing to a worker's pipes. */
+struct schema_request {
+    struct json_buffer result;
+    int (*validate)(struct ly_ctx *, const char *, const char *);
+    const char *kind;
+    const char *xml;
+};
+
 static int
-export_metadata(const char *path, const char *search_path)
+deliver_json(struct json_buffer *json, struct schema_request *request)
+{
+    if (json->failed) return -1;
+    if (!request) return fwrite(json->data, 1, json->length, stdout) == json->length ? 0 : -1;
+    request->result = *json;
+    json->data = NULL;
+    return 0;
+}
+
+static int
+export_metadata(const char *path, const char *search_path, struct schema_request *request)
 {
     struct ly_ctx *ctx = NULL;
     struct ly_in *in = NULL;
@@ -1509,13 +1550,14 @@ export_metadata(const char *path, const char *search_path)
     struct json_buffer json = {0};
     LY_ERR result;
     int first = 1, exit_code = EXIT_FAILURE;
+    uint32_t options = LY_LOSTORE;
+    uint32_t *previous = ly_temp_log_options(&options);
 
     /* libyang 5 loads its own built-in modules from the runtime's module directory
      * when creating a context. Only those modules are needed, never user imports. */
     if (ly_ctx_new(search_path, LY_CTX_NO_YANGLIBRARY | LY_CTX_DISABLE_SEARCHDIR_CWD |
             LY_CTX_EXPLICIT_COMPILE | LY_CTX_STATIC_PLUGINS_ONLY, &ctx)) goto cleanup;
     ly_ctx_set_options(ctx, LY_CTX_DISABLE_SEARCHDIRS);
-    ly_log_options(LY_LOSTORE);
     if (ly_in_new_filepath(path, 0, &in)) goto cleanup;
     ly_err_clean(ctx, NULL);
     result = netnexus_yang_parse_metadata(ctx, in, &module);
@@ -1536,12 +1578,13 @@ export_metadata(const char *path, const char *search_path)
         json_raw(&json, "}");
     }
     json_raw(&json, "]}\n");
-    if (!json.failed && (fwrite(json.data, 1, json.length, stdout) == json.length)) exit_code = EXIT_SUCCESS;
+    if (!deliver_json(&json, request)) exit_code = EXIT_SUCCESS;
 cleanup:
     free(json.data);
     if (module) lys_module_free(ctx, module, 0);
     ly_in_free(in, 0);
     if (ctx) ly_ctx_destroy(ctx);
+    ly_temp_log_options(previous);
     return exit_code;
 }
 
@@ -1556,18 +1599,36 @@ print_usage(FILE *stream)
 }
 
 static const char *
-required_option_value(int argc, char **argv, int *index, const char *option)
+required_option_value(int argc, const char *const *argv, int *index, const char *option)
 {
     if (*index + 1 >= argc) {
-        fprintf(stderr, "Option %s requires a value.\n", option);
+        schema_error("Option %s requires a value.\n", option);
         return NULL;
     }
     ++*index;
     return argv[*index];
 }
 
+static int
+execute_schema(int argc, const char *const *argv, struct schema_request *request);
+
+#ifndef NETNEXUS_YANG_LIBRARY
 int
 main(int argc, char **argv)
+{
+#ifdef _WIN32
+    if (!setlocale(LC_CTYPE, ".UTF8")) {
+        fputs("Unable to enable the UTF-8 C runtime locale.\n", stderr);
+        return EXIT_FAILURE;
+    }
+#endif
+
+    return execute_schema(argc, (const char *const *)argv, NULL);
+}
+#endif
+
+static int
+execute_schema(int argc, const char *const *argv, struct schema_request *request)
 {
     struct string_list search_paths = {0}, deviations = {0}, schema_paths = {0};
     struct feature_specs feature_specs = {0};
@@ -1582,20 +1643,13 @@ main(int argc, char **argv)
     size_t explicit_search_path_count = 0, index;
     int argument, metadata_only = 0, exit_code = EXIT_FAILURE;
 
-#ifdef _WIN32
-    if (!setlocale(LC_CTYPE, ".UTF8")) {
-        fputs("Unable to enable the UTF-8 C runtime locale.\n", stderr);
-        return EXIT_FAILURE;
-    }
-#endif
-
     for (argument = 1; argument < argc; ++argument) {
-        if (!strcmp(argv[argument], "--version")) {
+        if (!request && !strcmp(argv[argument], "--version")) {
             printf("netnexus-libyang-schema %d (libyang %s)\n", EXPORT_SCHEMA_VERSION, ly_version_proj_str());
             exit_code = EXIT_SUCCESS;
             goto cleanup;
         }
-        if (!strcmp(argv[argument], "--help") || !strcmp(argv[argument], "-h")) {
+        if (!request && (!strcmp(argv[argument], "--help") || !strcmp(argv[argument], "-h"))) {
             print_usage(stdout);
             exit_code = EXIT_SUCCESS;
             goto cleanup;
@@ -1623,25 +1677,25 @@ main(int argc, char **argv)
                 goto cleanup;
             }
         } else if (argv[argument][0] == '-') {
-            fprintf(stderr, "Unknown option '%s'.\n", argv[argument]);
-            print_usage(stderr);
+            schema_error("Unknown option '%s'.\n", argv[argument]);
+            if (!request) print_usage(stderr);
             goto cleanup;
         } else if (string_list_add(&schema_paths, argv[argument], 1)) {
             goto cleanup;
         }
     }
     if (!schema_paths.count) {
-        fprintf(stderr, "At least one top-level YANG module is required.\n");
-        print_usage(stderr);
+        schema_error("At least one top-level YANG module is required.\n");
+        if (!request) print_usage(stderr);
         goto cleanup;
     }
     if (metadata_only) {
         if ((schema_paths.count != 1) || deviations.count || feature_specs.count) {
-            fprintf(stderr, "Metadata mode requires exactly one source and no compilation options.\n");
+            schema_error("Metadata mode requires exactly one source and no compilation options.\n");
             goto cleanup;
         }
         initial_search_path = join_search_paths(&search_paths);
-        exit_code = export_metadata(schema_paths.items[0], initial_search_path);
+        exit_code = export_metadata(schema_paths.items[0], initial_search_path, request);
         goto cleanup;
     }
     explicit_search_path_count = search_paths.count;
@@ -1649,7 +1703,6 @@ main(int argc, char **argv)
     for (index = 0; index < schema_paths.count; ++index) {
         directory = path_directory(schema_paths.items[index]);
         if (!directory || string_list_add(&search_paths, directory, 1)) {
-            free(directory);
             goto cleanup;
         }
         free(directory);
@@ -1658,7 +1711,6 @@ main(int argc, char **argv)
     for (index = 0; index < deviations.count; ++index) {
         directory = path_directory(deviations.items[index]);
         if (!directory || string_list_add(&search_paths, directory, 1)) {
-            free(directory);
             goto cleanup;
         }
         free(directory);
@@ -1666,7 +1718,7 @@ main(int argc, char **argv)
     }
     initial_search_path = join_search_paths(&search_paths);
     if (!initial_search_path) {
-        fprintf(stderr, "Out of memory while preparing schema search paths.\n");
+        schema_error("Out of memory while preparing schema search paths.\n");
         goto cleanup;
     }
 
@@ -1679,7 +1731,7 @@ main(int argc, char **argv)
         context_options |= LY_CTX_ENABLE_IMP_FEATURES;
     }
     if (ly_ctx_new(initial_search_path, context_options, &context) != LY_SUCCESS) {
-        fprintf(stderr, "Unable to create the authoritative libyang context.\n");
+        schema_error("Unable to create the authoritative libyang context.\n");
         goto cleanup;
     }
     free(initial_search_path);
@@ -1687,7 +1739,7 @@ main(int argc, char **argv)
     for (index = 0; index < search_paths.count; ++index) {
         LY_ERR result = ly_ctx_set_searchdir(context, search_paths.items[index]);
         if ((result != LY_SUCCESS) && (result != LY_EEXIST)) {
-            fprintf(stderr, "Unable to add schema search directory '%s'.\n", search_paths.items[index]);
+            schema_error("Unable to add schema search directory '%s'.\n", search_paths.items[index]);
             goto cleanup;
         }
     }
@@ -1699,12 +1751,12 @@ main(int argc, char **argv)
     for (index = 0; index < explicit_search_path_count; ++index) {
         LY_ERR result = ly_ctx_unset_searchdir(context, search_paths.items[index]);
         if (result != LY_SUCCESS) {
-            fprintf(stderr, "Unable to prioritize schema search directory '%s'.\n", search_paths.items[index]);
+            schema_error("Unable to prioritize schema search directory '%s'.\n", search_paths.items[index]);
             goto cleanup;
         }
         result = ly_ctx_set_searchdir(context, search_paths.items[index]);
         if (result != LY_SUCCESS) {
-            fprintf(stderr, "Unable to prioritize schema search directory '%s'.\n", search_paths.items[index]);
+            schema_error("Unable to prioritize schema search directory '%s'.\n", search_paths.items[index]);
             goto cleanup;
         }
     }
@@ -1724,11 +1776,15 @@ main(int argc, char **argv)
         goto cleanup;
     }
     if (ly_ctx_compile(context) != LY_SUCCESS) {
-        fprintf(stderr, "Authoritative libyang effective-schema compilation failed.\n");
+        schema_error("Authoritative libyang effective-schema compilation failed.\n");
+        goto cleanup;
+    }
+    if (request && request->validate) {
+        exit_code = request->validate(context, request->kind, request->xml);
         goto cleanup;
     }
     if (expand_relevant_modules(&modules, &deviation_modules, context)) {
-        fprintf(stderr, "Unable to determine the relevant implemented module closure.\n");
+        schema_error("Unable to determine the relevant implemented module closure.\n");
         goto cleanup;
     }
     for (index = 0; index < modules.count; ++index) {
@@ -1736,20 +1792,20 @@ main(int argc, char **argv)
             continue;
         }
         if (!modules.items[index]->compiled) {
-            fprintf(stderr, "Module '%s' has no compiled effective schema.\n", modules.items[index]->name);
+            schema_error("Module '%s' has no compiled effective schema.\n", modules.items[index]->name);
             goto cleanup;
         }
         if (export_module(&tree, modules.items[index])) {
-            fprintf(stderr, "Unable to export the effective schema for module '%s'.\n", modules.items[index]->name);
+            schema_error("Unable to export the effective schema for module '%s'.\n", modules.items[index]->name);
             goto cleanup;
         }
     }
     if (serialize_tree(&json, &tree)) {
-        fprintf(stderr, "Unable to serialize the effective schema JSON.\n");
+        schema_error("Unable to serialize the effective schema JSON.\n");
         goto cleanup;
     }
-    if (fwrite(json.data, 1, json.length, stdout) != json.length) {
-        fprintf(stderr, "Unable to write effective schema JSON.\n");
+    if (deliver_json(&json, request)) {
+        schema_error("Unable to write effective schema JSON.\n");
         goto cleanup;
     }
     exit_code = EXIT_SUCCESS;

@@ -1,14 +1,11 @@
-use netnexus_bgp_codec::AddressFamily;
+use crate::RIB_NAMES;
+use netnexus_bgp_codec::{afi, safi, AddressFamily};
+use netnexus_bmp_codec::peer_flags;
 use serde_json::Value;
 use std::fmt::Write;
 
-const RIBS: &[&str] = &[
-    "pre-adj-rib-in",
-    "adj-rib-in",
-    "as-path",
-    "adj-rib-out",
-    "post-adj-rib-out",
-];
+const MAX_COLUMN_WIDTH: usize = 80;
+const ELLIPSIS: &str = "...";
 
 pub(super) fn af_id(keyword: &str) -> Result<u8, String> {
     let name = keyword.replace('-', "_");
@@ -20,10 +17,11 @@ pub(super) fn af_id(keyword: &str) -> Result<u8, String> {
 }
 
 pub(super) fn rib_id(keyword: &str) -> Result<usize, String> {
-    RIBS.iter()
+    RIB_NAMES
+        .iter()
         .position(|k| k.eq_ignore_ascii_case(keyword))
         .map(|i| i + 1)
-        .ok_or_else(|| format!("rib必须是{}", RIBS.join("|")))
+        .ok_or_else(|| format!("rib必须是{}", RIB_NAMES.join("|")))
 }
 
 pub(super) fn number(value: &Value) -> Option<u64> {
@@ -58,38 +56,38 @@ pub(super) fn family_name(row: &Value) -> String {
     };
     let unknown = || format!("AFI {afi} / SAFI {safi}");
     let prefix = match afi {
-        1 => "IPv4",
-        2 => "IPv6",
-        25 => "L2VPN",
-        16388 => "BGP-LS",
-        16397 => "Opaque",
+        afi::IPV4 => "IPv4",
+        afi::IPV6 => "IPv6",
+        afi::L2VPN => "L2VPN",
+        afi::LINK_STATE => "BGP-LS",
+        afi::OPAQUE => "Opaque",
         _ => return unknown(),
     };
     let suffix = match safi {
-        1 => "Unicast",
-        2 => "Multicast",
-        4 => "Labeled Unicast",
-        5 => "MVPN",
-        7 => "Encap",
-        65 => "VPLS",
-        66 => "MDT",
-        70 => "EVPN",
-        71 if afi == 16388 => return "BGP-LS".into(),
-        72 if afi == 16388 => return "BGP-LS-VPN".into(),
-        71 => "BGP-LS",
-        72 => "BGP-LS-VPN",
-        73 => "SR Policy",
-        81 => "Unreachability",
-        85 => "MUP",
-        128 if afi == 1 => return "VPNV4".into(),
-        128 if afi == 2 => return "VPNV6".into(),
-        128 => "VPN",
-        129 => "VPN Multicast",
-        132 => "Route Target Constraints (RTC)",
-        133 => "FlowSpec",
-        134 => "VPN FlowSpec",
-        241 if afi == 16397 => "Key-Value",
-        241 => "QP",
+        safi::UNICAST => "Unicast",
+        safi::MULTICAST => "Multicast",
+        safi::LABELED_UNICAST => "Labeled Unicast",
+        safi::MVPN => "MVPN",
+        safi::ENCAP => "Encap",
+        safi::VPLS => "VPLS",
+        safi::MDT => "MDT",
+        safi::EVPN => "EVPN",
+        safi::LINK_STATE if afi == afi::LINK_STATE => return "BGP-LS".into(),
+        safi::LINK_STATE_VPN if afi == afi::LINK_STATE => return "BGP-LS-VPN".into(),
+        safi::LINK_STATE => "BGP-LS",
+        safi::LINK_STATE_VPN => "BGP-LS-VPN",
+        safi::SR_POLICY => "SR Policy",
+        safi::UNREACHABILITY => "Unreachability",
+        safi::MUP => "MUP",
+        safi::VPN_UNICAST if afi == afi::IPV4 => return "VPNV4".into(),
+        safi::VPN_UNICAST if afi == afi::IPV6 => return "VPNV6".into(),
+        safi::VPN_UNICAST => "VPN",
+        safi::VPN_MULTICAST => "VPN Multicast",
+        safi::RTC => "Route Target Constraints (RTC)",
+        safi::FLOWSPEC => "FlowSpec",
+        safi::VPN_FLOWSPEC => "VPN FlowSpec",
+        safi::QP if afi == afi::OPAQUE => "Key-Value",
+        safi::QP => "QP",
         _ => return unknown(),
     };
     format!("{prefix} {suffix}")
@@ -104,7 +102,7 @@ fn af_label(id: &Value) -> String {
 fn rib_label(id: &Value) -> String {
     number(id)
         .and_then(|n| usize::try_from(n).ok()?.checked_sub(1))
-        .and_then(|i| RIBS.get(i))
+        .and_then(|i| RIB_NAMES.get(i))
         .map(|s| (*s).into())
         .unwrap_or_else(|| cell(id))
 }
@@ -127,14 +125,24 @@ pub(super) fn report_rib(row: &Value) -> String {
     ]
     .into_iter()
     .find_map(number);
-    let index = match flags.map(|f| f & 0x50) {
-        Some(0) => 0,
-        Some(0x10) => 3,
-        Some(0x50) => 4,
-        None if row["ribDirection"] == "rib-out" => 3,
-        _ => 1,
+    let (outbound, post_policy) = match flags {
+        Some(flags) => (
+            flags & u64::from(peer_flags::ADJ_RIB_OUT) != 0,
+            flags & u64::from(peer_flags::POST_POLICY) != 0,
+        ),
+        None => {
+            let outbound = row["ribDirection"] == "rib-out";
+            (outbound, !outbound)
+        }
     };
-    RIBS[index].into()
+    let [pre_in, post_in, _, pre_out, post_out] = *RIB_NAMES;
+    match (outbound, post_policy) {
+        (false, false) => pre_in,
+        (false, true) => post_in,
+        (true, false) => pre_out,
+        (true, true) => post_out,
+    }
+    .into()
 }
 
 pub(super) fn cell(value: &Value) -> String {
@@ -250,7 +258,11 @@ pub(super) fn clean(text: &str) -> String {
 fn pad(out: &mut String, text: &str, width: usize, truncate: bool) {
     let size = text.encode_utf16().count();
     if truncate && size > width {
-        let limit = if width > 3 { width - 3 } else { width };
+        let limit = if width > ELLIPSIS.len() {
+            width - ELLIPSIS.len()
+        } else {
+            width
+        };
         let mut used = 0;
         for c in text.chars() {
             if used + c.len_utf16() > limit {
@@ -260,8 +272,8 @@ fn pad(out: &mut String, text: &str, width: usize, truncate: bool) {
             out.push(c);
         }
         out.extend(std::iter::repeat_n(' ', limit - used));
-        if width > 3 {
-            out.push_str("...");
+        if width > ELLIPSIS.len() {
+            out.push_str(ELLIPSIS);
         }
     } else {
         out.push_str(text);
@@ -279,7 +291,7 @@ pub(in crate::cli) fn table(headers: &[&str], rows: Vec<Vec<String>>) -> String 
         .collect::<Vec<_>>();
     for row in &rows {
         for (width, text) in widths.iter_mut().zip(row) {
-            *width = (*width).max(text.encode_utf16().count().clamp(1, 80));
+            *width = (*width).max(text.encode_utf16().count().clamp(1, MAX_COLUMN_WIDTH));
         }
     }
     let mut out = String::new();

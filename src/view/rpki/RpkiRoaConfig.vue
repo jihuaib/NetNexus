@@ -70,14 +70,22 @@
                         </nn-row>
                         <nn-form-item class="rpki-form-actions" :wrapper-col="{ span: 24 }">
                             <nn-space>
-                                <nn-button type="primary" html-type="submit" :loading="submitLoading">
+                                <nn-button
+                                    type="primary"
+                                    html-type="submit"
+                                    :loading="submitLoading"
+                                    :disabled="datasetUnavailable"
+                                >
                                     添加ROA
                                 </nn-button>
-                                <nn-button @click="showRoaImportModal">
+                                <nn-button :disabled="datasetUnavailable" @click="showRoaImportModal">
                                     <template #icon><UploadOutlined /></template>
                                     导入JSON
                                 </nn-button>
                                 <nn-button @click="resetForm">重置</nn-button>
+                                <span v-if="datasetUnavailable" class="nn-helper-text">
+                                    {{ session.online.value ? '请先启动 RPKI 服务' : '正在重新连接服务端' }}
+                                </span>
                             </nn-space>
                         </nn-form-item>
                     </nn-form>
@@ -93,7 +101,7 @@
                         <nn-button
                             class="roa-delete-all-button"
                             danger
-                            :disabled="roaStorageTotal === 0"
+                            :disabled="datasetUnavailable || roaStorageTotal === 0"
                             :loading="deleteAllLoading"
                             @click="confirmDeleteAllRoa"
                         >
@@ -122,7 +130,17 @@
                                     class="roa-query-small-input"
                                     @press-enter="searchRoaList"
                                 />
-                                <nn-button type="primary" @click="searchRoaList">查询</nn-button>
+                                <nn-input
+                                    v-if="session"
+                                    v-model:value="roaQuery.maxLength"
+                                    allow-clear
+                                    placeholder="最大前缀长度"
+                                    class="roa-query-small-input"
+                                    @press-enter="searchRoaList"
+                                />
+                                <nn-button type="primary" :disabled="datasetUnavailable" @click="searchRoaList">
+                                    查询
+                                </nn-button>
                                 <nn-button @click="resetRoaQuery">重置</nn-button>
                             </nn-space>
                         </div>
@@ -143,7 +161,14 @@
                         >
                             <template #bodyCell="{ column, record }">
                                 <template v-if="column.key === 'action'">
-                                    <nn-button type="link" danger @click="deleteRoa(record)">删除</nn-button>
+                                    <nn-button
+                                        type="link"
+                                        danger
+                                        :disabled="datasetUnavailable"
+                                        @click="deleteRoa(record)"
+                                    >
+                                        删除
+                                    </nn-button>
                                 </template>
                                 <template v-else-if="column.key === 'ipType'">
                                     <span>{{ record.ipType === IP_TYPE.IPV4 ? 'IPv4' : 'IPv6' }}</span>
@@ -168,12 +193,14 @@
     import { FormValidator, createRpkiRoaConfigValidationRules } from '../../utils/validationCommon';
     import { DEFAULT_VALUES, RPKI_EVENT_PAGE_ID } from '../../const/rpkiConst';
     import { IP_TYPE } from '../../const/ipConst';
+    import { useRpki } from '../../platform/rpki';
     import { useRpkiDatasetRuntime } from './useRpkiDatasetRuntime';
 
     defineOptions({
         name: 'RpkiRoaConfig'
     });
 
+    const { api, session, datasetUnavailable } = useRpki();
     const labelCol = { style: { width: '100px' } };
     const wrapperCol = { span: 40 };
 
@@ -206,6 +233,7 @@
     const createEmptyRoaQuery = () => ({
         ipType: '',
         prefixFilter: '',
+        ...(session ? { maxLength: '' } : {}),
         asn: ''
     });
     const roaQuery = ref(createEmptyRoaQuery());
@@ -308,7 +336,7 @@
         submitLoading.value = true;
         try {
             const payload = JSON.parse(JSON.stringify(roaConfig.value));
-            const result = await window.rpkiApi.addRoa(payload);
+            const result = await api.addRoa(payload);
             if (result.status === 'success') {
                 notify.success('ROA添加成功');
                 // 刷新ROA列表
@@ -346,7 +374,7 @@
     // 删除ROA
     const deleteRoa = async record => {
         try {
-            const result = await window.rpkiApi.deleteRoa({
+            const result = await api.deleteRoa({
                 asn: record.asn,
                 ip: record.ip,
                 mask: record.mask,
@@ -391,7 +419,7 @@
     const deleteAllRoa = async () => {
         deleteAllLoading.value = true;
         try {
-            const result = await window.rpkiApi.deleteAllRoa();
+            const result = await api.deleteAllRoa();
             if (result.status === 'success') {
                 notify.success(`ROA批量删除成功：删除 ${result.data?.deleted || 0} 条`);
                 fetchRoaList(1);
@@ -409,6 +437,7 @@
         return {
             ipType: query.ipType || '',
             prefixFilter: (query.prefixFilter || '').trim(),
+            ...(session ? { maxLength: (query.maxLength || '').trim() } : {}),
             asn: (query.asn || '').trim()
         };
     };
@@ -442,10 +471,11 @@
 
     // 获取ROA列表
     const fetchRoaList = async (page = roaPagination.value.current) => {
+        if (session && !session.rpki.runtime.value?.running) return;
         const requestId = ++roaListRequestId;
         tableLoading.value = true;
         try {
-            const result = await window.rpkiApi.getRoaList({
+            const result = await api.getRoaList({
                 page,
                 pageSize: ROA_PAGE_SIZE,
                 ...appliedRoaQuery.value
@@ -464,6 +494,9 @@
                     return;
                 }
 
+                // Another window can delete the last rows of this page.
+                const lastPage = Math.max(1, Math.ceil(result.data.total / ROA_PAGE_SIZE));
+                if (session && page > lastPage) return fetchRoaList(lastPage);
                 roaList.value = result.data.items || [];
                 roaStorageTotal.value = result.data.storageTotal ?? result.data.total ?? 0;
                 roaPagination.value = {
@@ -488,6 +521,7 @@
     };
 
     useRpkiDatasetRuntime(RPKI_EVENT_PAGE_ID.PAGE_ID_RPKI_ROA_CONFIG, {
+        collection: 'roas',
         clearDataset: clearRoaList,
         refreshDataset: () => fetchRoaList()
     });

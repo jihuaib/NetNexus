@@ -1,0 +1,2 @@
+non-ip-lifecycle fixture: sysName=netnexus-history-fixture, lifecycle=198.18.250.0/24, active=198.18.251.0/24, withdraw-noop=198.18.252.0/24
+non-IP lifecycle queries: EVPN=evpn:mac-ip:tag=141:mac=aa:bb:cc:dd:ee:29:ip=192.0.2.51, BGP-LS=bgp-ls:Link · OSPFv2 id=0x00000000000061a9 · Local Node Descriptors=Autonomous System=65009, IGP Router ID=10.100.0.1 · Remote Node Descriptors=Autonomous System=65109, IGP Router ID=10.200.0.1 · IPv4 Interface Address=10.250.0.1 · IPv4 Neighbor Address=10.250.0.2, FlowSpec=dst=198.18.253.0/24; proto = 6; dst-port = 443

@@ -3,6 +3,9 @@ resolver = "2"
 members = [
     "apps/desktop",
     "apps/server",
+    "tools/netnexus-lab",
+    "tools/netnexus-ci",
+    "tools/netnexus-release",
     "main-process",
     "main-process/bmp-sample",
     "main-process/external-access",
@@ -12,7 +15,9 @@ members = [
     "main-process/tools",
     "sub-process/*",
     "shared/contracts",
+    "shared/yang-native",
     "shared/http",
+    "shared/log",
     "shared/route-storage",
     "shared/routing",
     "shared/security",
@@ -25,6 +30,8 @@ members = [
 # Keep desktop dependencies out of headless builds and tests.
 default-members = [
     "apps/server",
+    "tools/netnexus-lab",
+    "tools/netnexus-ci",
     "main-process",
     "main-process/bmp-sample",
     "main-process/external-access",
@@ -34,7 +41,9 @@ default-members = [
     "main-process/tools",
     "sub-process/*",
     "shared/contracts",
+    "shared/yang-native",
     "shared/http",
+    "shared/log",
     "shared/route-storage",
     "shared/routing",
     "shared/security",
@@ -45,7 +54,14 @@ default-members = [
     "shared/codec/*",
 ]
 
+[workspace.package]
+version = "6.0.0"
+
 [workspace.dependencies]
+netnexus-grpc = { path = "sub-process/grpc" }
+netnexus-yang-native = { path = "shared/yang-native" }
+netnexus-yang = { path = "sub-process/yang" }
+async-snmp = "0.19.1"
 netnexus-api = { path = "main-process" }
 netnexus-bmp-sample = { path = "main-process/bmp-sample" }
 netnexus-external-access = { path = "main-process/external-access" }
@@ -55,6 +71,14 @@ netnexus-core = { path = "main-process/service" }
 netnexus-tools = { path = "main-process/tools" }
 netnexus-bgp = { path = "sub-process/bgp" }
 netnexus-bmp = { path = "sub-process/bmp" }
+netnexus-dhcp = { path = "sub-process/dhcp" }
+netnexus-hwtacacs = { path = "sub-process/hwtacacs" }
+netnexus-ntp = { path = "sub-process/ntp" }
+netnexus-rpki = { path = "sub-process/rpki" }
+netnexus-radius = { path = "sub-process/radius" }
+netnexus-services = { path = "sub-process/services" }
+netnexus-snmp = { path = "sub-process/snmp" }
+netnexus-snmp-codec = { path = "shared/codec/snmp" }
 netnexus-ftp = { path = "sub-process/ftp" }
 netnexus-sub-process = { path = "sub-process/runtime" }
 netnexus-socket-tools = { path = "sub-process/sockets" }
@@ -66,6 +90,7 @@ netnexus-codec-packet = { path = "shared/codec/packet" }
 netnexus-wire = { path = "shared/codec/wire" }
 netnexus-contracts = { path = "shared/contracts" }
 netnexus-protocol-http = { path = "shared/http" }
+netnexus-log = { path = "shared/log" }
 netnexus-route-storage = { path = "shared/route-storage" }
 netnexus-routing = { path = "shared/routing" }
 netnexus-security = { path = "shared/security" }

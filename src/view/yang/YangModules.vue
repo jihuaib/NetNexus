@@ -627,6 +627,7 @@
     const discovering = ref(false);
     const downloading = ref(false);
     const importing = ref(false);
+    const importPending = ref(false);
     const compiling = ref(false);
     const connected = ref(false);
     const runtimeRunning = ref(false);
@@ -1444,7 +1445,9 @@
         const profileId = selectedProfileId.value;
         const requestRevision = profileRequestRevision;
         if (!profileId || !runtimeRunning.value) return;
+        if (importPending.value) return;
         importing.value = true;
+        importPending.value = true;
         try {
             const target = await selectImportTarget(method);
             if (!profileRequestMatches(profileId, requestRevision)) return;
@@ -1461,13 +1464,20 @@
                 importing.value = false;
                 await Promise.all([loadModules(), loadCompileContext({ quiet: true })]);
                 if (!profileRequestMatches(profileId, requestRevision)) return;
-                notify.success('YANG 文件导入完成');
+                if (data?.failed?.length) {
+                    notify.error(
+                        `导入完成，${data.failed.length} 个文件失败：${data.failed[0].error || '无法读取文件'}`
+                    );
+                } else notify.success('YANG 文件导入完成');
             }
         } catch (error) {
             if (profileRequestMatches(profileId, requestRevision)) {
                 importing.value = false;
                 notify.error(`导入失败：${error.message}`);
+                await Promise.all([loadModules(), loadCompileContext({ quiet: true })]);
             }
+        } finally {
+            if (profileRequestMatches(profileId, requestRevision)) importPending.value = false;
         }
     };
 
@@ -1499,6 +1509,10 @@
                 await Promise.all([loadModules(), loadDiagnostics({ quiet: true })]);
                 if (!profileRequestMatches(profileId, requestRevision)) return;
                 clearLiveCompileLogs();
+                if (data?.success === false) {
+                    notify.error(data?.diagnostics?.[0]?.message || 'YANG 编译失败，请查看诊断');
+                    return;
+                }
                 notify.success(data?.cacheHit ? '编译完成（缓存命中）' : 'YANG 编译完成');
             }
         } catch (error) {
@@ -1790,7 +1804,7 @@
 
         activeTasks.value[action] = '';
         if (action === 'discover') discovering.value = false;
-        if (action === 'import') importing.value = false;
+        if (action === 'import' && !importPending.value) importing.value = false;
         if (action === 'compile') compiling.value = false;
         const taskFailed = (data.phase || data.status) === 'failed';
         if (action === 'download') {
@@ -1908,6 +1922,7 @@
         discovering.value = false;
         downloading.value = false;
         importing.value = false;
+        importPending.value = false;
         compiling.value = false;
         diagnosticLoading.value = false;
         clearingWorkspace.value = false;

@@ -1,4 +1,8 @@
 import { validators } from '../validationCommon';
+import limits from '../../../shared/bmpLimits.json';
+
+const ASCII_SPACE = 0x20;
+const ASCII_DELETE = 0x7f;
 
 /**
  * 创建BMP工具验证规则
@@ -25,9 +29,9 @@ export const createBmpConfigValidationRules = () => {
                     const isNumericValue =
                         typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value.trim()));
                     const count = isNumericValue ? Number(value) : Number.NaN;
-                    return Number.isInteger(count) && count >= 1 && count <= 16;
+                    return Number.isInteger(count) && count >= 1 && count <= limits.MAX_BMP_THREAD_COUNT;
                 },
-                message: '请输入1-16之间的整数'
+                message: `请输入1-${limits.MAX_BMP_THREAD_COUNT}之间的整数`
             }
         ],
         sourceInstanceTemplate: [
@@ -43,9 +47,9 @@ export const createBmpConfigValidationRules = () => {
                     const isNumericValue =
                         typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value.trim()));
                     const type = isNumericValue ? Number(value) : Number.NaN;
-                    return Number.isInteger(type) && type >= 0 && type <= 65535;
+                    return Number.isInteger(type) && type >= 0 && type <= limits.MAX_INITIATION_TLV_TYPE;
                 },
-                message: '请输入0-65535之间的整数'
+                message: `请输入0-${limits.MAX_INITIATION_TLV_TYPE}之间的整数`
             }
         ],
         sourceInstanceCustomTemplate: [
@@ -53,11 +57,11 @@ export const createBmpConfigValidationRules = () => {
                 validator: (value, formData) =>
                     formData.sourceInstanceTemplate !== 'custom' ||
                     (typeof value === 'string' &&
-                        value.length <= 1024 &&
+                        value.length <= limits.MAX_INSTANCE_TEMPLATE_CHARS &&
                         value.split('{instance}').length === 2 &&
                         Array.from(value).every(character => {
                             const code = character.charCodeAt(0);
-                            return code >= 32 && code !== 127;
+                            return code >= ASCII_SPACE && code !== ASCII_DELETE;
                         })),
                 message: '模板最多1024字符，必须包含且只包含一个{instance}，且不能包含控制字符'
             }
@@ -70,9 +74,13 @@ export const createBmpConfigValidationRules = () => {
             {
                 validator: value => {
                     const type = Number(value);
-                    return Number.isInteger(type) && type >= 1 && type <= 0x3fff;
+                    return (
+                        Number.isInteger(type) &&
+                        type >= limits.MIN_PATH_MARKING_TLV_TYPE &&
+                        type <= limits.MAX_PATH_MARKING_TLV_TYPE
+                    );
                 },
-                message: '请输入1-16383之间的整数'
+                message: `请输入${limits.MIN_PATH_MARKING_TLV_TYPE}-${limits.MAX_PATH_MARKING_TLV_TYPE}之间的整数`
             }
         ]
     };

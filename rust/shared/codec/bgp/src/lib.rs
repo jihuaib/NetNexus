@@ -1,13 +1,17 @@
 //! Typed BGP wire messages shared by sessions, route dumps and BMP monitoring.
 //! Packet boundaries and negotiated ASN widths/Add-Path directions are explicit.
 mod attributes;
+mod codes;
 mod community;
 mod detail;
 mod family;
+pub mod mrt;
 mod nlri;
 mod open;
+mod route_codes;
 mod special;
 mod subset;
+pub mod summary;
 mod tunnel;
 mod update;
 
@@ -19,20 +23,32 @@ pub use attributes::{
     decode_attributes, encode_attributes, next_hop, read_path, AsSegment, Attribute, AttributeRef,
     Attributes, Origin,
 };
-pub use community::{Administrator, ExtendedCommunity, TargetKind};
+pub use codes::*;
+pub use community::{
+    extended as extended_community, well_known, Administrator, ExtendedCommunity, TargetKind,
+};
 pub use detail::{
     distinguisher, tlv as read_tlv, Mdt, Mvpn, NlriDetail, Qp, Reporter, Unreachability,
 };
 pub use family::AddressFamily;
 pub use nlri::{decode_nlri, encode_nlri, MissingLabel, Nlri};
 pub use open::{read_parameter, Capability, Context, Negotiated, Open};
-pub use special::{descriptor_name, ls_tlv, LinkState, SrPolicy};
+pub use route_codes::*;
+pub use special::{descriptor_name, ls_tlv, Evpn, LinkState, SrPolicy};
 pub use subset::{decode_update, AsPath, DecodeContext, Ipv4Prefix, PathAttributes, Update};
-pub use tunnel::{route_target, Field as TunnelField, TunnelEncapsulation, TunnelTlv};
-pub use update::{encode_updates, BgpUpdate, UpdateSections};
+pub use tunnel::{
+    route_target, Field as TunnelField, TunnelEncapsulation, TunnelTlv,
+    EXTENDED_LENGTH_MIN as TUNNEL_EXTENDED_LENGTH_MIN, SR_POLICY as SR_POLICY_TUNNEL,
+};
+pub use update::{
+    encode_monitored_update, encode_updates, BgpUpdate, MonitoredEncoding, UpdateSections,
+};
 
 pub const HEADER_LEN: usize = 19;
 pub const MAX_LEN: usize = 4096;
+/// A BMP collector can observe extended UPDATEs. The BGP length field
+/// includes the header and is also the size of the BMP Message TLV value.
+pub const MAX_MONITORED_UPDATE_LEN: usize = u16::MAX as usize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,22 +75,21 @@ pub fn frame_length(header: &[u8]) -> Result<usize> {
 /// BMP reports come from other speakers, which may emit extended UPDATEs.
 /// This does not advertise extended-message capability to native BGP peers.
 pub fn monitored_frame_length(mut header: &[u8]) -> Result<usize> {
-    ensure!(
-        number::<16>(&mut header)? == [255; 16],
-        "invalid BGP marker"
-    );
+    ensure!(number(&mut header)? == MARKER, "invalid BGP marker");
     let length = word(&mut header)?;
     let [kind] = number(&mut header)?;
     let min = match kind {
-        1 => 29,
-        2 => 23,
-        3 => 21,
-        4 => HEADER_LEN,
-        5 => 23,
+        message::OPEN => HEADER_LEN + OPEN_FIXED_LEN,
+        message::UPDATE => HEADER_LEN + UPDATE_FIXED_LEN,
+        message::NOTIFICATION => HEADER_LEN + NOTIFICATION_FIXED_LEN,
+        message::KEEPALIVE => HEADER_LEN,
+        message::ROUTE_REFRESH => HEADER_LEN + REFRESH_FIXED_LEN,
         _ => bail!("invalid BGP message type {kind}"),
     };
     ensure!(
-        length >= min && (kind == 2 || length <= MAX_LEN) && (kind != 4 || length == min),
+        length >= min
+            && (kind == message::UPDATE || length <= MAX_LEN)
+            && (kind != message::KEEPALIVE || length == min),
         "invalid BGP message length {length}"
     );
     Ok(length)
@@ -86,10 +101,10 @@ pub fn decode_message(bytes: &[u8], ctx: &Context) -> Result<Message> {
         "BGP message length mismatch"
     );
     let mut payload = &bytes[HEADER_LEN..];
-    Ok(match bytes[18] {
-        1 => Message::Open(Open::decode(payload)?),
-        2 => Message::Update(update::decode(payload, ctx, update::Mode::Speaker)?),
-        3 => {
+    Ok(match bytes[TYPE_OFFSET] {
+        message::OPEN => Message::Open(Open::decode(payload)?),
+        message::UPDATE => Message::Update(update::decode(payload, ctx, update::Mode::Speaker)?),
+        message::NOTIFICATION => {
             let [code, subcode] = number(&mut payload)?;
             Message::Notification {
                 code,
@@ -97,8 +112,8 @@ pub fn decode_message(bytes: &[u8], ctx: &Context) -> Result<Message> {
                 data: payload.to_vec(),
             }
         }
-        4 => Message::Keepalive,
-        5 => {
+        message::KEEPALIVE => Message::Keepalive,
+        message::ROUTE_REFRESH => {
             let afi = u16::from_be_bytes(number(&mut payload)?);
             let [_, safi] = number(&mut payload)?;
             Message::RouteRefresh(AddressFamily { afi, safi })
@@ -115,7 +130,7 @@ pub fn decode_monitored_update(
     marked_add_path: bool,
 ) -> Result<BgpUpdate> {
     ensure!(
-        monitored_frame_length(bytes)? == bytes.len() && bytes[18] == 2,
+        monitored_frame_length(bytes)? == bytes.len() && bytes[TYPE_OFFSET] == message::UPDATE,
         "invalid embedded BGP UPDATE"
     );
     update::decode(
@@ -130,10 +145,14 @@ pub fn decode_monitored_update(
 }
 
 fn frame(kind: u8, payload: &[u8]) -> Result<Vec<u8>> {
+    frame_with_limit(kind, payload, MAX_LEN)
+}
+
+fn frame_with_limit(kind: u8, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
     let len = HEADER_LEN + payload.len();
-    ensure!(len <= MAX_LEN, "BGP message exceeds {MAX_LEN} bytes");
+    ensure!(len <= limit, "BGP message exceeds {limit} bytes");
     let mut result = Vec::with_capacity(len);
-    result.extend([255; 16]);
+    result.extend(MARKER);
     result.extend((len as u16).to_be_bytes());
     result.push(kind);
     result.extend_from_slice(payload);
@@ -142,8 +161,8 @@ fn frame(kind: u8, payload: &[u8]) -> Result<Vec<u8>> {
 
 pub fn encode_message(message: &Message, ctx: &Context) -> Result<Vec<u8>> {
     match message {
-        Message::Open(open) => frame(1, &open.encode()?),
-        Message::Update(update) => frame(2, &update::encode(update, ctx)?),
+        Message::Open(open) => frame(message::OPEN, &open.encode()?),
+        Message::Update(update) => frame(message::UPDATE, &update::encode(update, ctx)?),
         Message::Notification {
             code,
             subcode,
@@ -151,9 +170,9 @@ pub fn encode_message(message: &Message, ctx: &Context) -> Result<Vec<u8>> {
         } => {
             let mut payload = vec![*code, *subcode];
             payload.extend_from_slice(data);
-            frame(3, &payload)
+            frame(message::NOTIFICATION, &payload)
         }
-        Message::Keepalive => frame(4, &[]),
-        Message::RouteRefresh(family) => frame(5, &family.with_reserved()),
+        Message::Keepalive => frame(message::KEEPALIVE, &[]),
+        Message::RouteRefresh(family) => frame(message::ROUTE_REFRESH, &family.with_reserved()),
     }
 }

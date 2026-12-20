@@ -19,6 +19,10 @@ pub enum Role {
     Monitor,
     BmpMonitor(String),
     ProcessMonitor,
+    SnmpMonitor,
+    GrpcMonitor,
+    YangNotifications,
+    YangEdit(String),
 }
 
 struct Grant {

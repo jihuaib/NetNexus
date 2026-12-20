@@ -15,7 +15,9 @@ NetNexus 提供面向华为设备联调的 HWTACACS+（TACACS+）服务器，支
 
 ![HWTACACS+ 配置与运行状态](images/hwtacacs/hwtacacs-config.png)
 
-在“`HWTACACS+服务器 → HWTACACS+配置`”中设置监听端口、共享密钥和服务选项。用户与客户端配置保存在页面显示的 JSON 文件中；首次进入页面时会自动创建示例配置。
+在“`HWTACACS+服务器 → HWTACACS+配置`”中设置监听端口、共享密钥和服务选项。Rust 桌面端和无界面服务通过[选择 JSON 文件](./RUST_M1.md#认证账号和密钥)导入用户与客户端，命令规则使用 Rust 正则表达式，不支持环视和反向引用。
+
+Electron 版会在首次进入页面时创建示例配置，用户与客户端保存在页面显示的 JSON 文件中。
 
 配置页管理监听端口、默认共享密钥、未知客户端拒绝策略、明文联调开关和日志数量。JSON 文件管理 `clients`、`users`、`bindAddress`、`bindAddress6` 与 `enableIpv6`；这些字段以文件为准。旧文件中其他同名设置仅作为后备值，页面明确保存或启动时的设置优先。修改文件后需要重新启动服务。
 

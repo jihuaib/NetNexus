@@ -4,24 +4,18 @@
             title="TCP MD5 Profiles"
             :description="
                 rustSession
-                    ? '管理 BMP 的 Linux TCP MD5 对端和密钥。密钥在服务端加密保存，加载时不会返回明文。'
+                    ? '管理 BMP 与 RPKI-RTR 共用的 Linux TCP MD5 对端和密钥。密钥在服务端加密保存，加载时不会返回明文。'
                     : '集中管理 BMP 与 RPKI-RTR 共用的 TCP MD5 对端和密钥。密钥在本机加密保存，加载时不会返回明文。'
             "
         >
             <nn-alert
-                v-if="rustSession"
-                type="info"
-                message="修改密钥前请先停止 BMP，重新启动后生效。"
-                description="可选择多个互不重叠的 IPv4 或 IPv6 对端范围。需要 Linux 内核支持 TCP MD5。无法启用认证时，BMP 会拒绝启动。"
-                show-icon
-                variant="subtle"
-                class="tcp-md5-guidance"
-            />
-            <nn-alert
-                v-else
                 type="info"
                 message="一个 Profile 对应一个 IPv4/IPv6 对端地址或 CIDR 前缀及一把 TCP MD5 密钥。"
-                description="TCP MD5 用于兼容旧设备，新部署优先使用 TCP-AO。BMP 可选择多个互不重叠的 Profile，RPKI 选择一个；修改后需重启对应服务。"
+                :description="
+                    editOnly
+                        ? '当前系统仅支持编辑和加密保存配置。BMP 和 RPKI-RTR 需要支持 TCP MD5 的 Linux 内核才能启用此认证。'
+                        : 'TCP MD5 用于兼容旧设备，新部署优先使用 TCP-AO。BMP 可选择多个互不重叠的 Profile，RPKI 选择一个；修改后需重启对应服务。'
+                "
                 show-icon
                 variant="subtle"
                 class="tcp-md5-guidance"
@@ -29,8 +23,8 @@
 
             <div v-if="loading" class="tcp-md5-empty">正在加载 TCP MD5 配置…</div>
             <div v-else-if="profiles.length === 0" class="tcp-md5-empty" data-testid="tcp-md5-empty-state">
-                尚未配置 TCP MD5 Profile。添加并保存后，可在
-                {{ rustSession ? 'BMP' : 'BMP 或 RPKI' }} 服务器配置中选择。
+                尚未配置 TCP MD5 Profile。
+                <template v-if="!editOnly">添加并保存后，可在 BMP 或 RPKI 服务器配置中选择。</template>
             </div>
 
             <div v-else class="tcp-md5-profile-list">
@@ -154,6 +148,7 @@
     import EventBus from '../../utils/eventBus';
 
     const rustSession = inject('rustSession', null);
+    const editOnly = rustSession?.status.value.tcpAuthentication === false;
     const TCP_MD5_SETTINGS_CHANGED_EVENT = 'tcp-md5:settingsChanged';
     const MAX_PROFILE_COUNT = 32;
     const MAX_KEY_BYTES = 80;
@@ -305,11 +300,14 @@
         });
     };
 
-    const requestStoredSettings = async () => {
+    const requestStoredSettings = async (readOnly = false) => {
         if (typeof window.rpkiApi?.loadTcpMd5Settings !== 'function') {
             throw new Error('当前后端未提供 TCP MD5 设置接口');
         }
-        const result = await window.rpkiApi.loadTcpMd5Settings();
+        const result =
+            rustSession && readOnly
+                ? await window.rpkiApi.loadTcpMd5Settings({ readOnly })
+                : await window.rpkiApi.loadTcpMd5Settings();
         if (result?.status !== 'success') throw new Error(result?.msg || '加载 TCP MD5 设置失败');
         return result.data || {};
     };
@@ -346,7 +344,7 @@
         if (!settingsLoaded || loading.value) return false;
         const requestId = ++profileUsageRequestId;
         try {
-            const data = await requestStoredSettings();
+            const data = await requestStoredSettings(true);
             if (requestId !== profileUsageRequestId) return false;
             reconcileProfileUsage(profilesFromSettings(data), { restoreReferencedProfiles });
             emitProfilesChanged();
@@ -429,7 +427,11 @@
             profileErrors.value = {};
             settingsLoaded = true;
             emitProfilesChanged();
-            notify.success('TCP MD5 设置已保存');
+            if (editOnly) {
+                notify.success('TCP MD5 设置已加密保存，当前系统不支持启用此认证');
+            } else {
+                notify.success(rustSession ? 'TCP MD5 设置已保存，重启使用该配置的服务后生效' : 'TCP MD5 设置已保存');
+            }
         } catch (error) {
             console.error('保存 TCP MD5 设置失败', error);
             await refreshProfileUsage({ restoreReferencedProfiles: true, notifyFailure: false });

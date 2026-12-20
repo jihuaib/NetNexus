@@ -1,3 +1,7 @@
+const { MAX_INITIATION_TLV_TYPE, MAX_INSTANCE_TEMPLATE_CHARS } = require('./bmpLimits.json');
+const ASCII_SPACE = 0x20;
+const ASCII_DELETE = 0x7f;
+
 const SOURCE_INSTANCE_DEFAULTS = Object.freeze({
     sourceInstanceTemplate: 'h3c',
     sourceInstanceTlvType: 0,
@@ -8,7 +12,7 @@ const INSTANCE_PLACEHOLDER = '{instance}';
 function hasControlCharacters(text) {
     return Array.from(text).some(character => {
         const code = character.charCodeAt(0);
-        return code < 32 || code === 127;
+        return code < ASCII_SPACE || code === ASCII_DELETE;
     });
 }
 
@@ -29,7 +33,7 @@ function normalizeSourceInstanceConfig(config = {}) {
         String(rawType).trim() === '' ||
         !Number.isInteger(type) ||
         type < 0 ||
-        type > 65535
+        type > MAX_INITIATION_TLV_TYPE
     )
         throw new Error('BGP实例TLV类型必须是0-65535之间的整数');
     const customTemplate =
@@ -39,7 +43,7 @@ function normalizeSourceInstanceConfig(config = {}) {
     if (
         template === 'custom' &&
         (typeof customTemplate !== 'string' ||
-            customTemplate.length > 1024 ||
+            customTemplate.length > MAX_INSTANCE_TEMPLATE_CHARS ||
             customTemplate.split(INSTANCE_PLACEHOLDER).length !== 2 ||
             hasControlCharacters(customTemplate))
     )

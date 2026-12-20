@@ -12,7 +12,20 @@ use tokio::sync::{
 
 #[derive(Clone)]
 pub enum Event {
+    Grpc {
+        name: &'static str,
+        data: Arc<Value>,
+    },
+    Yang {
+        name: Arc<str>,
+        data: Arc<Value>,
+    },
     Syslog {
+        seq: u64,
+        data: Arc<Value>,
+    },
+    Service {
+        name: &'static str,
         seq: u64,
         data: Arc<Value>,
     },
@@ -37,7 +50,7 @@ pub(super) struct Events {
 
 impl Events {
     pub fn start(rx: broadcast::Receiver<Value>, stop: watch::Receiver<bool>) -> Arc<Self> {
-        let (tx, _) = broadcast::channel(256);
+        let (tx, _) = broadcast::channel(netnexus_contracts::process::EVENT_CAPACITY);
         let events = Arc::new(Self {
             seq: Arc::default(),
             tx,
@@ -58,6 +71,19 @@ impl Events {
         });
     }
 
+    pub(super) fn grpc(&self, name: &'static str, data: Value) {
+        let _ = self.tx.send(Event::Grpc {
+            name,
+            data: Arc::new(data),
+        });
+    }
+
+    pub(super) fn yang(&self, name: &str, data: Value) {
+        let _ = self.tx.send(Event::Yang {
+            name: name.into(),
+            data: Arc::new(data),
+        });
+    }
     pub fn resync(&self) {
         let _ = self.tx.send(Event::Resync);
     }
@@ -66,6 +92,28 @@ impl Events {
         let _ = self.tx.send(Event::Syslog {
             seq: self.seq.fetch_add(1, Ordering::AcqRel) + 1,
             data: Arc::new(data),
+        });
+    }
+
+    pub(super) fn publish_service(&self, name: &'static str, seq: &AtomicU64, data: Value) {
+        let _ = self.tx.send(Event::Service {
+            name,
+            seq: seq.fetch_add(1, Ordering::AcqRel) + 1,
+            data: Arc::new(data),
+        });
+    }
+
+    pub(super) fn service(
+        &self,
+        name: &'static str,
+        rx: broadcast::Receiver<Value>,
+        stop: watch::Receiver<bool>,
+        seq: Arc<AtomicU64>,
+    ) {
+        self.forward(rx, stop, seq, move |seq, data| Event::Service {
+            name,
+            seq,
+            data,
         });
     }
 

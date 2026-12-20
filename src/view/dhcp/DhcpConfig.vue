@@ -180,12 +180,17 @@
                                 <nn-button
                                     type="primary"
                                     :loading="serverLoading"
-                                    :disabled="serverRunning"
+                                    :disabled="disconnected || serverRunning"
                                     @click="startDhcp"
                                 >
                                     启动服务器
                                 </nn-button>
-                                <nn-button type="primary" danger :disabled="!serverRunning" @click="stopDhcp">
+                                <nn-button
+                                    type="primary"
+                                    danger
+                                    :disabled="disconnected || !serverRunning"
+                                    @click="stopDhcp"
+                                >
                                     停止服务器
                                 </nn-button>
                             </nn-space>
@@ -198,11 +203,13 @@
 </template>
 
 <script setup>
+    import { useService } from '../../platform/services';
     import { ref, onMounted } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_VALUES, DEFAULT_V6_VALUES } from '../../const/dhcpConst';
 
     defineOptions({ name: 'DhcpConfig' });
+    const { api, observe, disconnected } = useService('dhcp');
 
     const labelCol = { style: { width: '100px' } };
     const wrapperCol = { style: { flex: '1 1 0', minWidth: 0 } };
@@ -276,20 +283,22 @@
             return;
         }
 
+        if (serverLoading.value) return;
+        serverLoading.value = true;
         try {
             const config = JSON.parse(JSON.stringify(dhcpConfig.value));
             config.v6 = JSON.parse(JSON.stringify(dhcp6Config.value));
-            const saveResult = await window.dhcpApi.saveDhcpConfig(config);
+            const saveResult = await api.saveDhcpConfig(config);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-            const result = await window.dhcpApi.startDhcp(config);
+            const result = await api.startDhcp(config);
 
             if (result.status === 'success') {
-                notify.success('DHCP服务器启动成功');
+                if (result.data?.v6Error) notify.warning('DHCPv4 已启动，DHCPv6 未启动，' + result.data.v6Error);
+                else notify.success('DHCP服务器启动成功');
                 serverRunning.value = true;
             } else {
                 notify.error(result.msg || 'DHCP服务器启动失败');
@@ -303,7 +312,7 @@
 
     const stopDhcp = async () => {
         try {
-            const result = await window.dhcpApi.stopDhcp();
+            const result = await api.stopDhcp();
             if (result.status === 'success') {
                 notify.success('DHCP服务器已停止');
                 serverRunning.value = false;
@@ -328,9 +337,9 @@
         }
     });
 
-    onMounted(async () => {
+    const loadConfig = async () => {
         try {
-            const result = await window.dhcpApi.getDhcpConfig();
+            const result = await api.getDhcpConfig();
             if (result.status === 'success' && result.data) {
                 const saved = result.data;
                 const { v6, ...v4Config } = saved;
@@ -358,11 +367,15 @@
                         ...v6
                     };
                 }
-            }
+            } else if (result.status !== 'success') notify.error(result.msg || '加载 DHCP 配置失败');
         } catch (error) {
-            console.error('加载DHCP配置出错:', error);
+            notify.error('加载 DHCP 配置出错，' + error.message);
         }
+    };
+    observe(loadConfig, state => {
+        serverRunning.value = state.running;
     });
+    onMounted(loadConfig);
 </script>
 
 <style scoped>

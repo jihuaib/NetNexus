@@ -1,22 +1,13 @@
-use crate::{
-    command::run,
+use super::{
+    command::{index, run, utility},
     network::{Interface, Route},
     port,
-    vlan::{index, Inventory, Request, Vlan},
+    vlan::{Inventory, Request, Vlan},
 };
 use ipnet::{IpNet, Ipv4Net};
 use serde_json::{json, Value};
-use std::path::Path;
 
 pub const OS: &str = "linux";
-
-fn utility(name: &str) -> Result<String, String> {
-    ["/usr/sbin", "/sbin", "/usr/bin", "/bin"]
-        .iter()
-        .map(|dir| format!("{dir}/{name}"))
-        .find(|path| Path::new(path).is_file())
-        .ok_or_else(|| format!("找不到 {name} 命令，请安装 iproute2"))
-}
 
 async fn ip(args: &[&str]) -> Result<String, String> {
     run(&utility("ip")?, args).await
@@ -133,9 +124,10 @@ pub async fn address(name: &str, net: IpNet, add: bool) -> Result<(), String> {
 
 pub async fn routes() -> Result<Vec<Value>, String> {
     let mut routes = Vec::new();
-    for (family, flag, default, width) in
-        [("IPv4", "-4", "0.0.0.0/0", 32), ("IPv6", "-6", "::/0", 128)]
-    {
+    for (family, flag, default, width) in [
+        ("IPv4", "-4", "0.0.0.0/0", u32::BITS),
+        ("IPv6", "-6", "::/0", u128::BITS),
+    ] {
         for row in rows(&["-json", flag, "route", "show"]).await? {
             let raw = string(&row, "dst");
             let prefix = match raw {
@@ -194,7 +186,7 @@ pub async fn route(change: &Route<'_>) -> Result<(), String> {
 }
 
 fn valid_name(name: &str) -> bool {
-    (1..=15).contains(&name.len())
+    (1..libc::IFNAMSIZ).contains(&name.len())
         && !name.starts_with(['-', '.'])
         && name
             .bytes()
@@ -232,7 +224,10 @@ pub async fn vlans() -> Result<Inventory, String> {
         {
             continue;
         }
-        let Some(id @ 1..=4094) = data["id"].as_u64() else {
+        let Some(id) = data["id"]
+            .as_u64()
+            .filter(|id| crate::VLAN_IDS.contains(id))
+        else {
             continue;
         };
         let Some(index) = link["ifindex"]
@@ -300,10 +295,23 @@ pub async fn create_vlan(request: &Request<'_>, inventory: &Inventory) -> Result
     }
     .await;
     if let Err(error) = result {
+        // The same device can be reconfigured without changing its ifindex.
+        // Never remove another owner's VLAN while recovering a failed write.
+        let current = vlans()
+            .await
+            .map_err(|e| format!("{error}。未能回滚 {name}：{e}"))?;
+        if !current.interfaces.iter().any(|v| {
+            v.name == name
+                && v.parent == request.parent
+                && v.vlan_id == request.vlan_id
+                && v.index == created
+        }) {
+            return Err(format!("{error}。子接口已变更，未能回滚 {name}"));
+        }
         remove(&name, created)
             .await
-            .map_err(|e| format!("{error}。回滚 {name} 失败：{e}"))?;
-        return Err(error);
+            .map_err(|e| format!("{error}。未能回滚 {name}：{e}"))?;
+        return Err(format!("{error}。已移除新建的 VLAN 子接口 {name}"));
     }
     Ok(name)
 }

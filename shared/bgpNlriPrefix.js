@@ -1,3 +1,26 @@
+const addressFamilies = require('./bgpAddressFamilies.json');
+const routeTypes = require('./bgpRouteTypes.json');
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = addressFamilies;
+const { EVPN, MVPN } = routeTypes;
+const IPV4_BITS = 32;
+const IPV6_BITS = 128;
+const OCTET_BITS = 8;
+const WORD_BITS = 16;
+const DQPN_BITS = 24;
+const MAX_OCTET = 0xff;
+const MAX_UINT16 = 0xffff;
+const HEX_PER_OCTET = 2;
+const MVPN_HEADER_DIGITS = 2 * HEX_PER_OCTET;
+const NON_IP_PREFIX_SAFI = new Set([
+    SAFI.SAFI_VPLS,
+    SAFI.SAFI_EVPN,
+    SAFI.SAFI_BGP_LS,
+    SAFI.SAFI_BGP_LS_VPN,
+    SAFI.SAFI_RTC,
+    SAFI.SAFI_FLOW_SPEC,
+    SAFI.SAFI_VPN_FLOW_SPEC
+]);
+
 // Prefix text for the EVPN route types that the simulator can originate.
 // BMP decoders pass wire fields and the simulator passes saved route fields.
 function formatEvpnPrefix(route, includeRd = true) {
@@ -6,15 +29,15 @@ function formatEvpnPrefix(route, includeRd = true) {
     const origin = route.originatingRouterIp || '?';
     const esi = route.esi || '?';
     switch (Number(route.routeType)) {
-        case 1:
+        case EVPN.AUTO_DISCOVERY:
             return `evpn:ad${rd}:esi=${esi}:tag=${tag}`;
-        case 2:
+        case EVPN.MAC_IP:
             return `evpn:mac-ip${rd}:tag=${tag}:mac=${route.macAddress || '?'}${route.ipAddress ? `:ip=${route.ipAddress}` : ''}`;
-        case 3:
+        case EVPN.INCLUSIVE_MULTICAST:
             return `evpn:imet${rd}:tag=${tag}:origin=${origin}`;
-        case 4:
+        case EVPN.ETHERNET_SEGMENT:
             return `evpn:es${rd}:esi=${esi}:origin=${origin}`;
-        case 5:
+        case EVPN.IP_PREFIX:
             return `evpn:ip-prefix${rd}:tag=${tag}:${route.ipPrefix ?? route.ip ?? '?'}/${route.prefixLength ?? route.mask ?? '?'}`;
         default:
             return '';
@@ -52,10 +75,10 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
         const address = ipaddr.parse(ip);
         const ipv6 = address.kind() === 'ipv6';
         const length = Number(mask);
-        if (!present(mask) || !Number.isInteger(length) || length < 0 || length > (ipv6 ? 128 : 32))
+        if (!present(mask) || !Number.isInteger(length) || length < 0 || length > (ipv6 ? IPV6_BITS : IPV4_BITS))
             return canonicalIp(ip);
         const network =
-            length === (ipv6 ? 128 : 32) && !address.zoneId
+            length === (ipv6 ? IPV6_BITS : IPV4_BITS) && !address.zoneId
                 ? address
                 : (ipv6 ? ipaddr.IPv6 : ipaddr.IPv4).networkAddressFromCIDR(`${ip}/${length}`);
         return `${ipv6 ? network.toRFC5952String() : network.toString()}/${length}`;
@@ -64,18 +87,25 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
     function mvpnKey(type, data, afi) {
         if (!mvpnNames[type]) return '';
         const values = [];
-        if (type === 4 && data.leafRouteKey) {
+        if (type === MVPN.LEAF_AD && data.leafRouteKey) {
             const leaf = data.leafRouteKey;
-            const inner = data.leafRoute || decodeMvpnKey(parseInt(leaf.slice(0, 2), 16), leaf.slice(4), afi);
-            const innerText = inner && inner.routeType !== 4 ? mvpnKey(Number(inner.routeType), inner, afi) : '';
+            const inner =
+                data.leafRoute ||
+                decodeMvpnKey(parseInt(leaf.slice(0, HEX_PER_OCTET), 16), leaf.slice(MVPN_HEADER_DIGITS), afi);
+            const innerText =
+                inner && inner.routeType !== MVPN.LEAF_AD ? mvpnKey(Number(inner.routeType), inner, afi) : '';
             values.push(`Key [${innerText || leaf}]`);
         }
-        if ([2, 6, 7].includes(type) && present(data.sourceAs)) values.push(`AS ${data.sourceAs}`);
-        if ([3, 5, 6, 7].includes(type)) {
+        if (
+            [MVPN.INTER_AS_I_PMSI_AD, MVPN.SHARED_TREE_JOIN, MVPN.SOURCE_TREE_JOIN].includes(type) &&
+            present(data.sourceAs)
+        )
+            values.push(`AS ${data.sourceAs}`);
+        if ([MVPN.S_PMSI_AD, MVPN.SOURCE_ACTIVE_AD, MVPN.SHARED_TREE_JOIN, MVPN.SOURCE_TREE_JOIN].includes(type)) {
             if (data.sourceIp) values.push(`Source ${canonicalIp(data.sourceIp)}`);
             if (data.groupIp) values.push(`Group ${canonicalIp(data.groupIp)}`);
         }
-        if ([1, 3, 4].includes(type) && data.originatingRouterIp)
+        if ([MVPN.INTRA_AS_I_PMSI_AD, MVPN.S_PMSI_AD, MVPN.LEAF_AD].includes(type) && data.originatingRouterIp)
             values.push(`Origin ${canonicalIp(data.originatingRouterIp)}`);
         return values.length ? [`MVPN ${mvpnNames[type]}`, ...values].join(' · ') : '';
     }
@@ -107,11 +137,11 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
             const fields = route.nlriDetail || route;
             const ip = fields.ipPrefix || fields.ip;
             const hasKey = {
-                1: fields.esi && present(fields.ethernetTagId),
-                2: fields.macAddress && present(fields.ethernetTagId),
-                3: fields.originatingRouterIp && present(fields.ethernetTagId),
-                4: fields.esi && fields.originatingRouterIp,
-                5:
+                [EVPN.AUTO_DISCOVERY]: fields.esi && present(fields.ethernetTagId),
+                [EVPN.MAC_IP]: fields.macAddress && present(fields.ethernetTagId),
+                [EVPN.INCLUSIVE_MULTICAST]: fields.originatingRouterIp && present(fields.ethernetTagId),
+                [EVPN.ETHERNET_SEGMENT]: fields.esi && fields.originatingRouterIp,
+                [EVPN.IP_PREFIX]:
                     ip &&
                     ipaddr.isValid(ip) &&
                     present(fields.ethernetTagId) &&
@@ -124,7 +154,7 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
                         ipAddress: canonicalIp(fields.ipAddress),
                         originatingRouterIp: canonicalIp(fields.originatingRouterIp),
                         ipPrefix:
-                            Number(fields.routeType) === 5
+                            Number(fields.routeType) === EVPN.IP_PREFIX
                                 ? networkPrefix(ip, fields.prefixLength ?? fields.mask).split('/')[0]
                                 : undefined
                     },
@@ -152,7 +182,7 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
             const oldText = explicit?.trim() || fallback;
             const savedHex = /^MVPN [^·]+ · 0x([a-f\d]+)$/i.exec(oldText)?.[1];
             const raw = String(nlri.rawNlri || route.rawNlri || savedHex || prefix).replace(/^0x/i, '');
-            const mvpnAfi = family === AF.IPV4_MVPN ? 1 : 2;
+            const mvpnAfi = family === AF.IPV4_MVPN ? AFI.AFI_IPV4 : AFI.AFI_IPV6;
             const data =
                 nlri.mvpnKey || route.mvpnKey || decodeMvpnKey(type, raw, mvpnAfi) || (route.nlriDetail ?? route);
             const key = mvpnKey(type, data, mvpnAfi);
@@ -165,8 +195,8 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
         if (explicit) return prefixText(explicit.trim());
         if (!prefix) return prefixText(fallback);
         if (
-            [25, 16388].includes(afi) ||
-            [65, 70, 71, 72, 132, 133, 134].includes(safi) ||
+            [AFI.AFI_L2VPN, AFI.AFI_BGP_LS].includes(afi) ||
+            NON_IP_PREFIX_SAFI.has(safi) ||
             [AF.IPV4_FLOWSPEC, AF.IPV6_FLOWSPEC].includes(family) ||
             (!family &&
                 /evpn|flow.?spec|bgp.?ls|link.?state|mvpn|vpls|route.?target/iu.test(
@@ -186,7 +216,13 @@ function createRoutePrefixFormatter(ipaddr, AF, mvpnTypes, getAddrFamilyType, fo
             const bits =
                 nlri.dqpnBits ??
                 route.dqpnBits ??
-                (Number.isFinite(afi) ? null : dqpn <= 0xff ? 8 : dqpn <= 0xffff ? 16 : 24);
+                (Number.isFinite(afi)
+                    ? null
+                    : dqpn <= MAX_OCTET
+                      ? OCTET_BITS
+                      : dqpn <= MAX_UINT16
+                        ? WORD_BITS
+                        : DQPN_BITS);
             result += ` · DQPN ${dqpn}${present(bits) ? `/${bits}` : ''}`;
         }
         return result;

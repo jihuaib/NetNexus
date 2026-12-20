@@ -1,3 +1,10 @@
+const {
+    MARKER_BYTE,
+    MESSAGE_TYPE_OFFSET,
+    CAPABILITY_HEADER_BYTES,
+    UNREACHABILITY_AGGREGATION,
+    MAX_AS2
+} = require('../../utils/bgp/bgpWire');
 const BgpConst = require('../../const/bgpConst');
 const ipaddr = require('ipaddr.js');
 const { writeUInt16, writeUInt32, ipToBytes } = require('../../utils/ipUtils');
@@ -566,44 +573,34 @@ class BgpSession {
 
     buildOpenMessageOptionalParams(advertisedAs) {
         const optParams = [];
+        const appendCapability = (code, value) => {
+            const length = CAPABILITY_HEADER_BYTES + value.length;
+            optParams.push(
+                ...this.buildBgpCapability(BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE, length, code, value.length, value)
+            );
+        };
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.MULTIPROTOCOL_EXTENSIONS)) {
             // One speaker-wide capability covers both AFIs. The high bit is A, all other bits are reserved.
             if (this.localAddrFamilyFlags & unreachabilityFlags && this.unreachabilityCapability) {
                 const { code, aggregation } = this.unreachabilityCapability;
-                optParams.push(
-                    ...this.buildBgpCapability(BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE, 3, code, 1, [
-                        aggregation ? 0x80 : 0
-                    ])
-                );
+                appendCapability(code, [aggregation ? UNREACHABILITY_AGGREGATION : 0]);
             }
             negotiatedFamilies.forEach(addressFamily => {
                 if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, getAddressFamilyFlag(addressFamily))) {
                     const { afi, safi } = getAfiAndSafi(addressFamily);
-                    optParams.push(
-                        ...this.buildBgpCapability(
-                            BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                            0x06,
-                            BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                            0x04,
-                            [...writeUInt16(afi), 0x00, safi]
-                        )
-                    );
+                    appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                        ...writeUInt16(afi),
+                        0x00,
+                        safi
+                    ]);
                 }
             });
             if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_UNC)) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [
-                            ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
-                            ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST)
-                        ]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST)
+                ]);
             }
             if (
                 CommonUtils.BIT_TEST(
@@ -611,121 +608,55 @@ class BgpSession {
                     BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_LABEL_UNICAST
                 )
             ) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [
-                            ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
-                            ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST)
-                        ]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_LABEL_UNICAST)
+                ]);
             }
             if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_UNC)) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [
-                            ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6),
-                            ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST)
-                        ]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_UNICAST)
+                ]);
             }
             if (
                 CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_MVPN)
             ) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [
-                            ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
-                            ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
-                        ]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
+                ]);
             }
             if (
                 CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_MVPN)
             ) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [
-                            ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6),
-                            ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
-                        ]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_MVPN)
+                ]);
             }
             if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV4_QP)) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4), ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_QP)]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV4),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_QP)
+                ]);
             }
             if (CommonUtils.BIT_TEST(this.localAddrFamilyFlags, BgpConst.BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS.IPV6_QP)) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        0x06,
-                        BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS,
-                        0x04,
-                        [...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6), ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_QP)]
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS, [
+                    ...writeUInt16(BgpConst.BGP_AFI_TYPE.AFI_IPV6),
+                    ...writeUInt16(BgpConst.BGP_SAFI_TYPE.SAFI_QP)
+                ]);
             }
         }
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.ROUTE_REFRESH)) {
-            optParams.push(
-                ...this.buildBgpCapability(
-                    BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                    0x02,
-                    BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH,
-                    0x00,
-                    []
-                )
-            );
+            appendCapability(BgpConst.BGP_OPEN_CAP_CODE.ROUTE_REFRESH, []);
         }
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.FOUR_OCTET_AS)) {
-            optParams.push(
-                ...this.buildBgpCapability(
-                    BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                    0x06,
-                    BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS,
-                    0x04,
-                    writeUInt32(advertisedAs)
-                )
-            );
+            appendCapability(BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS, writeUInt32(advertisedAs));
         }
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.BGP_ROLE)) {
-            optParams.push(
-                ...this.buildBgpCapability(
-                    BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                    0x03,
-                    BgpConst.BGP_OPEN_CAP_CODE.BGP_ROLE,
-                    0x01,
-                    [this.localRole]
-                )
-            );
+            appendCapability(BgpConst.BGP_OPEN_CAP_CODE.BGP_ROLE, [this.localRole]);
         }
 
         if (CommonUtils.BIT_TEST(this.localCapFlags, BgpConst.BGP_CAP_FLAGS.ADD_PATH)) {
@@ -736,15 +667,7 @@ class BgpSession {
             });
 
             if (capInfo.length > 0) {
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        capInfo.length + 2,
-                        BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH,
-                        capInfo.length,
-                        capInfo
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH, capInfo);
             }
         }
 
@@ -785,15 +708,7 @@ class BgpSession {
                     );
                 });
 
-                optParams.push(
-                    ...this.buildBgpCapability(
-                        BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE,
-                        capInfo.length + 2,
-                        BgpConst.BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING,
-                        capInfo.length,
-                        capInfo
-                    )
-                );
+                appendCapability(BgpConst.BGP_OPEN_CAP_CODE.EXTENDED_NEXT_HOP_ENCODING, capInfo);
             }
         }
 
@@ -811,9 +726,9 @@ class BgpSession {
 
     buildBgpMessageHeader(totalLength, type) {
         const header = Buffer.alloc(BgpConst.BGP_HEAD_LEN);
-        header.fill(0xff, 0, BgpConst.BGP_MARKER_LEN);
+        header.fill(MARKER_BYTE, 0, BgpConst.BGP_MARKER_LEN);
         header.writeUInt16BE(totalLength, BgpConst.BGP_MARKER_LEN);
-        header.writeUInt8(type, BgpConst.BGP_MARKER_LEN + 2);
+        header.writeUInt8(type, MESSAGE_TYPE_OFFSET);
         return header;
     }
 
@@ -823,7 +738,7 @@ class BgpSession {
         openHeadMsg.push(BgpConst.BGP_VERSION);
         // 四字节 ASN 在两字节字段中使用 AS_TRANS，真实值由 AS4 能力携带。
         const advertisedAs = Number(this.confederationId ? this.advertisedAs : this.localAs);
-        const openAs = advertisedAs > 0xffff ? BgpConst.BGP_AS_TRANS : advertisedAs;
+        const openAs = advertisedAs > MAX_AS2 ? BgpConst.BGP_AS_TRANS : advertisedAs;
         openHeadMsg.push(...writeUInt16(openAs));
         // holdTime
         openHeadMsg.push(...writeUInt16(this.holdTime));
@@ -861,11 +776,11 @@ class BgpSession {
         const buffer = Buffer.alloc(BgpConst.BGP_HEAD_LEN);
 
         // 填充 Marker（16 字节 0xff）
-        buffer.fill(0xff, 0, BgpConst.BGP_MARKER_LEN);
+        buffer.fill(MARKER_BYTE, 0, BgpConst.BGP_MARKER_LEN);
         // Length (2 bytes)
         buffer.writeUInt16BE(BgpConst.BGP_HEAD_LEN, BgpConst.BGP_MARKER_LEN);
         // Type (1 byte)
-        buffer.writeUInt8(BgpConst.BGP_PACKET_TYPE.KEEPALIVE, BgpConst.BGP_MARKER_LEN + 2);
+        buffer.writeUInt8(BgpConst.BGP_PACKET_TYPE.KEEPALIVE, MESSAGE_TYPE_OFFSET);
 
         return buffer;
     }

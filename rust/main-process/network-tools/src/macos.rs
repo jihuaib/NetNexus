@@ -1,12 +1,16 @@
-use crate::{
-    command::run,
+use super::{
+    command::{index, run},
     network::{Interface, Route},
     port,
-    vlan::{index, Inventory, Request, Vlan},
+    vlan::{Inventory, Request, Vlan},
 };
 use ipnet::IpNet;
 use serde_json::{json, Value};
 use std::{collections::HashSet, net::Ipv4Addr};
+
+const IPV4_OCTETS: usize = size_of::<u32>();
+const HEX_RADIX: u32 = 16;
+const NAME_VALUE_FIELDS: usize = 2;
 
 pub const OS: &str = "darwin";
 const IFCONFIG: &str = "/sbin/ifconfig";
@@ -69,10 +73,14 @@ async fn devices() -> Result<Vec<Device>, String> {
             ["status:", "inactive", ..] => device.link.is_up = false,
             ["ether", mac, ..] => device.link.mac = mac.to_string(),
             ["inet", ip, ..] => {
-                let Some(mask) = fields.windows(2).find(|pair| pair[0] == "netmask") else {
+                let Some(mask) = fields
+                    .windows(NAME_VALUE_FIELDS)
+                    .find(|pair| pair[0] == "netmask")
+                else {
                     continue;
                 };
-                let Ok(bits) = u32::from_str_radix(mask[1].trim_start_matches("0x"), 16) else {
+                let Ok(bits) = u32::from_str_radix(mask[1].trim_start_matches("0x"), HEX_RADIX)
+                else {
                     continue;
                 };
                 if let Ok(ip) = ip.parse() {
@@ -87,7 +95,11 @@ async fn devices() -> Result<Vec<Device>, String> {
                 }
             }
             ["vlan:", tag, "parent", "interface:", parent, ..] => {
-                if let Ok(id @ 1..=4094) = tag.parse::<u16>() {
+                if let Some(id) = tag
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|id| crate::VLAN_IDS.contains(&u64::from(*id)))
+                {
                     device.vlan = Some((parent.to_string(), id));
                 }
             }
@@ -133,14 +145,14 @@ fn destination(raw: &str, ipv6: bool) -> String {
         .map_or((raw, None), |(a, p)| (a, Some(p)));
     if ipv6 {
         let ip = address.split('%').next().unwrap_or_default();
-        return format!("{ip}/{}", prefix.unwrap_or("128"));
+        return format!("{ip}/{}", prefix.unwrap_or(&u128::BITS.to_string()));
     }
     let mut octets: Vec<_> = address.split('.').collect();
-    if octets.len() > 4 || octets.iter().any(|s| s.parse::<u8>().is_err()) {
+    if octets.len() > IPV4_OCTETS || octets.iter().any(|s| s.parse::<u8>().is_err()) {
         return raw.into();
     }
-    let length = octets.len() * 8;
-    octets.resize(4, "0");
+    let length = octets.len() * u8::BITS as usize;
+    octets.resize(IPV4_OCTETS, "0");
     format!(
         "{}/{}",
         octets.join("."),

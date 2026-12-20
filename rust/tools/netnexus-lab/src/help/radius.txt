@@ -1,0 +1,17 @@
+Usage: npm run mock:radius -- [options]
+
+Options:
+  --host <ip>              RADIUS server host, default 127.0.0.1; with --ipv6 default ::1
+  --auth-port <port>       Authentication UDP port, default 1812
+  --accounting-port <port> Accounting UDP port, default 1813
+  --coa-port <port>        Dynamic Authorization UDP port, default 3799
+  --secret <secret>        Shared secret, default testing123
+  --username <name>        User-Name, default demo
+  --password <password>    PAP password, default demo
+  --session-id <id>        Acct-Session-Id, default demo-<timestamp>
+  --interval <ms>          Delay between requests, default 200
+  --timeout <ms>           UDP response timeout, default 3000
+  --ipv6                   Send IPv6 NAS attributes over udp6
+  --skip-coa               Skip CoA request
+  --disconnect             Send Disconnect-Request after CoA
+  -h, --help               Show this help

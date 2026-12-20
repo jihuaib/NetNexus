@@ -3,6 +3,8 @@
  *
  * Parses UDP protocol packets from raw buffers and returns structured data.
  */
+const { U16_BYTES } = require('./wireFields');
+const UDP_HEADER_LEN = 8;
 
 const registry = require('./registryInstance');
 
@@ -16,7 +18,7 @@ const registry = require('./registryInstance');
 function parseUdpPacket(buffer, tree, offset = 0) {
     try {
         // Check if buffer is valid
-        if (!Buffer.isBuffer(buffer) || buffer.length < offset + 8) {
+        if (!Buffer.isBuffer(buffer) || buffer.length < offset + UDP_HEADER_LEN) {
             // UDP header length
             return {
                 valid: false,
@@ -30,7 +32,7 @@ function parseUdpPacket(buffer, tree, offset = 0) {
         const headerNode = {
             name: 'UDP Header',
             offset: curOffset,
-            length: 8,
+            length: UDP_HEADER_LEN,
             value: '',
             children: []
         };
@@ -41,11 +43,11 @@ function parseUdpPacket(buffer, tree, offset = 0) {
         const sourcePortNode = {
             name: 'Source Port',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: sourcePort,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(sourcePortNode);
 
         // Destination Port
@@ -53,11 +55,11 @@ function parseUdpPacket(buffer, tree, offset = 0) {
         const destPortNode = {
             name: 'Destination Port',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: destPort,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(destPortNode);
 
         // Length
@@ -65,11 +67,11 @@ function parseUdpPacket(buffer, tree, offset = 0) {
         const lengthNode = {
             name: 'Length',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: length,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(lengthNode);
 
         // Checksum
@@ -77,16 +79,16 @@ function parseUdpPacket(buffer, tree, offset = 0) {
         const checksumNode = {
             name: 'Checksum',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `0x${checksum.toString(16).padStart(4, '0')}`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(checksumNode);
 
         // Parse Payload
         let payload = null;
-        if (buffer.length > offset + 8) {
+        if (buffer.length > offset + UDP_HEADER_LEN) {
             let nextLayer = null;
             let type = null;
 

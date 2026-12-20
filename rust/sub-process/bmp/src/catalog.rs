@@ -14,7 +14,9 @@ use std::{
     sync::{Mutex, RwLock},
 };
 
-const RANGE: i64 = 1 << 40;
+const STATEMENT_CACHE_CAPACITY: usize = 48;
+const WAL_CHECKPOINT_PAGES: u32 = 2_000;
+const ROUTE_IDS_PER_SOURCE: i64 = 1 << 40;
 
 /// Open a read transaction for only the source currently being visited.
 /// Even a long history of disconnected clients uses bounded file handles.
@@ -26,6 +28,7 @@ pub(crate) struct SourceFile {
 impl SourceFile {
     pub fn snapshot(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        crate::sql_trace::configure(&db);
         db.execute_batch("BEGIN; SELECT singleton FROM identity;")?;
         Ok(db)
     }
@@ -51,22 +54,36 @@ fn writer(path: &Path, create: bool) -> Result<Connection> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let db = Connection::open_with_flags(path, flags)?;
-    db.set_prepared_statement_cache_capacity(48);
-    db.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=2000;",
-    )?;
+    crate::sql_trace::configure(&db);
+    db.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    db.execute_batch(&format!("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={WAL_CHECKPOINT_PAGES};"))?;
     Ok(db)
 }
 
 fn recover(db: &Connection, src: &str) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     // An online flag at startup can only belong to an interrupted session.
-    if tx.execute("UPDATE clients SET online=0,data=json_set(data,'$.isOnline',json('false'),'$.connectionState','closed') WHERE src=? AND online=1",[src])?!=0 {
-        tx.execute("UPDATE epochs SET started=NULL,state='down',reason='collector-restart'",[])?;
-        refresh::mark_stale(&tx,src,None,"collector-restart")?;
-        tx.execute("UPDATE owners SET data=json_set(data,'$.isOnline',json('false')) WHERE src=?",[src])?;
+    let disconnected = tx.execute(
+        "UPDATE clients SET online=0,data=json_set(data,'$.isOnline',json('false'),'$.connectionState','closed')
+         WHERE src=? AND online=1",
+        [src],
+    )?;
+    let mut stale = 0;
+    if disconnected > 0 {
+        tx.execute(
+            "UPDATE epochs SET started=NULL,state='down',reason='collector-restart'",
+            [],
+        )?;
+        stale = refresh::mark_stale(&tx, src, None, "collector-restart")?;
+        tx.execute(
+            "UPDATE owners SET data=json_set(data,'$.isOnline',json('false')) WHERE src=?",
+            [src],
+        )?;
     }
     tx.commit()?;
+    if disconnected > 0 {
+        tracing::warn!(source = src, stale, "BMP 已恢复上次中断的连接状态");
+    }
     Ok(())
 }
 
@@ -83,7 +100,7 @@ impl Catalog {
             if counter.try_exists()? {
                 index.next = fs::read_to_string(counter)?.trim().parse()?;
                 ensure!(
-                    (0..=i64::MAX / RANGE).contains(&index.next),
+                    (0..=i64::MAX / ROUTE_IDS_PER_SOURCE).contains(&index.next),
                     "BMP 数据库编号无效"
                 );
             }
@@ -106,7 +123,7 @@ impl Catalog {
                     |r| r.get(0),
                 )?;
                 ensure!(
-                    (0..i64::MAX / RANGE).contains(&ordinal) && used.insert(ordinal),
+                    (0..i64::MAX / ROUTE_IDS_PER_SOURCE).contains(&ordinal) && used.insert(ordinal),
                     "BMP 数据库编号无效或重复"
                 );
                 recover(&db, src)?;
@@ -143,7 +160,10 @@ impl Catalog {
         }
         ensure!(create, "找不到 BMP 客户端");
         let ordinal = index.next;
-        ensure!(ordinal < i64::MAX / RANGE, "BMP 数据库编号已耗尽");
+        ensure!(
+            ordinal < i64::MAX / ROUTE_IDS_PER_SOURCE,
+            "BMP 数据库编号已耗尽"
+        );
         fs::create_dir_all(&self.directory)?;
         ensure!(
             self.directory.symlink_metadata()?.file_type().is_dir(),
@@ -156,10 +176,10 @@ impl Catalog {
             fs::remove_file(&tmp)?;
         }
         let db = writer(&tmp, true)?;
-        let base = ordinal * RANGE;
+        let base = ordinal * ROUTE_IDS_PER_SOURCE;
         let schema = include_str!("schema.sql")
             .replace("__FIRST__", &(base + 1).to_string())
-            .replace("__LAST__", &(base + RANGE).to_string());
+            .replace("__LAST__", &(base + ROUTE_IDS_PER_SOURCE).to_string());
         db.execute_batch(&schema)?;
         db.execute("INSERT INTO identity VALUES(1,?,?)", params![src, ordinal])?;
         db.execute(
@@ -177,6 +197,7 @@ impl Catalog {
         index.files.insert(src.to_owned(), ordinal);
         index.next += 1;
         drop(index);
+        tracing::info!(source = src, ordinal, "BMP 客户端数据库已创建");
         writer(&path, false)
     }
 
@@ -268,6 +289,11 @@ impl Catalog {
             }
             index.next = 0;
         }
+        tracing::info!(
+            source = target.map(|(src, _)| src),
+            files = deleted,
+            "BMP 持久化数据已删除"
+        );
         Ok(if let Some((src, _)) = target {
             json!({"deleted":1,"sourceId":src})
         } else {

@@ -1,12 +1,21 @@
 //! Parse the same header fields as the desktop Syslog viewer, borrowing the packet text.
 use std::borrow::Cow;
 
-const FACILITIES: [&str; 24] = [
+const MAX_PRIORITY_DIGITS: usize = 3;
+const MIN_VERSION: u16 = 1;
+const MAX_DAY_TENS: u8 = b'3';
+const MAX_VERSION_DIGITS: usize = 3;
+const RFC5424_HEADER_FIELDS: usize = 5;
+const MAX_TAG_BYTES: usize = 64;
+const MAX_PID_DIGITS: usize = 10;
+const DAY_DIGITS: usize = 2;
+const TIME_FORMAT: &[u8] = b"HH:MM:SS";
+const FACILITIES: &[&str] = &[
     "kernel", "user", "mail", "daemon", "auth", "syslog", "lpr", "news", "uucp", "clock",
     "authpriv", "ftp", "ntp", "audit", "alert", "clock2", "local0", "local1", "local2", "local3",
     "local4", "local5", "local6", "local7",
 ];
-const SEVERITIES: [&str; 8] = [
+const SEVERITIES: &[&str] = &[
     "emergency",
     "alert",
     "critical",
@@ -16,7 +25,8 @@ const SEVERITIES: [&str; 8] = [
     "info",
     "debug",
 ];
-const MONTHS: [&str; 12] = [
+const MAX_PRIORITY: usize = FACILITIES.len() * SEVERITIES.len() - 1;
+const MONTHS: &[&str] = &[
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
@@ -70,7 +80,7 @@ impl<'a> Parsed<'a> {
 
     fn rfc5424(&mut self, version: u16, mut rest: &'a str) {
         self.format = "RFC5424";
-        let mut fields = ["-"; 5];
+        let mut fields = ["-"; RFC5424_HEADER_FIELDS];
         for field in &mut fields {
             let Some(value) = token(&mut rest) else {
                 self.error = "RFC5424字段不足";
@@ -79,11 +89,12 @@ impl<'a> Parsed<'a> {
             *field = value;
         }
         self.version = Some(version);
-        self.timestamp = Cow::Borrowed(fields[0]);
-        self.hostname = fields[1];
-        self.app = fields[2];
-        self.proc_id = fields[3];
-        self.msg_id = fields[4];
+        let [timestamp, hostname, app, proc_id, msg_id] = fields;
+        self.timestamp = Cow::Borrowed(timestamp);
+        self.hostname = hostname;
+        self.app = app;
+        self.proc_id = proc_id;
+        self.msg_id = msg_id;
         self.message = rest;
         if let Some(body) = rest.strip_prefix('-') {
             self.message = body.trim_start();
@@ -103,13 +114,16 @@ impl<'a> Parsed<'a> {
         let (Some(day), Some(time)) = (token(&mut rest), token(&mut rest)) else {
             return;
         };
-        if !digits(day, 2)
-            || (day.len() == 2 && day.as_bytes()[0] > b'3')
-            || time.len() != 8
-            || !time.bytes().enumerate().all(|(i, byte)| match i {
-                2 | 5 => byte == b':',
-                _ => byte.is_ascii_digit(),
-            })
+        if !digits(day, DAY_DIGITS)
+            || (day.len() == DAY_DIGITS && day.as_bytes()[0] > MAX_DAY_TENS)
+            || time.len() != TIME_FORMAT.len()
+            || !time
+                .bytes()
+                .zip(TIME_FORMAT)
+                .all(|(byte, expected)| match expected {
+                    b':' => byte == b':',
+                    _ => byte.is_ascii_digit(),
+                })
         {
             return;
         }
@@ -122,14 +136,17 @@ impl<'a> Parsed<'a> {
         };
         let (tag, pid) = match label.split_once('[') {
             Some((tag, suffix)) => {
-                let Some(pid) = suffix.strip_suffix(']').filter(|pid| digits(pid, 10)) else {
+                let Some(pid) = suffix
+                    .strip_suffix(']')
+                    .filter(|pid| digits(pid, MAX_PID_DIGITS))
+                else {
                     return;
                 };
                 (tag, pid)
             }
             None => (label, "-"),
         };
-        if (1..=64).contains(&tag.len())
+        if (1..=MAX_TAG_BYTES).contains(&tag.len())
             && tag
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
@@ -191,22 +208,22 @@ pub(crate) fn parse(input: &str) -> Parsed<'_> {
     let Some((pri, rest)) = text.strip_prefix('<').and_then(|s| s.split_once('>')) else {
         return Parsed::raw(text, "缺少PRI字段");
     };
-    if !digits(pri, 3) {
+    if !digits(pri, MAX_PRIORITY_DIGITS) {
         return Parsed::raw(text, "缺少PRI字段");
     }
     let priority = pri.parse::<u16>().expect("up to three decimal digits");
     let mut result = Parsed::raw(text, "");
     result.priority = Some(priority);
-    if priority <= 191 {
-        result.facility = Some(usize::from(priority / 8));
-        result.severity = Some(usize::from(priority % 8));
+    if usize::from(priority) <= MAX_PRIORITY {
+        result.facility = Some(usize::from(priority) / SEVERITIES.len());
+        result.severity = Some(usize::from(priority) % SEVERITIES.len());
     } else {
         result.error = "PRI范围应为0-191";
     }
     result.message = rest;
     if let Some((first, after)) = rest.split_once(char::is_whitespace) {
-        if digits(first, 3) {
-            if let Ok(version @ 1..) = first.parse::<u16>() {
+        if digits(first, MAX_VERSION_DIGITS) {
+            if let Ok(version @ MIN_VERSION..) = first.parse::<u16>() {
                 result.rfc5424(version, after.trim_start());
             }
         } else if MONTHS.contains(&first) {

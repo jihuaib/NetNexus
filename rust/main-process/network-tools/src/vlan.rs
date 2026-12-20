@@ -1,50 +1,8 @@
-use crate::{platform, reader};
+use super::{platform, reader};
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Inventory {
-    pub parents: Vec<String>,
-    pub interfaces: Vec<Vlan>,
-    #[cfg(target_os = "linux")]
-    #[serde(skip)]
-    pub names: std::collections::HashSet<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Vlan {
-    pub name: String,
-    pub parent: String,
-    pub vlan_id: u16,
-    pub is_up: bool,
-    pub addresses: Vec<String>,
-    #[cfg(unix)]
-    #[serde(skip)]
-    pub index: u32,
-}
-
-// Device names can be reused between inventory, address assignment and cleanup.
-#[cfg(unix)]
-pub(super) fn index(name: &str) -> Result<u32, String> {
-    let name = std::ffi::CString::new(name).map_err(|_| "无效的子接口名称")?;
-    // SAFETY: name is a NUL-terminated string kept alive throughout the call.
-    match unsafe { libc::if_nametoindex(name.as_ptr()) } {
-        0 => Err("子接口已变更，请刷新后重试".into()),
-        id => Ok(id),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Request<'a> {
-    pub parent: &'a str,
-    pub vlan_id: u16,
-    pub ipv4: String,
-    pub ipv6: String,
-}
+pub(super) use crate::vlan_types::{Inventory, Request, Vlan};
 
 pub async fn get_vlan_interfaces() -> Result<Value, String> {
     let _reader = reader()?;
@@ -57,11 +15,15 @@ pub async fn get_vlan_interfaces() -> Result<Value, String> {
 fn identity(input: &Value) -> Result<(&str, u16), String> {
     let parent = input["parent"]
         .as_str()
-        .filter(|p| !p.is_empty() && p.len() <= 256 && !p.contains(char::is_control))
+        .filter(|p| {
+            !p.is_empty()
+                && p.len() <= crate::MAX_INTERFACE_FIELD_BYTES
+                && !p.contains(char::is_control)
+        })
         .ok_or("请选择父接口")?;
     let vlan_id = input["vlanId"]
         .as_u64()
-        .filter(|id| (1..=4094).contains(id))
+        .filter(|id| crate::VLAN_IDS.contains(id))
         .ok_or("VLAN ID 必须是 1–4094 的整数")? as u16;
     Ok((parent, vlan_id))
 }

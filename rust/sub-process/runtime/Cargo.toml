@@ -5,13 +5,18 @@ edition = "2021"
 publish = false
 
 [dependencies]
+netnexus-yang.workspace = true
 anyhow = "1"
 axum = "0.8"
 netnexus-contracts.workspace = true
 netnexus-ftp.workspace = true
+netnexus-grpc.workspace = true
+netnexus-log.workspace = true
 netnexus-protocol-http.workspace = true
 netnexus-routing.workspace = true
+netnexus-rpki.workspace = true
 netnexus-security.workspace = true
+netnexus-services.workspace = true
 netnexus-socket-tools.workspace = true
 netnexus-syslog.workspace = true
 netnexus-tftp.workspace = true
@@ -20,3 +25,4 @@ netnexus-transport.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+tracing = "0.1"

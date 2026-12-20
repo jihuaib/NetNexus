@@ -4,7 +4,7 @@ use netnexus_wire::{number, take, word};
 use serde::Serialize;
 use std::net::Ipv6Addr;
 
-pub fn route_target(raw: &[u8; 8]) -> Option<String> {
+pub fn route_target(raw: &[u8; crate::extended_community::LEN]) -> Option<String> {
     match ExtendedCommunity::from(*raw) {
         ExtendedCommunity::Target {
             kind: TargetKind::RouteTarget,
@@ -49,6 +49,24 @@ enum Level {
     List,
 }
 
+pub const EXTENDED_LENGTH_MIN: u16 = 128;
+
+pub const SR_POLICY: u16 = 15;
+const SEGMENT_LIST: u16 = 128;
+const PREFERENCE: u16 = 12;
+const BINDING_SID: u16 = 13;
+const SRV6_BINDING_SID: u16 = 20;
+const CANDIDATE_PATH_NAME: u16 = 129;
+const POLICY_NAME: u16 = 130;
+const WEIGHT: u16 = 9;
+const SEGMENT_TYPE_A: u16 = 1;
+const SEGMENT_TYPE_B: u16 = 13;
+const FLAGS_RESERVED_LEN: usize = 2;
+const NUMBER_LEN: usize = FLAGS_RESERVED_LEN + size_of::<u32>();
+const SID_LEN: usize = FLAGS_RESERVED_LEN + crate::IPV6_LEN;
+const EXTENDED_SID_LEN: usize = SID_LEN + 8;
+const MPLS_LABEL_SHIFT: u32 = 12;
+
 fn decode(mut bytes: &[u8], level: Level) -> Result<Vec<TunnelTlv>> {
     let mut items = vec![];
     while !bytes.is_empty() {
@@ -57,57 +75,66 @@ fn decode(mut bytes: &[u8], level: Level) -> Result<Vec<TunnelTlv>> {
         } else {
             u16::from(number::<1>(&mut bytes)?[0])
         };
-        let length = if level == Level::Tunnel || (level == Level::Policy && kind >= 128) {
-            word(&mut bytes)?
-        } else {
-            usize::from(number::<1>(&mut bytes)?[0])
-        };
+        let length =
+            if level == Level::Tunnel || (level == Level::Policy && kind >= EXTENDED_LENGTH_MIN) {
+                word(&mut bytes)?
+            } else {
+                usize::from(number::<1>(&mut bytes)?[0])
+            };
         let mut data = take(&mut bytes, length)?;
         let mut sub_tlvs = vec![];
         let (name, value) = match (level, kind) {
-            (Level::Tunnel, 15) => {
+            (Level::Tunnel, SR_POLICY) => {
                 sub_tlvs = decode(data, Level::Policy)?;
                 ("SR Policy", Field::Empty)
             }
-            (Level::Policy, 128) => {
+            (Level::Policy, SEGMENT_LIST) => {
                 take(&mut data, 1)?;
                 sub_tlvs = decode(data, Level::List)?;
                 ("Segment List", Field::Empty)
             }
-            (Level::List, 9) | (Level::Policy, 12) => {
-                ensure!(length == 6, "invalid weight or preference");
-                take(&mut data, 2)?;
+            (Level::List, WEIGHT) | (Level::Policy, PREFERENCE) => {
+                ensure!(length == NUMBER_LEN, "invalid weight or preference");
+                take(&mut data, FLAGS_RESERVED_LEN)?;
                 (
-                    if kind == 9 { "Weight" } else { "Preference" },
+                    if kind == WEIGHT {
+                        "Weight"
+                    } else {
+                        "Preference"
+                    },
                     Field::Number(u32::from_be_bytes(number(&mut data)?)),
                 )
             }
-            (Level::List, 1) | (Level::Policy, 13) if length == 6 => {
-                take(&mut data, 2)?;
+            (Level::List, SEGMENT_TYPE_A) | (Level::Policy, BINDING_SID)
+                if length == NUMBER_LEN =>
+            {
+                take(&mut data, FLAGS_RESERVED_LEN)?;
                 (
-                    if kind == 1 {
+                    if kind == SEGMENT_TYPE_A {
                         "Segment Type A"
                     } else {
                         "Binding SID"
                     },
-                    Field::Number(u32::from_be_bytes(number(&mut data)?) >> 12),
+                    Field::Number(u32::from_be_bytes(number(&mut data)?) >> MPLS_LABEL_SHIFT),
                 )
             }
-            (Level::List, 13) | (Level::Policy, 13 | 20) if matches!(length, 18 | 26) => {
-                take(&mut data, 2)?;
+            (Level::List, SEGMENT_TYPE_B) | (Level::Policy, BINDING_SID | SRV6_BINDING_SID)
+                if matches!(length, SID_LEN | EXTENDED_SID_LEN) =>
+            {
+                take(&mut data, FLAGS_RESERVED_LEN)?;
                 (
                     if level == Level::List {
                         "Segment Type B"
                     } else {
                         "SRv6 Binding SID"
                     },
-                    Field::Sid(Ipv6Addr::from(number::<16>(&mut data)?)),
+                    Field::Sid(Ipv6Addr::from(number::<{ crate::IPV6_LEN }>(&mut data)?)),
                 )
             }
-            (Level::Policy, 129 | 130) => {
+            (Level::Policy, CANDIDATE_PATH_NAME | POLICY_NAME) => {
                 take(&mut data, 1)?;
                 (
-                    if kind == 129 {
+                    if kind == CANDIDATE_PATH_NAME {
                         "Candidate Path Name"
                     } else {
                         "SR Policy Name"
@@ -130,7 +157,7 @@ fn decode(mut bytes: &[u8], level: Level) -> Result<Vec<TunnelTlv>> {
 
 impl Attribute {
     pub fn tunnel_encapsulation(&self) -> Option<TunnelEncapsulation> {
-        if self.code != 23 {
+        if self.code != crate::attr::TUNNEL_ENCAP {
             return None;
         }
         let tlvs = decode(&self.value, Level::Tunnel).unwrap_or_default();

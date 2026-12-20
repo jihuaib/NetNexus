@@ -10,7 +10,7 @@ gRPC 模块提供一个**由 .proto 驱动的通用 gRPC 工具**：像 SNMP 编
 ## 已实现能力
 
 - 运行时编译任意 `.proto` 文件（proto2/proto3、import、嵌套消息、map、oneof、枚举），无需预生成代码。
-- 源码仓库 `resources/grpc/protos/` 提供华为 Telemetry gRPC Dial-out、Cisco IOS-XR MDT Dial-out、H3C gRPC Dial-out、OpenConfig gNMI 四套 proto 模板（仅随源码仓库提供、供测试与 mock 使用，不打包进安装包；页面通过“导入文件”加载）。
+- 源码仓库 `resources/grpc/protos/` 提供华为 Telemetry gRPC Dial-out、Cisco IOS-XR MDT Dial-out、H3C gRPC Dial-out、OpenConfig gNMI 四套 proto 模板。可通过“导入文件”加载，Rust 版也将这些文件内置为 import 解析的后备来源。
 - 服务/方法/消息/枚举树浏览，查看字段编号、类型、修饰、注释。
 - 通用 gRPC 服务器：勾选任意 service 托管，四种调用类型（Unary、Server Stream、Client Stream、Bidi Stream）全部支持。
 - 嵌套自动解码：`bytes` 字段自动尝试 JSON 文本、Telemetry `proto_path` / `encoding_path` 定位的业务消息、以及名为 `Telemetry` 的头消息；也可用解码规则显式指定消息类型、`@proto_path` 或 `@json`。
@@ -22,13 +22,22 @@ gRPC 模块提供一个**由 .proto 驱动的通用 gRPC 工具**：像 SNMP 编
 
 ## 工作原理
 
+桌面版和无界面服务共用一套 Rust 实现。Vue 页面通过同源 `/api/v2/grpc` 管理配置和调用，通过 WebSocket 接收状态和消息摘要。与设备通信的 gRPC 客户端和服务器都运行在独立协议进程中。关闭监控窗口不会中断连接。
+
+| 功能 | Rust 桌面版和无界面服务 | Electron |
+| --- | --- | --- |
+| HTTP/2、TLS、压缩、四种 RPC | [Tonic](https://docs.rs/tonic/) | `@grpc/grpc-js` |
+| 运行时编译和动态消息 | [protox](https://docs.rs/protox/) 和 [prost-reflect](https://docs.rs/prost-reflect/) | `protobufjs` |
+
+两种实现可复用同一套 `.proto` 文件。Rust 版随应用提供编译和反射库，运行时无需安装 Node.js、系统 `protoc` 或 gRPC 守护进程。新增设备型号时，导入其定义和依赖即可。
+
 ```
-.proto 文件 ──编译(protobufjs)──▶ 反射目录 (service / method / message)
+.proto 文件 ──运行时编译────────▶ 反射目录 (service / method / message)
                                     │
               ┌─────────────────────┼─────────────────────┐
               ▼                     ▼                     ▼
         通用服务器               解码 / 编码            通用客户端
-   按 service 动态注册        toObject + 解码规则     按 method 动态发起
+   按 service 动态注册        动态消息 + 解码规则     按 method 动态发起
    handler，收 → 记录        bytes 按类型再解一层     unary / stream 调用
    Bidi 流可回写下发          JSON 文本 → 对象
 ```
@@ -70,6 +79,17 @@ gRPC 模块提供一个**由 .proto 驱动的通用 gRPC 工具**：像 SNMP 编
 | 生成 JSON 模板 | 消息节点按字段定义生成 JSON 骨架：标量占位为 `null`（null 字段不参与编码，不会把 0 / 空串下发给设备），repeated / map 为空集合，跳过弃用字段，oneof 只保留第一个成员，嵌套消息展开为子骨架。可复制到服务器回复模板或客户端请求中。 |
 
 #### 编译缓存与工程
+
+Rust 版会把选择的源码和相对路径保存在实例数据目录的 `grpc/workspace.json` 中。选择目录可以保留多层 import 关系。单个文件最多 16 MiB，单次管理请求最多 64 MiB。修改原文件后，请重新选择文件或目录再编译。点击“重新编译”会用工作区中已有的源码重建描述符。失败时可继续使用上次成功的定义。
+
+重新选择同名顶层目录时，该目录的源码会整体替换。已经移除的依赖不会再从旧快照补回，其他目录仍会保留。只选择单个文件时，按相对路径更新该文件。不同磁盘上的同名目录也会被视为同一目录。需要同时使用同名文件或目录时，请选择共同父目录以保留层次，或先为目录改名。
+
+- `grpc/descriptors.bin` 是本地描述符缓存。恢复时检查源码和缓存内容，无法使用时从源码重建。
+- `grpc/projects` 保存各工程的独立快照。导出内容包含版本 1 的 `manifest.json` 和 `protos/` 下的源码。桌面版可选择目标目录，浏览器不支持目录写入时会下载 ZIP，解压后即可从目录导入。
+- 可从目录导入 Electron 导出的工程。Rust 会重新编译外部源码，不读取外部工程的缓存或本机绝对路径。
+- 客户端和服务端配置分别加密保存。证书、私钥和 CA 由文件选择器上传，页面只回显文件名。敏感 metadata 会脱敏，修改目标或 TLS 信任设置后需重新填写。配置按版本保存，多窗口编辑发生冲突时请刷新后重试。
+
+Electron 版保留原有存储位置。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -179,6 +199,16 @@ node scripts/mockGrpcDialout.js --vendor cisco --count 3 # Cisco MDT，GPB-KV，
 mock 脚本会在同一条流上打印 NetNexus 下发的消息，可用于验证下发链路。
 
 ## 测试
+
+运行 `npm run test:rust` 覆盖动态编译、缓存、四种 RPC、超时取消、监听释放和桌面监控权限。要用独立的模拟设备验证实际服务器，可在仓库根目录执行以下命令。
+
+```bash
+npm run build:rust-ui
+node scripts/run-rust.js cargo build --locked --manifest-path rust/Cargo.toml -p netnexus-server -p netnexus-lab
+python3 scripts/manual/check-rust-grpc.py
+```
+
+脚本在临时目录中启动服务，使用随机回环端口验证华为 GPB 和 JSON、Cisco GPB-KV、gNMI 调用、凭据脱敏、进程重启和端口释放。
 
 `npm test` 中包含以下 gRPC 用例（也可用 `node test/ci/<文件>` 单独运行）：
 

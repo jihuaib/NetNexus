@@ -5,6 +5,9 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+const MAX_SCOPES_PER_SWEEP: usize = 128;
+const PURGE_BATCH_ROUTES: usize = 5_000;
+
 /// Rotate only populated scopes. This generation is independent of the
 /// protocol epoch: a reconnect must not overwrite an older stale reason.
 pub fn mark_stale(db: &Connection, src: &str, scope: Option<&str>, reason: &str) -> Result<usize> {
@@ -93,17 +96,13 @@ pub fn sweep(db: &Connection, timeout_ms: i64, emit: &Emit) -> Result<()> {
     let deadline = chrono::Utc::now().timestamp_millis() - timeout_ms;
     let mut st = db.prepare_cached(
         "SELECT e.scope,e.state,c.data FROM epochs e JOIN scopes s ON e.scope=s.id
-         JOIN clients c ON c.src=s.src WHERE c.online AND e.started<=? LIMIT 128",
+         JOIN clients c ON c.src=s.src WHERE c.online AND e.started<=? LIMIT ?",
     )?;
-    let expired = st
-        .query_map([deadline], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
+    let expired: Vec<(String, String, String)> = st
+        .query_map(params![deadline, MAX_SCOPES_PER_SWEEP], |row| {
+            row.try_into()
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<_>>()?;
     if expired.is_empty() {
         return Ok(());
     }
@@ -114,10 +113,10 @@ pub fn sweep(db: &Connection, timeout_ms: i64, emit: &Emit) -> Result<()> {
         let deleted = tx.execute(
             "DELETE FROM routes WHERE id IN
                 (SELECT id FROM routes WHERE scope=(SELECT seq FROM scopes WHERE id=?1)
-                 AND generation<(SELECT generation FROM scopes WHERE id=?1) LIMIT 5000)",
-            [&scope],
+                 AND generation<(SELECT generation FROM scopes WHERE id=?1) LIMIT ?2)",
+            params![&scope, PURGE_BATCH_ROUTES],
         )?;
-        if deleted < 5000 {
+        if deleted < PURGE_BATCH_ROUTES {
             let (state, reason) = if state == "down" {
                 ("down", "reconnect-refresh-timeout")
             } else {
@@ -129,14 +128,22 @@ pub fn sweep(db: &Connection, timeout_ms: i64, emit: &Emit) -> Result<()> {
             )?;
         }
         changed.push((scope, serde_json::from_str::<Value>(&client)?, deleted));
-        if deleted >= 5000 {
+        if deleted >= PURGE_BATCH_ROUTES {
             break;
         }
     }
     collect(&tx)?;
     tx.commit()?;
     for (scope, client, count) in changed {
-        topology::changed(db, emit, &client, &scope, 0, count)?;
+        tracing::info!(%scope, deleted = count, timeout_ms, "BMP 路由刷新超时，已清理陈旧路由");
+        topology::changed(
+            db,
+            emit,
+            &client,
+            &scope,
+            topology::route_update::DELETE,
+            count,
+        )?;
     }
     invalidate(emit);
     Ok(())

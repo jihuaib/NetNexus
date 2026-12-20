@@ -1,0 +1,18 @@
+[package]
+name = "netnexus-hwtacacs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+md-5 = "0.10"
+netnexus-wire.workspace = true
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+subtle = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1"
+zeroize = "1"

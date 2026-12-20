@@ -45,7 +45,12 @@
                         </nn-row>
                         <nn-form-item :wrapper-col="{ offset: 10, span: 20 }">
                             <nn-space>
-                                <nn-button type="primary" html-type="submit" :loading="submitLoading">
+                                <nn-button
+                                    type="primary"
+                                    html-type="submit"
+                                    :loading="submitLoading"
+                                    :disabled="disconnected"
+                                >
                                     添加 Router Key
                                 </nn-button>
                                 <nn-button @click="resetForm">重置</nn-button>
@@ -59,9 +64,16 @@
         <nn-row class="adaptive-list-row">
             <nn-col :span="24">
                 <nn-card title="Router Key 列表" class="adaptive-list-card">
+                    <nn-space v-if="session" wrap class="router-key-query-toolbar">
+                        <nn-input v-model:value="query.asn" allow-clear placeholder="ASN" @press-enter="search" />
+                        <nn-input v-model:value="query.ski" allow-clear placeholder="SKI" @press-enter="search" />
+                        <nn-button type="primary" @click="search">查询</nn-button>
+                        <nn-button @click="resetQuery">重置</nn-button>
+                    </nn-space>
                     <nn-table
+                        data-testid="rpki-router-key-table"
                         :columns="rkColumns"
-                        :data-source="rkList"
+                        :data-source="filteredKeys"
                         :row-key="record => `${record.ski}-${record.asn}`"
                         :pagination="{
                             pageSize: 20,
@@ -75,7 +87,9 @@
                     >
                         <template #bodyCell="{ column, record }">
                             <template v-if="column.key === 'action'">
-                                <nn-button type="link" danger @click="deleteRk(record)">删除</nn-button>
+                                <nn-button type="link" danger :disabled="disconnected" @click="deleteRk(record)">
+                                    删除
+                                </nn-button>
                             </template>
                         </template>
                     </nn-table>
@@ -86,13 +100,16 @@
 </template>
 
 <script setup>
-    import { ref, onMounted } from 'vue';
+    import { computed, ref, onMounted, watch } from 'vue';
+    import { useRpki } from '../../platform/rpki';
     import { notify } from '../../utils/notify';
     import { FormValidator, createRpkiRouterKeyValidationRules } from '../../utils/validationCommon';
     import { DEFAULT_VALUES } from '../../const/rpkiConst';
 
     defineOptions({ name: 'RpkiRouterKeyConfig' });
 
+    const { api, session } = useRpki();
+    const disconnected = computed(() => Boolean(session && !session.online.value));
     const labelCol = { style: { width: '100px' } };
     const wrapperCol = { span: 40 };
 
@@ -104,6 +121,25 @@
 
     const submitLoading = ref(false);
     const rkList = ref([]);
+    const query = ref({ asn: '', ski: '' });
+    const filter = ref({ asn: '', ski: '' });
+    const filteredKeys = computed(() => {
+        const { asn, ski } = filter.value;
+        if (!asn && !ski) return rkList.value;
+        return rkList.value.filter(
+            record => (!asn || asn === String(record.asn)) && (!ski || record.ski.toLowerCase().includes(ski))
+        );
+    });
+    const search = () => {
+        filter.value = {
+            asn: (query.value.asn || '').trim().replace(/^AS/i, ''),
+            ski: (query.value.ski || '').trim().toLowerCase()
+        };
+    };
+    const resetQuery = () => {
+        query.value = { asn: '', ski: '' };
+        search();
+    };
     const rkColumns = [
         { title: 'SKI', dataIndex: 'ski', key: 'ski', ellipsis: true },
         { title: 'ASN', dataIndex: 'asn', key: 'asn', ellipsis: true },
@@ -128,7 +164,7 @@
         submitLoading.value = true;
         try {
             const payload = JSON.parse(JSON.stringify(rkConfig.value));
-            const result = await window.rpkiApi.addRouterKey(payload);
+            const result = await api.addRouterKey(payload);
             if (result.status === 'success') {
                 notify.success('Router Key 添加成功');
                 fetchList();
@@ -152,7 +188,7 @@
 
     const deleteRk = async record => {
         try {
-            const result = await window.rpkiApi.deleteRouterKey({ ski: record.ski, asn: record.asn });
+            const result = await api.deleteRouterKey({ ski: record.ski, asn: record.asn });
             if (result.status === 'success') {
                 notify.success('删除成功');
                 fetchList();
@@ -164,20 +200,22 @@
         }
     };
 
+    let requestId = 0;
     const fetchList = async () => {
+        const id = ++requestId;
         try {
-            const result = await window.rpkiApi.getRouterKeyList();
-            if (result.status === 'success') {
-                rkList.value = result.data;
-            }
+            const result = await api.getRouterKeyList();
+            if (id !== requestId) return;
+            if (result.status === 'success') rkList.value = result.data;
+            else notify.error(result.msg || '加载 Router Key 失败');
         } catch (e) {
-            console.error(e);
+            if (id === requestId) notify.error(e.message || '加载 Router Key 失败');
         }
     };
 
-    onMounted(() => {
-        fetchList();
-    });
+    // Router Keys are persistent settings and can also change while RTR is stopped.
+    if (session) watch(() => session.rpki.changes['router-keys'], fetchList);
+    onMounted(fetchList);
 </script>
 
 <style scoped>
@@ -188,6 +226,11 @@
         flex-direction: column;
         gap: 10px;
         overflow: hidden;
+    }
+
+    .router-key-query-toolbar {
+        flex: 0 0 auto;
+        margin-bottom: 16px;
     }
 
     .adaptive-form-row {

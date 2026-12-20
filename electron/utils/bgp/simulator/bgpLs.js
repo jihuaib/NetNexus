@@ -1,45 +1,58 @@
+const { NLRI, PROTOCOL, TLV } = require('../../../../shared/bgpLinkState.json');
 const bgpLs = require('../../../../shared/bgpLs');
 const { parseBgpLsNlri } = require('../addressFamily/bgpLs');
 const { rdStringToBytes } = require('../bgpEncoding');
 const { unsigned, tlv, ipBytes } = require('../bgpLsEncoding');
 const { encodePolicyNlri, policyAttributes } = require('../bgpLsPolicy');
 
+const MAX_NLRI_TYPE = 0xffff;
+const MAX_NLRI_BYTES = 0xffff;
+const HEX_CHARS_PER_BYTE = 2;
+
 function routerBytes(protocolId, routerId) {
-    return protocolId <= 2 ? Buffer.from(routerId.replace(/\./g, ''), 'hex') : ipBytes(routerId);
+    return protocolId <= PROTOCOL.ISIS_L2 ? Buffer.from(routerId.replace(/\./g, ''), 'hex') : ipBytes(routerId);
 }
 
 function nodeDescriptor(route, routerId) {
     const fields = [];
-    if (route.asn !== undefined) fields.push(tlv(512, unsigned(route.asn)));
-    if (route.bgpLsId !== undefined) fields.push(tlv(513, unsigned(route.bgpLsId)));
-    if (route.areaId !== undefined) fields.push(tlv(514, ipBytes(route.areaId)));
+    if (route.asn !== undefined) fields.push(tlv(TLV.AUTONOMOUS_SYSTEM, unsigned(route.asn)));
+    if (route.bgpLsId !== undefined) fields.push(tlv(TLV.BGP_LS_ID, unsigned(route.bgpLsId)));
+    if (route.areaId !== undefined) fields.push(tlv(TLV.OSPF_AREA_ID, ipBytes(route.areaId)));
     // RFC 9086 §4.2 identifies the local BGP speaker by its AS and BGP Router-ID.
-    fields.push(tlv(route.protocolId === 7 ? 516 : 515, routerBytes(route.protocolId, routerId)));
+    fields.push(
+        tlv(
+            route.protocolId === PROTOCOL.BGP ? TLV.BGP_ROUTER_ID : TLV.IGP_ROUTER_ID,
+            routerBytes(route.protocolId, routerId)
+        )
+    );
     return Buffer.concat(fields);
 }
 
 // RFC 9552 §5.2. Both NLRI descriptors and their nested TLVs are emitted in canonical order.
 function encodeNormalized(route) {
-    if (route.routeType === 5) return tlv(5, encodePolicyNlri(route));
+    if (route.routeType === NLRI.SR_POLICY) return tlv(NLRI.SR_POLICY, encodePolicyNlri(route));
     const fields = [];
     if (route.vpn) fields.push(rdStringToBytes(route.rd));
     fields.push(unsigned(route.protocolId, 1), Buffer.from(route.identifier.slice(2), 'hex'));
-    fields.push(tlv(256, nodeDescriptor(route, route.routerId)));
-    if (route.routeType === 2) {
-        fields.push(tlv(257, nodeDescriptor(route, route.remoteRouterId)));
+    fields.push(tlv(TLV.LOCAL_NODE, nodeDescriptor(route, route.routerId)));
+    if (route.routeType === NLRI.LINK) {
+        fields.push(tlv(TLV.REMOTE_NODE, nodeDescriptor(route, route.remoteRouterId)));
         if (route.linkMode === 'id') {
-            fields.push(tlv(258, Buffer.concat([unsigned(route.localLinkId), unsigned(route.remoteLinkId)])));
+            fields.push(tlv(TLV.LINK_IDS, Buffer.concat([unsigned(route.localLinkId), unsigned(route.remoteLinkId)])));
         } else {
-            const type = route.linkMode === 'ipv4' ? 259 : 261;
-            fields.push(tlv(type, ipBytes(route.interfaceAddress)), tlv(type + 1, ipBytes(route.neighborAddress)));
+            const ipv4 = route.linkMode === 'ipv4';
+            fields.push(
+                tlv(ipv4 ? TLV.IPV4_INTERFACE : TLV.IPV6_INTERFACE, ipBytes(route.interfaceAddress)),
+                tlv(ipv4 ? TLV.IPV4_NEIGHBOR : TLV.IPV6_NEIGHBOR, ipBytes(route.neighborAddress))
+            );
         }
-    } else if (route.routeType === 6) {
-        if (route.mtId !== undefined) fields.push(tlv(263, unsigned(route.mtId, 2)));
-        fields.push(tlv(518, ipBytes(route.lsSid)));
-    } else if (route.routeType >= 3) {
-        if (route.ospfRouteType !== undefined) fields.push(tlv(264, unsigned(route.ospfRouteType, 1)));
+    } else if (route.routeType === NLRI.SRV6_SID) {
+        if (route.mtId !== undefined) fields.push(tlv(TLV.MULTI_TOPOLOGY, unsigned(route.mtId, 2)));
+        fields.push(tlv(TLV.SRV6_SID_INFO, ipBytes(route.lsSid)));
+    } else if (route.routeType >= NLRI.IPV4_PREFIX) {
+        if (route.ospfRouteType !== undefined) fields.push(tlv(TLV.OSPF_ROUTE_TYPE, unsigned(route.ospfRouteType, 1)));
         const prefix = ipBytes(route.ip).subarray(0, Math.ceil(route.mask / 8));
-        fields.push(tlv(265, Buffer.concat([unsigned(route.mask, 1), prefix])));
+        fields.push(tlv(TLV.IP_REACHABILITY, Buffer.concat([unsigned(route.mask, 1), prefix])));
     }
     return tlv(route.routeType, Buffer.concat(fields));
 }
@@ -49,9 +62,9 @@ function validateRawNlri({ routeType, rawNlri, vpn, pathId }) {
     if (
         !Number.isInteger(routeType) ||
         routeType < 0 ||
-        routeType > 0xffff ||
+        routeType > MAX_NLRI_TYPE ||
         typeof rawNlri !== 'string' ||
-        rawNlri.length > 2 * 0xffff ||
+        rawNlri.length > HEX_CHARS_PER_BYTE * MAX_NLRI_BYTES ||
         (vpn && rawNlri.length < 16) ||
         !/^(?:[\da-f]{2})*$/i.test(rawNlri)
     )
@@ -72,35 +85,46 @@ function makeBgpLsRouteKey(input) {
 }
 
 function generatedAttributes(row) {
-    if (row.routeType === 5) return policyAttributes(row);
+    if (row.routeType === NLRI.SR_POLICY) return policyAttributes(row);
     const attrs = [];
     const add = (type, ...values) => attrs.push({ type, value: Buffer.concat(values).toString('hex') });
-    if (row.msd) add(row.routeType === 1 ? 266 : 267, Buffer.from(row.msd.split(/[:,]/).map(Number)));
-    if (row.nodeName !== undefined) add(1026, Buffer.from(row.nodeName, 'ascii'));
-    if (row.capabilityFlags !== undefined) add(1038, unsigned(row.capabilityFlags, 2), Buffer.alloc(2));
+    if (row.msd)
+        add(row.routeType === NLRI.NODE ? TLV.NODE_MSD : TLV.LINK_MSD, Buffer.from(row.msd.split(/[:,]/).map(Number)));
+    if (row.nodeName !== undefined) add(TLV.NODE_NAME, Buffer.from(row.nodeName, 'ascii'));
+    if (row.capabilityFlags !== undefined)
+        add(TLV.SRV6_CAPABILITIES, unsigned(row.capabilityFlags, 2), Buffer.alloc(2));
     if (row.igpMetric !== undefined) {
-        const width = row.protocolId === 3 || row.protocolId === 6 ? 2 : 3;
-        add(1095, unsigned(row.igpMetric, width));
+        const width = row.protocolId === PROTOCOL.OSPF_V2 || row.protocolId === PROTOCOL.OSPF_V3 ? 2 : 3;
+        add(TLV.IGP_METRIC, unsigned(row.igpMetric, width));
     }
     // RFC 9514 §8 embeds SID Structure inside End.X, but alongside Endpoint Behavior for a SID NLRI.
     const structure = row.sidStructure && Buffer.from(row.sidStructure.split('/').map(Number));
     if (row.endXSid) {
         const lan = row.endXMode === 'lan';
-        const type = lan ? (row.protocolId <= 2 ? 1107 : 1108) : 1106;
+        const type = lan
+            ? row.protocolId <= PROTOCOL.ISIS_L2
+                ? TLV.ISIS_LAN_END_X
+                : TLV.OSPF_LAN_END_X
+            : TLV.SRV6_END_X;
         const fields = [unsigned(row.endXBehavior, 2), Buffer.from([row.sidFlags, row.algorithm, row.weight, 0])];
         if (lan) fields.push(routerBytes(row.protocolId, row.remoteRouterId));
         fields.push(ipBytes(row.endXSid));
-        if (structure) fields.push(tlv(1252, structure));
+        if (structure) fields.push(tlv(TLV.SID_STRUCTURE, structure));
         add(type, ...fields);
     }
-    if (row.prefixMetric !== undefined) add(1155, unsigned(row.prefixMetric));
+    if (row.prefixMetric !== undefined) add(TLV.PREFIX_METRIC, unsigned(row.prefixMetric));
     if (row.locatorMetric !== undefined)
-        add(1162, Buffer.from([row.locatorFlags, row.algorithm, 0, 0]), unsigned(row.locatorMetric));
-    if (row.routeType === 6) {
-        add(1250, unsigned(row.endpointBehavior, 2), Buffer.from([row.sidFlags, row.algorithm]));
-        if (row.protocolId === 7)
-            add(1251, Buffer.from([row.peerFlags, row.weight, 0, 0]), unsigned(row.peerAs), ipBytes(row.peerBgpId));
-        if (structure) add(1252, structure);
+        add(TLV.SRV6_LOCATOR, Buffer.from([row.locatorFlags, row.algorithm, 0, 0]), unsigned(row.locatorMetric));
+    if (row.routeType === NLRI.SRV6_SID) {
+        add(TLV.ENDPOINT_BEHAVIOR, unsigned(row.endpointBehavior, 2), Buffer.from([row.sidFlags, row.algorithm]));
+        if (row.protocolId === PROTOCOL.BGP)
+            add(
+                TLV.PEER_NODE_SID,
+                Buffer.from([row.peerFlags, row.weight, 0, 0]),
+                unsigned(row.peerAs),
+                ipBytes(row.peerBgpId)
+            );
+        if (structure) add(TLV.SID_STRUCTURE, structure);
     }
     return attrs;
 }
@@ -123,14 +147,14 @@ function normalizeBgpLsRoute(input) {
 
 // Validate attributes only for announcements. A withdrawn SID carries just its NLRI.
 function validateSidAdvertisement(route) {
-    if (route.routeType !== 6) return;
+    if (route.routeType !== NLRI.SRV6_SID) return;
     const requireTlv = (type, length) => {
         const matches = route.bgpLs?.filter(tlv => tlv.type === type) || [];
         if (matches.length !== 1 || matches[0].value?.length !== length * 2)
             throw new Error(`SRv6 SID 通告需要一个 ${length} 字节的 BGP-LS TLV ${type}`);
     };
-    requireTlv(1250, 4);
-    if (route.protocolId === 7) requireTlv(1251, 12);
+    requireTlv(TLV.ENDPOINT_BEHAVIOR, 4);
+    if (route.protocolId === PROTOCOL.BGP) requireTlv(TLV.PEER_NODE_SID, 12);
 }
 
 function* iterateBgpLsRouteInputs(config) {

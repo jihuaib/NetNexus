@@ -1,0 +1,49 @@
+e2e/bgp-family-tree-tcp.spec.js	partial	scripts/rust-e2e/bgp-family-tree-tcp.spec.js	12 个 TCP 和表单场景，包括 MVPN、组播、MDT、QP、不可达、IPv6 ADD-PATH 与重复 MED。缺部分 Link-State、SR Policy 和溢出场景。
+e2e/bgp-family-tree.spec.js	partial	scripts/rust-e2e/bgp-family-tree.spec.js	IPv6 ADD-PATH 与 SRv6 节点归属、MVPN 七类字段、QP 路由冲突和删除。未覆盖所有团体和聚合节点。
+e2e/bgp-gobgp.spec.js	covered	scripts/rust-interop/route-pages.spec.js	三个单播族各 5000 条路由逐页逐格比对，独立解析实际转发的 UPDATE 长度、标签和满包边界，另逐条验证 5 次增量。
+e2e/bgp-mrt-export.spec.js	partial	scripts/rust-e2e/bgp-mrt-export.spec.js	真实下载 60 条跨页数据、空表、标签组快照和不支持族，未覆盖原桌面停服导出与取消。
+e2e/bgp-mrt-import.spec.js	partial	scripts/rust-e2e/bgp-mrt-import.spec.js	ADD-PATH 两条路径、重复更新、解析失败和对话框保留。未覆盖全部导入进度和取消。
+e2e/bgp-mvpn.spec.js	covered	scripts/rust-e2e/bgp-mvpn.spec.js|scripts/rust-interop/mvpn-pages.spec.js	5000 条 Type 5 路由，每页 25 条。原邻居参数及建连状态、201 条满包的 4077 字节、每条 NLRI、SQLite 接口和渲染逐页一致。连续 5 次生成分别发送 1 条。
+e2e/bgp-nlri-editor.spec.js	covered	scripts/rust-e2e/bgp-nlri-editor.spec.js	23 个场景包括十二种地址族的编辑交互、七类 MVPN、预览、重复冲突、持久设置、ADD-PATH 实际发送及撤销。
+e2e/bgp-peer-label-add-path.spec.js	partial	scripts/rust-e2e/bgp-peer-label-add-path.spec.js	双栈邻居和标签路由 ADD-PATH，未逐项复刻原 Electron 会话控制器断言。
+e2e/bgp-raw-packet.spec.js	partial	scripts/rust-e2e/bgp-raw-packet.spec.js	双栈真实套接字收发、断开和恢复，未注入旧请求延迟完成。
+e2e/bgp-route-pages.spec.js	partial	scripts/rust-e2e/bgp-route-pages.spec.js	路由页面、MVPN 新旧路由跳转、橙色主题与布局稳定性，未遍历全部分组和缓存操作。
+e2e/bgp-vpn-evpn.spec.js	partial	scripts/rust-e2e/bgp-vpn-evpn.spec.js	VPNv4/v6、双栈能力、路由组、五类 EVPN 与 VXLAN，尚缺全部 SRv6 与生成模式组合。
+e2e/bgp.spec.js	partial	scripts/rust-e2e/routing.spec.js	联盟 ID、重复成员、运行中控件锁定、保存重载。邻居展示、状态变化与全部属性组合未完全覆盖。
+e2e/bmp-huawei-live.spec.js	unverified	scripts/rust-huawei/bmp-huawei-live.spec.js	已迁移 6 个场景，仅离线核对。需授权实机和凭据。原断言的「BGP会话」与 bmp.spec.js、bmp-offline-page.spec.js 的「BGP 会话」标题空格要求冲突。
+e2e/bmp-huawei-loc-rib-modes-live.spec.js	unverified	scripts/rust-huawei/bmp-huawei-loc-rib-modes-live.spec.js	已迁移 Loc-RIB 4 种模式。仅验证脚本发现与断言，实机配置、采集与恢复需授权设备和凭据。
+e2e/bmp-incremental-page.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	双表翻页后增量更新和其他源隔离，未注入全部延迟及请求计数场景。
+e2e/bmp-loc-rib-instance-detail-modal.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	实例详情、诊断、关闭后保留页码，未逐项比对原所有字段。
+e2e/bmp-offline-page.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	离线恢复、空拓扑和来源不存在。未覆盖原模拟器的全部历史状态。
+e2e/bmp-route-detail-modal.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	会话及 Loc-RIB 路由详情弹窗和分页保持，未覆盖所有 Route Lens 与异常样本。
+e2e/bmp-route-detail-tooltip.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	鼠标、键盘触发和焦点行为，未复刻全部窄屏布局。
+e2e/bmp-route-refresh.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	会话及实例在 70233、100000 等路由数下更新，未覆盖全部延迟、错误和请求次数注入。
+e2e/bmp-session-detail-modal.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	会话、RIB、诊断和刷新，未遍历原样本的全部字段。
+e2e/bmp-source-instance-config.spec.js	partial	scripts/rust-e2e/routing.spec.js	保存和恢复自定义实例模板、TLV 类型与预览，未在页面注入原 H3C 两个实例。
+e2e/bmp-stale-purge.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	断开后按不同作用域清理过期路由，未穷举原拒绝与竞态场景。
+e2e/bmp-statistics-page.spec.js	partial	scripts/rust-e2e/bmp-monitor.spec.js	会话、Loc-RIB 和跨源统计隔离，未覆盖全量模拟器字段。
+e2e/bmp-write-pressure.spec.js	partial	scripts/rust-e2e/bmp-write-pressure.spec.js	真实写入量、提交计数、进度和浏览器响应检测，未复刻全部压力参数。
+e2e/bmp.spec.js	partial	scripts/rust-e2e/routing.spec.js	启停、独立监控、翻页、统计和双域详情，尚缺旧控制器所有交互和场景。
+e2e/changelog.spec.js	partial	scripts/rust-e2e/changelog.spec.js|rust/main-process/tests/ci_changelog.rs#changelog_desktop_validation_and_write_failure	关于页访问真实 Rust 更新日志、全部段落、重开、刷新和 520×640 暗色布局；另测桌面写入失败回滚。缺未知版本、界面重试和设置页返回。
+e2e/dhcp.spec.js	partial	scripts/rust-e2e/services.spec.js	真实双栈分配并在页面验证 IPv4 租约，未复用原模拟数据源。
+e2e/ftp.spec.js	covered	scripts/rust-e2e/services.spec.js	页面启动、e2e-user 在线显示已登录、真实 PWD 和退出，另验错误密码与输出脱敏。
+e2e/grpc.spec.js	partial	scripts/rust-e2e/grpc.spec.js	真实 Get、Subscribe 与华为上报下发，含请求元数据、响应头尾、时间线、进程退出及持久配置。未对齐原夹具固定 12 ms、固定地址及模板默认 encoding。
+e2e/hwtacacs.spec.js	partial	scripts/rust-e2e/services.spec.js	启停、刷新恢复、认证与拒绝、请求记录。未覆盖全部文件控件和逐字段校验。
+e2e/log-settings.spec.js	covered	scripts/rust-e2e/workspace.spec.js	默认值、上下限、保存重载和两种空输入拒绝，直接检查网络请求及服务记录。
+e2e/notification-lifecycle.spec.js	covered	scripts/rust-desktop/notification-lifecycle.spec.js	原 4 项通知断言，Rust 桌面凭证与 WebSocket 进度，含 5 秒定时、重复错误、手动关闭、迟到进度、长信息堆叠和导航。原生更新源由测试提供。
+e2e/ntp.spec.js	partial	scripts/rust-e2e/services.spec.js	使用真实 NTP 响应和来源地址检查日志，未依赖原模拟响应文案。
+e2e/process-resource-manager.spec.js	partial	scripts/rust-e2e/workspace.spec.js	进程 PID、内存、手动刷新及两种窗口尺寸，尚缺 Windows 列和长列表。
+e2e/rpki.spec.js	partial	scripts/rust-e2e/routing.spec.js	实际 ROA、ASPA 和 Router Key 表，客户端连接与停止 FIN，未覆盖全部缓存时序与密钥选择。
+e2e/snmp.spec.js	partial	scripts/rust-e2e/routing.spec.js	进程与 Trap 独立启停、v1 和 v2c 通知详情、旧路由跳转，未覆盖全部 MIB 编辑与查询展示。
+e2e/string-generator.spec.js	covered	scripts/rust-e2e/workspace.spec.js	原表单、真实请求体和逐行结果，历史回填、重新生成及清空后查询。
+e2e/syslog.spec.js	covered	scripts/rust-e2e/services.spec.js|scripts/rust-e2e/syslog-lifecycle.spec.js	旧路由重定向、独立监控、真实 UDP 消息、操作按钮、关闭窗口不中断服务，另测 TCP 清理及停服提示。
+e2e/tftp.spec.js	covered	scripts/rust-e2e/services.spec.js	页面启动后写入 netnexus-e2e.txt 并核验完成状态和内容，另验 0、512 和跨块读取。
+e2e/tools.spec.js	partial	scripts/rust-e2e/workspace.spec.js	五个工具页面正常加载，缺少全部平台路由、端口、VLAN 和受控网卡场景。
+e2e/ui-components.spec.js	partial	scripts/rust-e2e/workspace.spec.js	十二个模块根路由与无路由告警，未覆盖全套组件样式和交互。
+e2e/update-release-notes.spec.js	partial	rust/main-process/tests/ci_desktop_settings.rs#update_release_notes|scripts/rust-desktop/release-notes.spec.js	Rust 桌面更新状态、手动检查、自动弹窗、下载与安装分离、无更新关闭和版本切换。签名更新源为单个字符串，未核对原 Electron 多版本数组的 HTML 内容及窄屏滚动。
+e2e/yang-large-rpc.spec.js	covered	scripts/rust-e2e/yang-large-rpc.spec.js	真实 SSH 生成超过 1 MiB 的应答，核对结果及历史的 256 KiB 预览、解析开销、完整 XML 下载和清理。
+e2e/yang.spec.js	partial	scripts/rust-e2e/yang.spec.js	通过真实 NETCONF 导入、编译及恢复模型，打开三页工作区和设置，测试面板拖动。未覆盖原编辑、订阅和错误交互矩阵。
+integration/bgp/bmp.js	partial	scripts/rust-interop/bmp.spec.js	真实 GoBGP 的 12 个地址族、三视图、撤回恢复、统计和下线。Rust 在建完策略后视图前可发 Peer Up，按各视图提交后核对。
+integration/bgp/route-pages.js	covered	scripts/rust-interop/route-pages.spec.js|scripts/rust-interop/mvpn-pages.spec.js|scripts/rust-e2e/bgp-mvpn.spec.js	按原入口两组测试核对。GoBGP 三族增量与满包，另由 Rust 对端接收 IPv4 MVPN 的 5000 条批量与 5 条连续增量。均交叉核对报文、API 和界面。
+integration/bgp/sr-policy.js	covered	scripts/rust-interop/sr-policy.spec.js	GoBGP 实测双栈 SR Policy 的新增、原位替换、精确撤销和整组撤销，比对 RIB 及 pre-policy 计数。
+integration/bgp/vlan-peers.js	covered	scripts/rust-vlan/vlan-peers.spec.js	Linux 两个隔离的网络命名空间，真实 Rust 与 GoBGP 对接，核对 10 个 VLAN 同时建连、两端地址、每邻居 100 个前缀和 AS_PATH、NEXT_HOP。

@@ -8,7 +8,11 @@ NetNexus RADIUS 服务器面向实验室和协议验证场景，实现了 RADIUS
 - RFC 3162 IPv6 属性：`NAS-IPv6-Address`、`Framed-IPv6-Prefix`，并支持 IPv6 UDP 监听。
 - RFC 5176 动态授权：`CoA-Request`、`CoA-ACK`、`CoA-NAK`、`Disconnect-Request`、`Disconnect-ACK`、`Disconnect-NAK`、重复请求重放、`Error-Cause` 和会话匹配。
 
-服务器默认监听 UDP 1812、1813 和 3799。端口可以在 RADIUS 配置页修改，监听地址固定使用默认 IPv4 `0.0.0.0` 和 IPv6 `::`。客户端、用户和共享密钥等协议配置固定从默认 JSON 文件读取；首次打开 RADIUS 配置页或启动服务器时，主进程会在应用用户数据目录下自动生成 `radius/radius-config.json`，并写入默认客户端和默认用户。每次启动服务器时都会重新读取该文件，并将文件内容合并为本次运行配置。支持配置多个客户端，并为每个客户端指定独立共享密钥；如果没有配置客户端列表，则使用默认共享密钥。
+服务器默认监听 UDP 1812、1813 和 3799。端口可以在 RADIUS 配置页修改，默认监听 IPv4 `0.0.0.0` 和 IPv6 `::`。每个客户端可以配置独立共享密钥，省略时继承默认密钥。
+
+Rust 桌面端和无界面服务通过[选择 JSON 文件](./RUST_M1.md#认证账号和密钥)导入用户和客户端。默认密钥以页面输入为准。`Authorize-Only` 请求必须携带有效的 `Message-Authenticator`。启用“拒绝未知客户端”时，请先配置允许的客户端。
+
+Electron 版在首次打开配置页或启动服务时，会在应用用户数据目录下生成 `radius/radius-config.json` 并写入默认客户端和用户。每次启动服务时都会重新读取该文件，合并本次运行配置。
 
 用户条目支持 PAP、CHAP 和 Challenge/Response。`Access-Accept` 响应可以携带常见授权属性，例如 `Service-Type`、`Framed-Protocol`、`Framed-IP-Address`、`Framed-IP-Netmask`、`Session-Timeout`、`Idle-Timeout`、`Class`、`Filter-Id` 和 Vendor-Specific 属性。
 
@@ -65,7 +69,7 @@ NetNexus RADIUS 服务器面向实验室和协议验证场景，实现了 RADIUS
 
 ## 默认配置文件
 
-首次打开 RADIUS 配置页或启动服务器时，应用会生成默认配置文件，结构如下：
+以下示例展示 Electron 版的默认文件结构。Rust 版可导入其中的 `clients` 和 `users`。
 
 ```json
 {

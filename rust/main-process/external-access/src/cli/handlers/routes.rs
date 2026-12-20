@@ -101,9 +101,12 @@ impl BmpSession {
     }
 }
 
+const NULL_PATH_PREFIX: &str = "null|";
+const MASK_FIELD: usize = 3;
+
 fn has_null_path(key: &str) -> bool {
-    key.get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case("null|"))
+    key.get(..NULL_PATH_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(NULL_PATH_PREFIX))
 }
 
 fn normalize(route: &mut Value) {
@@ -113,8 +116,8 @@ fn normalize(route: &mut Value) {
         route["rd"] = "0:0".into();
     }
     match route["routeKey"].as_str().filter(|s| !s.is_empty()) {
-        Some(key) if has_null_path(key) && key.split('|').nth(3).is_some() => {
-            route["routeKey"] = format!("0{}", &key[4..]).into();
+        Some(key) if has_null_path(key) && key.split('|').nth(MASK_FIELD).is_some() => {
+            route["routeKey"] = format!("0|{}", &key[NULL_PATH_PREFIX.len()..]).into();
         }
         None if !route["ip"].is_null() && !route["mask"].is_null() => {
             route["routeKey"] = format!(

@@ -9,9 +9,8 @@ use std::{
 };
 use tokio::sync::{broadcast, Mutex};
 
+const EVENT_CAPACITY: usize = 256;
 const HISTORY_LIMIT: usize = 200;
-const TRANSFER_UPDATE: u8 = 1;
-const HISTORY_CLEARED: u8 = 3;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +60,7 @@ impl History {
     pub fn new() -> Self {
         Self {
             log: Default::default(),
-            events: broadcast::channel(256).0,
+            events: broadcast::channel(EVENT_CAPACITY).0,
         }
     }
 
@@ -105,7 +104,7 @@ impl History {
 
     fn publish(&self, entry: &Record, log: &Log) {
         let _ = self.events.send(json!({
-            "type": TRANSFER_UPDATE, "data": entry, "stats": log.stats()
+            "type": crate::event::TRANSFER_UPDATE, "data": entry, "stats": log.stats()
         }));
     }
 
@@ -121,7 +120,7 @@ impl History {
         let mut log = self.log.lock().await;
         log.entries.clear();
         let _ = self.events.send(json!({
-            "type": HISTORY_CLEARED, "data":null, "stats": log.stats()
+            "type": crate::event::HISTORY_CLEARED, "data":null, "stats": log.stats()
         }));
     }
 

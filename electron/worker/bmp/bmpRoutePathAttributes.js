@@ -49,7 +49,7 @@ function snapshotPathAttribute(attribute) {
     if (isReach || isUnreach) {
         // MP length, Extended Length and parser diagnostics describe the whole
         // UPDATE's NLRI batch. They must not change a shared attribute identity.
-        result.flags = Number(attribute.flags || 0) & ~0x10;
+        result.flags = Number(attribute.flags || 0) & ~BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH;
         const headerLength = isReach ? 5 + Number(mp?.nextHopLength ?? raw?.[3] ?? 0) : 3;
         result.headerLength = raw ? Math.min(headerLength, raw.length) : headerLength;
         result.nlriOmitted = true;

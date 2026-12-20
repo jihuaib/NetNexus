@@ -79,6 +79,7 @@
                                     >
                                         <nn-input-password
                                             v-model:value="formData.sharedSecret"
+                                            :placeholder="hasCredentials ? '已保存，留空保持不变' : ''"
                                             :status="validationErrors.sharedSecret ? 'error' : ''"
                                         />
                                     </nn-tooltip>
@@ -99,7 +100,13 @@
                         <nn-row :gutter="24">
                             <nn-col :span="24">
                                 <nn-form-item label="配置文件">
-                                    <nn-input v-model:value="formData.configFilePath" readonly />
+                                    <ServiceAccounts
+                                        v-if="session"
+                                        v-model:file="accounts"
+                                        :saved="hasCredentials"
+                                        :disabled="isServerRunning || serverLoading"
+                                    />
+                                    <nn-input v-else v-model:value="formData.configFilePath" readonly />
                                 </nn-form-item>
                             </nn-col>
                         </nn-row>
@@ -109,12 +116,17 @@
                                 <nn-button
                                     type="primary"
                                     :loading="serverLoading"
-                                    :disabled="isServerRunning"
+                                    :disabled="disconnected || isServerRunning"
                                     @click="startRadius"
                                 >
                                     启动服务器
                                 </nn-button>
-                                <nn-button type="primary" danger :disabled="!isServerRunning" @click="stopRadius">
+                                <nn-button
+                                    type="primary"
+                                    danger
+                                    :disabled="disconnected || !isServerRunning"
+                                    @click="stopRadius"
+                                >
                                     停止服务器
                                 </nn-button>
                             </nn-space>
@@ -163,12 +175,15 @@
 </template>
 
 <script setup>
+    import ServiceAccounts from '../../components/ServiceAccounts.vue';
+    import { useService } from '../../platform/services';
     import { ref, onMounted, onActivated, onDeactivated } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_VALUES, RADIUS_EVENT_PAGE_ID, RADIUS_SUB_EVT_TYPES } from '../../const/radiusConst';
     import EventBus from '../../utils/eventBus';
 
     defineOptions({ name: 'RadiusConfig' });
+    const { api, observe, disconnected, session, hasCredentials, accounts } = useService('radius');
 
     const labelCol = { style: { width: '120px' } };
     const wrapperCol = { span: 40 };
@@ -222,7 +237,7 @@
         if (new Set(enabledPorts).size !== enabledPorts.length) {
             errors.coaPort = '启用的端口不能重复';
         }
-        if (!String(formData.value.sharedSecret || '').trim()) {
+        if (!hasCredentials.value && !String(formData.value.sharedSecret || '').trim()) {
             errors.sharedSecret = '共享密钥不能为空';
         }
         validationErrors.value = errors;
@@ -232,27 +247,27 @@
     const buildPayload = () => {
         const payload = JSON.parse(JSON.stringify(formData.value));
         delete payload.configFilePath;
-        delete payload.bindAddress;
-        delete payload.bindAddress6;
-        delete payload.enableIpv6;
+        if (!session) delete payload.bindAddress;
+        if (!session) delete payload.bindAddress6;
+        if (!session) delete payload.enableIpv6;
         return payload;
     };
 
     const loadConfig = async () => {
         try {
-            const result = await window.radiusApi.getRadiusConfig();
+            const result = await api.getRadiusConfig();
             if (result.status === 'success' && result.data) {
                 const base = { ...result.data };
                 delete base.clients;
                 delete base.users;
-                delete base.bindAddress;
-                delete base.bindAddress6;
-                delete base.enableIpv6;
+                if (!session) delete base.bindAddress;
+                if (!session) delete base.bindAddress6;
+                if (!session) delete base.enableIpv6;
                 formData.value = {
                     ...formData.value,
                     ...base
                 };
-            }
+            } else if (result.status !== 'success') notify.error(result.msg || '加载配置失败');
         } catch (error) {
             notify.error('加载RADIUS配置失败: ' + error.message);
         }
@@ -264,16 +279,18 @@
             return;
         }
 
+        if (serverLoading.value) return;
+        serverLoading.value = true;
         try {
             const payload = buildPayload();
-            const saveResult = await window.radiusApi.saveRadiusConfig(payload);
+            const saveResult = await api.saveRadiusConfig(payload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-            const startResult = await window.radiusApi.startRadius(payload);
+            if (session) Object.assign(formData.value, saveResult.data, { sharedSecret: '' });
+            const startResult = await api.startRadius(payload);
             if (startResult.status === 'success') {
                 isServerRunning.value = true;
                 displayedStatus.value = startResult.data || {};
@@ -290,7 +307,7 @@
 
     const stopRadius = async () => {
         try {
-            const result = await window.radiusApi.stopRadius();
+            const result = await api.stopRadius();
             if (result.status === 'success') {
                 notify.success(result.msg || 'RADIUS服务已停止');
                 isServerRunning.value = false;
@@ -336,6 +353,14 @@
         }
     });
 
+    observe(loadConfig, state => {
+        isServerRunning.value = state.running;
+        requestCount.value = state.requestCount || 0;
+        lastRequestAt.value = state.lastRequestAt || '-';
+        lastClient.value = state.lastClient || '-';
+        displayedStatus.value = state;
+        sessionCount.value = state.sessionCount || 0;
+    });
     onMounted(loadConfig);
 
     onActivated(() => {

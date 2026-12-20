@@ -23,6 +23,12 @@ const {
 const { RPKI_AUTH_TYPES, redactAuthenticationConfig } = require('../../utils/tcpAuthConfig');
 
 const DEFAULT_SNAPSHOT_SHUTDOWN_TIMEOUT_MS = 2000;
+const SERIAL_HALF_RANGE = 0x80000000;
+const DEFAULT_CONCURRENT_SNAPSHOTS = 4;
+const MAX_CONCURRENT_SNAPSHOTS = 16;
+const MAX_SERIAL_HISTORY_ENTRIES = 1024;
+const MAX_SERIAL_HISTORY_OPERATIONS = 10000;
+const MAX_SERIAL_HISTORY_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_TCP_AUTH_HEADERS = 256;
 
 class RpkiWorker {
@@ -51,11 +57,11 @@ class RpkiWorker {
         this.serialHistory = [];
         this.serialHistoryOperationCount = 0;
         this.serialHistoryBytes = 0;
-        this.maxSerialHistoryEntries = 1024;
-        this.maxSerialHistoryOperations = 10000;
-        this.maxSerialHistoryBytes = 16 * 1024 * 1024;
+        this.maxSerialHistoryEntries = MAX_SERIAL_HISTORY_ENTRIES;
+        this.maxSerialHistoryOperations = MAX_SERIAL_HISTORY_OPERATIONS;
+        this.maxSerialHistoryBytes = MAX_SERIAL_HISTORY_BYTES;
         this.activeDataSnapshots = 0;
-        this.maxConcurrentDataSnapshots = 4;
+        this.maxConcurrentDataSnapshots = DEFAULT_CONCURRENT_SNAPSHOTS;
         this.storageMutationQueue = Promise.resolve();
         this.storageStopping = false;
         this.activeImportClients = new Set();
@@ -949,8 +955,8 @@ class RpkiWorker {
         const configuredSnapshotLimit = Number(rpkiConfigData?.maxConcurrentSnapshots);
         this.maxConcurrentDataSnapshots =
             Number.isInteger(configuredSnapshotLimit) && configuredSnapshotLimit > 0
-                ? Math.min(configuredSnapshotLimit, 16)
-                : 4;
+                ? Math.min(configuredSnapshotLimit, MAX_CONCURRENT_SNAPSHOTS)
+                : DEFAULT_CONCURRENT_SNAPSHOTS;
 
         try {
             this.openRpkiStore(rpkiConfigData?.rpkiDatabasePath);
@@ -1107,7 +1113,7 @@ class RpkiWorker {
 
     isSerialNewer(candidate, reference) {
         const distance = (this.normalizeCacheSerial(candidate) - this.normalizeCacheSerial(reference)) >>> 0;
-        return distance !== 0 && distance < 0x80000000;
+        return distance !== 0 && distance < SERIAL_HALF_RANGE;
     }
 
     resolveMutationSerial(cacheSerial) {

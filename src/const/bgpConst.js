@@ -1,3 +1,4 @@
+import addressFamilies from '../../shared/bgpAddressFamilies.json';
 import unreachability from '../../shared/bgpUnreachability.json';
 
 // 协议规定的BGP open capability code, 需要和后台定义保持一致, 后台会
@@ -146,29 +147,36 @@ export function formatUnreachabilityReason(reason) {
 export const isSrPolicyFamily = addressFamily =>
     [BGP_ADDR_FAMILY.IPV4_SR_POLICY, BGP_ADDR_FAMILY.IPV6_SR_POLICY].includes(Number(addressFamily));
 
+const { BGP_AFI_TYPE, BGP_SAFI_TYPE } = addressFamilies;
+
 export const getAddrFamilyType = (afi, safi) => {
-    if (afi === 1 && safi === 1) return BGP_ADDR_FAMILY.IPV4_UNC;
-    if (afi === 1 && safi === 2) return BGP_ADDR_FAMILY.IPV4_MULTICAST;
-    if (afi === 1 && safi === 81) return BGP_ADDR_FAMILY.IPV4_UNREACHABILITY;
-    if (afi === 1 && safi === 128) return BGP_ADDR_FAMILY.VPNV4;
-    if (afi === 1 && safi === 4) return BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
-    if (afi === 1 && safi === 66) return BGP_ADDR_FAMILY.IPV4_MDT;
-    if (afi === 1 && safi === 5) return BGP_ADDR_FAMILY.IPV4_MVPN;
-    if (afi === 1 && safi === 133) return BGP_ADDR_FAMILY.IPV4_FLOWSPEC;
-    if (afi === 1 && safi === 241) return BGP_ADDR_FAMILY.IPV4_QP;
-    if (afi === 2 && safi === 1) return BGP_ADDR_FAMILY.IPV6_UNC;
-    if (afi === 2 && safi === 2) return BGP_ADDR_FAMILY.IPV6_MULTICAST;
-    if (afi === 2 && safi === 81) return BGP_ADDR_FAMILY.IPV6_UNREACHABILITY;
-    if (afi === 2 && safi === 128) return BGP_ADDR_FAMILY.VPNV6;
-    if (afi === 2 && safi === 4) return BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST;
-    if (afi === 2 && safi === 5) return BGP_ADDR_FAMILY.IPV6_MVPN;
-    if (afi === 2 && safi === 133) return BGP_ADDR_FAMILY.IPV6_FLOWSPEC;
-    if (afi === 1 && safi === 73) return BGP_ADDR_FAMILY.IPV4_SR_POLICY;
-    if (afi === 2 && safi === 73) return BGP_ADDR_FAMILY.IPV6_SR_POLICY;
-    if (afi === 2 && safi === 241) return BGP_ADDR_FAMILY.IPV6_QP;
-    if (afi === 25 && safi === 70) return BGP_ADDR_FAMILY.L2VPN_EVPN;
-    if (afi === 16388 && safi === 71) return BGP_ADDR_FAMILY.LINK_STATE;
-    if (afi === 16388 && safi === 72) return BGP_ADDR_FAMILY.LINK_STATE_VPN;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_UNICAST) return BGP_ADDR_FAMILY.IPV4_UNC;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_MULTICAST) return BGP_ADDR_FAMILY.IPV4_MULTICAST;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_UNREACHABILITY)
+        return BGP_ADDR_FAMILY.IPV4_UNREACHABILITY;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_VPN) return BGP_ADDR_FAMILY.VPNV4;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_LABEL_UNICAST)
+        return BGP_ADDR_FAMILY.IPV4_LABEL_UNICAST;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_MDT) return BGP_ADDR_FAMILY.IPV4_MDT;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_MVPN) return BGP_ADDR_FAMILY.IPV4_MVPN;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_FLOW_SPEC) return BGP_ADDR_FAMILY.IPV4_FLOWSPEC;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_QP) return BGP_ADDR_FAMILY.IPV4_QP;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_UNICAST) return BGP_ADDR_FAMILY.IPV6_UNC;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_MULTICAST) return BGP_ADDR_FAMILY.IPV6_MULTICAST;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_UNREACHABILITY)
+        return BGP_ADDR_FAMILY.IPV6_UNREACHABILITY;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_VPN) return BGP_ADDR_FAMILY.VPNV6;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_LABEL_UNICAST)
+        return BGP_ADDR_FAMILY.IPV6_LABEL_UNICAST;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_MVPN) return BGP_ADDR_FAMILY.IPV6_MVPN;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_FLOW_SPEC) return BGP_ADDR_FAMILY.IPV6_FLOWSPEC;
+    if (afi === BGP_AFI_TYPE.AFI_IPV4 && safi === BGP_SAFI_TYPE.SAFI_SR_POLICY) return BGP_ADDR_FAMILY.IPV4_SR_POLICY;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_SR_POLICY) return BGP_ADDR_FAMILY.IPV6_SR_POLICY;
+    if (afi === BGP_AFI_TYPE.AFI_IPV6 && safi === BGP_SAFI_TYPE.SAFI_QP) return BGP_ADDR_FAMILY.IPV6_QP;
+    if (afi === BGP_AFI_TYPE.AFI_L2VPN && safi === BGP_SAFI_TYPE.SAFI_EVPN) return BGP_ADDR_FAMILY.L2VPN_EVPN;
+    if (afi === BGP_AFI_TYPE.AFI_BGP_LS && safi === BGP_SAFI_TYPE.SAFI_BGP_LS) return BGP_ADDR_FAMILY.LINK_STATE;
+    if (afi === BGP_AFI_TYPE.AFI_BGP_LS && safi === BGP_SAFI_TYPE.SAFI_BGP_LS_VPN)
+        return BGP_ADDR_FAMILY.LINK_STATE_VPN;
     return null;
 };
 

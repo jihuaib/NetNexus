@@ -3,6 +3,10 @@
  *
  * Parses IPv4 and IPv6 packets from raw buffers and returns structured data.
  */
+const { U16_BYTES, U32_BYTES, IPV4_BYTES, IPV6_BYTES, NIBBLE_BITS, LOW_NIBBLE } = require('./wireFields');
+const FLOW_LABEL_MASK = 0x000fffff;
+const FLOW_LABEL_BYTES = 3;
+
 const IPV4_HEADER_LEN = 20; // Minimum IPv4 header length
 const IPV6_HEADER_LEN = 40; // IPv6 header length
 
@@ -44,8 +48,8 @@ function parseIPv4Packet(buffer, tree, offset = 0) {
 
         // Version and IHL
         const versionIhl = buffer[curOffset];
-        const version = (versionIhl >> 4) & 0x0f;
-        const ihl = (versionIhl & 0x0f) * 4;
+        const version = (versionIhl >> NIBBLE_BITS) & LOW_NIBBLE;
+        const ihl = (versionIhl & LOW_NIBBLE) * U32_BYTES;
 
         const versionNode = {
             name: 'Version',
@@ -73,11 +77,11 @@ function parseIPv4Packet(buffer, tree, offset = 0) {
         const lengthNode = {
             name: 'Total Length',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: totalLength.toString(),
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(lengthNode);
 
         // identification
@@ -85,11 +89,11 @@ function parseIPv4Packet(buffer, tree, offset = 0) {
         const identificationNode = {
             name: 'Identification',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: identification,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(identificationNode);
 
         // flags
@@ -97,11 +101,11 @@ function parseIPv4Packet(buffer, tree, offset = 0) {
         const flagsNode = {
             name: 'Flags',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: flags,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(flagsNode);
 
         // ttl
@@ -133,33 +137,33 @@ function parseIPv4Packet(buffer, tree, offset = 0) {
         const checksumNode = {
             name: 'CheckSum',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: checksum,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(checksumNode);
 
         // Source IP
         const srcIpNode = {
             name: 'Source IP',
             offset: offset,
-            length: 4,
-            value: formatIPv4Address(buffer.subarray(curOffset, curOffset + 4)),
+            length: IPV4_BYTES,
+            value: formatIPv4Address(buffer.subarray(curOffset, curOffset + IPV4_BYTES)),
             children: []
         };
-        curOffset += 4;
+        curOffset += IPV4_BYTES;
         headerNode.children.push(srcIpNode);
 
         // Destination IP
         const dstIpNode = {
             name: 'Destination IP',
             offset: curOffset,
-            length: 4,
-            value: formatIPv4Address(buffer.subarray(curOffset, curOffset + 4)),
+            length: IPV4_BYTES,
+            value: formatIPv4Address(buffer.subarray(curOffset, curOffset + IPV4_BYTES)),
             children: []
         };
-        curOffset += 4;
+        curOffset += IPV4_BYTES;
         headerNode.children.push(dstIpNode);
 
         // Options
@@ -238,7 +242,7 @@ function parseIPv6Packet(buffer, tree, offset = 0) {
 
         // Version, Traffic Class, and Flow Label
         const versionTc = buffer[curOffset];
-        const version = (versionTc >> 4) & 0x0f;
+        const version = (versionTc >> NIBBLE_BITS) & LOW_NIBBLE;
 
         const versionNode = {
             name: 'Version',
@@ -250,7 +254,7 @@ function parseIPv6Packet(buffer, tree, offset = 0) {
         headerNode.children.push(versionNode);
 
         // Traffic Class & Flow Label (4 bytes total for version + traffic class + flow label)
-        const trafficClass = ((buffer[curOffset] & 0x0f) << 4) | ((buffer[curOffset + 1] & 0xf0) >> 4);
+        const trafficClass = ((buffer[curOffset] & LOW_NIBBLE) << NIBBLE_BITS) | (buffer[curOffset + 1] >> NIBBLE_BITS);
         const tcNode = {
             name: 'Traffic Class',
             offset: curOffset,
@@ -260,15 +264,15 @@ function parseIPv6Packet(buffer, tree, offset = 0) {
         };
         headerNode.children.push(tcNode);
 
-        const flowLabel = ((buffer[curOffset + 1] & 0x0f) << 16) | (buffer[curOffset + 2] << 8) | buffer[curOffset + 3];
+        const flowLabel = buffer.readUInt32BE(curOffset) & FLOW_LABEL_MASK;
         const flowLabelNode = {
             name: 'Flow Label',
             offset: curOffset + 1,
-            length: 3,
+            length: FLOW_LABEL_BYTES,
             value: flowLabel,
             children: []
         };
-        curOffset += 4; // Move past version, traffic class, and flow label
+        curOffset += U32_BYTES; // Move past version, traffic class, and flow label
         headerNode.children.push(flowLabelNode);
 
         // Payload Length
@@ -276,11 +280,11 @@ function parseIPv6Packet(buffer, tree, offset = 0) {
         const payloadLengthNode = {
             name: 'Payload Length',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: payloadLength.toString(),
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(payloadLengthNode);
 
         // Next Header (Protocol)
@@ -311,22 +315,22 @@ function parseIPv6Packet(buffer, tree, offset = 0) {
         const srcIpNode = {
             name: 'Source IP',
             offset: curOffset,
-            length: 16,
-            value: formatIPv6Address(buffer.subarray(curOffset, curOffset + 16)),
+            length: IPV6_BYTES,
+            value: formatIPv6Address(buffer.subarray(curOffset, curOffset + IPV6_BYTES)),
             children: []
         };
-        curOffset += 16;
+        curOffset += IPV6_BYTES;
         headerNode.children.push(srcIpNode);
 
         // Destination IP
         const dstIpNode = {
             name: 'Destination IP',
             offset: curOffset,
-            length: 16,
-            value: formatIPv6Address(buffer.subarray(curOffset, curOffset + 16)),
+            length: IPV6_BYTES,
+            value: formatIPv6Address(buffer.subarray(curOffset, curOffset + IPV6_BYTES)),
             children: []
         };
-        curOffset += 16;
+        curOffset += IPV6_BYTES;
         headerNode.children.push(dstIpNode);
 
         // Parse Payload
@@ -373,7 +377,7 @@ function formatIPv4Address(buffer) {
  */
 function formatIPv6Address(buffer) {
     const groups = [];
-    for (let i = 0; i < 16; i += 2) {
+    for (let i = 0; i < IPV6_BYTES; i += U16_BYTES) {
         groups.push(buffer.readUInt16BE(i).toString(16).padStart(4, '0'));
     }
     return groups.join(':');

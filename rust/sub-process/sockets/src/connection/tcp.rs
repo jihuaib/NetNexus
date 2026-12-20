@@ -8,6 +8,8 @@ use tokio::{
     time::timeout,
 };
 
+const READ_BUFFER_BYTES: usize = 16 * 1024;
+
 impl Socket {
     pub(super) async fn tcp(
         &self,
@@ -25,7 +27,7 @@ impl Socket {
         self.change("connected", "已连接", Some(stream.peer_addr()?));
         let (mut reader, mut writer) = stream.split();
         let receive = async {
-            let mut buf = vec![0; 16384];
+            let mut buf = vec![0; READ_BUFFER_BYTES];
             loop {
                 let len = reader.read(&mut buf).await?;
                 if len == 0 {

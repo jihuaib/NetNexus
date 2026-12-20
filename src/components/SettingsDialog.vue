@@ -13,7 +13,7 @@
             <component
                 :is="currentSettingComponent"
                 ref="currentSettingRef"
-                @open-changelog="emit('open-changelog', $event)"
+                @open-changelog="(version, info) => emit('open-changelog', version, info)"
             />
         </keep-alive>
     </nn-navigation-modal>
@@ -72,13 +72,13 @@
         {
             key: 'general',
             label: '通用',
-            description: session ? '界面主题' : '界面主题与运行日志',
+            description: '界面主题与运行日志',
             icon: settingsNavigationIcons.general
         },
         {
             key: 'tools',
             label: '工具',
-            description: session ? '字符串与报文历史记录' : '历史记录与 Wireshark 插件',
+            description: session?.status.value.mode === 'server' ? '字符串与报文历史记录' : '历史记录与 Wireshark 插件',
             icon: settingsNavigationIcons.tools
         },
         {
@@ -108,13 +108,13 @@
         {
             key: 'tcp-ao',
             label: 'TCP-AO',
-            description: session ? 'BMP TCP-AO 对端和密钥' : 'BMP/RPKI TCP-AO 密钥与轮换 Profile',
+            description: 'BMP/RPKI TCP-AO 密钥与轮换 Profile',
             icon: settingsNavigationIcons.tcpAo
         },
         {
             key: 'tcp-md5',
             label: 'TCP MD5',
-            description: session ? 'BMP TCP MD5 对端和密钥' : 'BMP 与 RPKI TCP MD5 对端与密钥 Profile',
+            description: 'BMP 与 RPKI TCP MD5 对端与密钥 Profile',
             icon: settingsNavigationIcons.tcpMd5
         },
         {
@@ -127,8 +127,10 @@
     const settingsNavigationItems = session
         ? navigationItems.filter(
               item =>
-                  ['general', 'tools', 'ftp', 'api', 'data-management'].includes(item.key) ||
-                  (session.status.value.tcpAuthentication && ['tcp-ao', 'tcp-md5'].includes(item.key))
+                  ['general', 'tools', 'ftp', 'api', 'data-management', 'runtime'].includes(item.key) ||
+                  (session.status.value.mode === 'desktop' && item.key === 'update') ||
+                  ((session.status.value.mode === 'desktop' || session.status.value.tcpAuthentication) &&
+                      ['tcp-ao', 'tcp-md5'].includes(item.key))
           )
         : navigationItems;
 

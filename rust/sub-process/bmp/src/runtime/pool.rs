@@ -3,11 +3,11 @@
 //! when all sources hash to one writer.
 use crate::{
     ingest::{Batch, Client, Parser},
-    refresh,
+    refresh, sql_trace,
     store::Database,
     Emit,
 };
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
@@ -20,6 +20,12 @@ use std::{
     thread,
 };
 use tokio::sync::{mpsc, oneshot, RwLock};
+
+// Each configured slot starts one parser and one SQLite writer.
+const THREADS_PER_SLOT: usize = 2;
+const WRITER_HASH_HEX_LEN: usize = size_of::<u32>() * crate::topology::HEX_DIGITS_PER_BYTE;
+const HASH_RADIX: u32 = 16;
+const WORKER_QUEUE_CAPACITY: usize = 32;
 
 type Job<T> = Box<dyn FnOnce(&mut T) + Send>;
 pub(super) type Threads = Vec<thread::JoinHandle<()>>;
@@ -35,7 +41,7 @@ impl<T: Send + 'static> Worker<T> {
         // the Electron worker pool. These are not native OS thread handles.
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let (queue, mut jobs) = mpsc::channel::<Job<T>>(32);
+        let (queue, mut jobs) = mpsc::channel::<Job<T>>(WORKER_QUEUE_CAPACITY);
         let runtime = tokio::runtime::Handle::current();
         let handle = thread::Builder::new()
             .name(format!("bmp-{kind}-{id}"))
@@ -54,20 +60,50 @@ impl<T: Send + 'static> Worker<T> {
         f: impl FnOnce(&mut T) -> Result<R> + Send + 'static,
     ) -> Result<R> {
         let (reply, rx) = oneshot::channel();
+        let waiting = tracing::event_enabled!(tracing::Level::WARN) && self.queue.capacity() == 0;
+        if waiting {
+            tracing::warn!(
+                worker = self.id,
+                capacity = self.queue.max_capacity(),
+                "BMP 工作队列已满，等待空位"
+            );
+        }
         self.queue
             .send(Box::new(move |state| {
                 let _ = reply.send(f(state));
             }))
             .await
-            .map_err(|_| anyhow!("BMP 工作线程不可用"))?;
-        rx.await.context("BMP 工作线程异常退出")?
+            .map_err(|_| {
+                tracing::error!(worker = self.id, "BMP 工作队列已关闭");
+                anyhow!("BMP 工作线程不可用")
+            })?;
+        if waiting {
+            tracing::info!(worker = self.id, "BMP 工作队列已恢复接收任务");
+        }
+        rx.await
+            .inspect_err(|_| {
+                tracing::error!(worker = self.id, "BMP 工作线程未返回结果");
+            })
+            .context("BMP 工作线程异常退出")?
     }
 }
 
 struct Source {
     token: String,
+    remote: SocketAddr,
     db: Connection,
+    tracing: bool,
     client: Client,
+}
+
+impl Source {
+    // Persistent connections stay on their writer thread. Check once per batch
+    // so normal ingestion pays no per-statement profiling cost with debug off.
+    fn sync_trace(&mut self) {
+        if self.tracing != sql_trace::enabled() {
+            self.tracing = sql_trace::configure(&self.db);
+        }
+    }
 }
 
 struct Lane {
@@ -77,20 +113,26 @@ struct Lane {
 }
 
 impl Lane {
-    fn apply(&mut self, src: &str, token: &str, batch: Batch) -> Result<bool> {
+    fn apply(&mut self, src: &str, token: &str, remote: SocketAddr, batch: Batch) -> Result<bool> {
         if !self.active.contains_key(src) {
             let db = self.store.catalog.open(src, true)?;
             self.active.insert(
                 src.into(),
                 Source {
                     token: token.into(),
+                    remote,
+                    tracing: sql_trace::configure(&db),
                     db,
                     client: Client::default(),
                 },
             );
         }
         let live = self.active.get_mut(src).context("缺少 BMP 源")?;
-        ensure!(live.token == token, "已存在相同 BMP 源的连接");
+        if live.token != token {
+            tracing::warn!(source = src, existing = %live.remote, rejected = %remote, "BMP 拒绝重复源连接");
+            bail!("已存在相同 BMP 源的连接");
+        }
+        live.sync_trace();
         let result = live.client.apply(&live.db, batch, &self.emit);
         // Earlier frames in the batch may have committed before a bad frame.
         live.client.flush(&live.db, &self.emit)?;
@@ -100,14 +142,17 @@ impl Lane {
     fn close(&mut self, src: &str, token: &str) -> Result<()> {
         if self.active.get(src).is_some_and(|s| s.token == token) {
             let mut live = self.active.remove(src).context("缺少 BMP 源")?;
+            live.sync_trace();
             live.client.close(&live.db, &self.emit)?;
         }
         Ok(())
     }
 
     fn sweep(&mut self, timeout_ms: i64) {
-        for source in self.active.values() {
-            if refresh::sweep(&source.db, timeout_ms, &self.emit).is_err() {
+        for (src, source) in &mut self.active {
+            source.sync_trace();
+            if let Err(error) = refresh::sweep(&source.db, timeout_ms, &self.emit) {
+                tracing::error!(source = %src, reason = %crate::failure_reason(&error), "BMP 超时路由清理失败");
                 self.store.failure(true);
             }
         }
@@ -153,7 +198,7 @@ pub(super) struct Pool {
 
 impl Pool {
     pub fn new(n: usize, store: Database, emit: Emit) -> Result<(Arc<Self>, Threads)> {
-        let mut threads = Vec::with_capacity(n * 2);
+        let mut threads = Vec::with_capacity(n * THREADS_PER_SLOT);
         let mut slots = Vec::with_capacity(n);
         let mut writers = Vec::with_capacity(n);
         for _ in 0..n {
@@ -183,6 +228,7 @@ impl Pool {
         if self.writers.iter().any(|w| w.queue.is_closed())
             || self.slots.iter().any(|slot| slot.parser.queue.is_closed())
         {
+            tracing::error!(%remote, "BMP 工作线程不可用，拒绝客户端连接");
             return None;
         }
         for (index, slot) in self.slots.iter().enumerate() {
@@ -198,24 +244,31 @@ impl Pool {
                 return Some(Lease {
                     pool: self.clone(),
                     index,
+                    remote,
                     identity: None,
                 });
             }
         }
+        tracing::warn!(%remote, limit = self.slots.len(), "BMP 解析线程已满，拒绝客户端连接");
         None
     }
 
     pub fn sweep(&self, timeout_ms: i64) {
         for writer in &self.writers {
-            let _ = writer
+            if let Err(error) = writer
                 .queue
-                .try_send(Box::new(move |lane| lane.sweep(timeout_ms)));
+                .try_send(Box::new(move |lane| lane.sweep(timeout_ms)))
+            {
+                tracing::warn!(worker = writer.id, %error, "BMP 本轮路由清理无法入队");
+            }
         }
     }
 
     fn writer_index(&self, src: &str) -> Result<usize> {
-        let prefix = src.get(..8).context("无效的 BMP 源标识")?;
-        Ok(u32::from_str_radix(prefix, 16)? as usize % self.writers.len())
+        let prefix = src
+            .get(..WRITER_HASH_HEX_LEN)
+            .context("无效的 BMP 源标识")?;
+        Ok(u32::from_str_radix(prefix, HASH_RADIX)? as usize % self.writers.len())
     }
 
     pub async fn mutate(&self, method: String, args: Vec<Value>) -> Result<Value> {
@@ -232,7 +285,10 @@ impl Pool {
         let index = self.writer_index(&src)?;
         self.writers[index]
             .call(move |lane| {
-                let live = lane.active.get(&src).map(|s| &s.db);
+                let live = lane.active.get_mut(&src).map(|source| {
+                    source.sync_trace();
+                    &source.db
+                });
                 lane.store.mutate(live, &src, &method, &args, &lane.emit)
             })
             .await
@@ -287,6 +343,7 @@ impl Pool {
 pub(super) struct Lease {
     pool: Arc<Pool>,
     index: usize,
+    pub(super) remote: SocketAddr,
     identity: Option<Arc<Identity>>,
 }
 
@@ -325,6 +382,7 @@ impl Lease {
         retained: usize,
     ) -> Result<(Parser, bool)> {
         let bytes = frames.iter().map(Vec::len).sum();
+        let frame_count = frames.len();
         // Once the source is known, its lane owns the live connection and
         // cannot delete it before its matching close.
         let _guard = if self.identity.is_none() {
@@ -341,9 +399,18 @@ impl Lease {
                 Ok((parser, batch))
             })
             .await;
-        let (parser, mut batch) = parsed.inspect_err(|_| self.pool.store.failure(false))?;
+        let (parser, mut batch) = parsed.inspect_err(|error| {
+            tracing::error!(
+                remote = %self.remote,
+                worker = self.slot().parser.id,
+                reason = %crate::failure_reason(error),
+                "BMP 解析任务失败"
+            );
+            self.pool.store.failure(false);
+        })?;
         self.pool.store.record(&mut batch);
-        if self.identity.is_none() {
+        let first = self.identity.is_none();
+        if first {
             let Some(src) = parser.source() else {
                 self.update(Phase::Reading, 0, retained);
                 return Ok((parser, false));
@@ -357,8 +424,10 @@ impl Lease {
         let id = self.identity.clone().context("缺少 BMP 源")?;
         self.update(Phase::Queued, bytes, retained);
         let index = self.index;
+        let remote = self.remote;
         let pool = self.pool.clone();
-        let result = self.pool.writers[id.writer]
+        let writer = &self.pool.writers[id.writer];
+        let result = writer
             .call(move |lane| {
                 if let Some(record) = pool.slots[index]
                     .record
@@ -368,26 +437,56 @@ impl Lease {
                 {
                     record.phase = Phase::Writing;
                 }
-                lane.apply(&id.src, &id.token, batch)
+                lane.apply(&id.src, &id.token, remote, batch)
             })
             .await;
         self.update(Phase::Reading, 0, retained);
         let done = result.inspect_err(|error| {
-            self.pool
-                .store
-                .failure(error.is::<rusqlite::Error>() || error.is::<std::io::Error>())
+            let write = error.is::<rusqlite::Error>() || error.is::<std::io::Error>();
+            if write {
+                tracing::error!(
+                    %remote,
+                    source = parser.source(),
+                    worker = writer.id,
+                    reason = %crate::failure_reason(error),
+                    "BMP 数据库写入失败"
+                );
+            }
+            self.pool.store.failure(write)
         })?;
+        if first {
+            tracing::info!(
+                %remote,
+                source = parser.source(),
+                parser = self.slot().parser.id,
+                writer = writer.id,
+                "BMP 客户端持久化已就绪"
+            );
+        }
+        tracing::debug!(
+            %remote,
+            source = parser.source(),
+            writer = writer.id,
+            frames = frame_count,
+            bytes,
+            "BMP 批次处理完成"
+        );
         Ok((parser, done))
     }
 
     pub async fn close(&self) {
         self.update(Phase::Closing, 0, 0);
         if let Some(id) = self.identity.clone() {
-            if self.pool.writers[id.writer]
+            if let Err(error) = self.pool.writers[id.writer]
                 .call(move |lane| lane.close(&id.src, &id.token))
                 .await
-                .is_err()
             {
+                tracing::error!(
+                    remote = %self.remote,
+                    source = self.identity.as_ref().map(|id| id.src.as_str()),
+                    reason = %crate::failure_reason(&error),
+                    "BMP 客户端关闭时持久化失败"
+                );
                 self.pool.store.failure(true);
             }
         }

@@ -1,3 +1,4 @@
+const FLOW = require('../../../../shared/bgpFlowComponents.json');
 const BgpConst = require('../../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
 const { readBigEndianValue, getBit, setBit, parseFlowSpecLength, formatIpAddressList } = require('./common');
@@ -7,34 +8,38 @@ function parseFlowSpecNextHop(buffer, position, nextHopLength) {
 }
 
 const FLOW_SPEC_COMPONENT_NAMES = {
-    1: 'dst',
-    2: 'src',
-    3: 'proto',
-    4: 'port',
-    5: 'dst-port',
-    6: 'src-port',
-    7: 'icmp-type',
-    8: 'icmp-code',
-    9: 'tcp-flags',
-    10: 'packet-length',
-    11: 'dscp',
-    12: 'fragment',
-    13: 'flow-label'
+    [FLOW.DST_PREFIX]: 'dst',
+    [FLOW.SRC_PREFIX]: 'src',
+    [FLOW.IP_PROTOCOL]: 'proto',
+    [FLOW.PORT]: 'port',
+    [FLOW.DST_PORT]: 'dst-port',
+    [FLOW.SRC_PORT]: 'src-port',
+    [FLOW.ICMP_TYPE]: 'icmp-type',
+    [FLOW.ICMP_CODE]: 'icmp-code',
+    [FLOW.TCP_FLAGS]: 'tcp-flags',
+    [FLOW.PACKET_LENGTH]: 'packet-length',
+    [FLOW.DSCP]: 'dscp',
+    [FLOW.FRAGMENT]: 'fragment',
+    [FLOW.FLOW_LABEL]: 'flow-label'
 };
 
+const LENGTH_MASK = 0x30;
+const LENGTH_SHIFT = 4;
+const OPERATOR = { END_OF_LIST: 0x80, AND: 0x40, COMPARISON_MASK: 0x07, NOT: 0x02, MATCH: 0x01 };
+
 function getFlowSpecOperatorValueLength(operator) {
-    return 1 << ((operator & 0x30) >> 4);
+    return 1 << ((operator & LENGTH_MASK) >> LENGTH_SHIFT);
 }
 
 function getFlowSpecOperatorName(operator, isBitmask) {
     const names = [];
-    if (operator & 0x40) {
+    if (operator & OPERATOR.AND) {
         names.push('and');
     }
 
     if (isBitmask) {
-        const operation = operator & 0x01 ? 'match' : 'any';
-        names.push(operator & 0x02 ? `not ${operation}` : operation);
+        const operation = operator & OPERATOR.MATCH ? 'match' : 'any';
+        names.push(operator & OPERATOR.NOT ? `not ${operation}` : operation);
     } else {
         const comparisonNames = {
             0: 'false',
@@ -46,7 +51,7 @@ function getFlowSpecOperatorName(operator, isBitmask) {
             6: '!=',
             7: 'true'
         };
-        names.push(comparisonNames[operator & 0x07]);
+        names.push(comparisonNames[operator & OPERATOR.COMPARISON_MASK]);
     }
 
     return names.length > 0 ? names.join(' ') : '=';
@@ -64,23 +69,23 @@ function buildIpv6PrefixFromPattern(prefixBuffer, prefixLength, prefixOffset) {
 }
 
 function isFlowSpecComponentTypeAllowed(type, afi) {
-    if (type < 1 || type > 13) {
+    if (type < FLOW.DST_PREFIX || type > FLOW.FLOW_LABEL) {
         return false;
     }
 
-    return afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 || type !== 13;
+    return afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6 || type !== FLOW.FLOW_LABEL;
 }
 
 function validateFlowSpecOperationLength(type, valueLength) {
-    if (type === 9 && valueLength > 2) {
+    if (type === FLOW.TCP_FLAGS && valueLength > 2) {
         return 'FlowSpec TCP flags bitmask must be encoded as 1 or 2 octets';
     }
 
-    if (type === 11 && valueLength !== 1) {
+    if (type === FLOW.DSCP && valueLength !== 1) {
         return 'FlowSpec DSCP value must be encoded as 1 octet';
     }
 
-    if (type === 12 && valueLength !== 1) {
+    if (type === FLOW.FRAGMENT && valueLength !== 1) {
         return 'FlowSpec fragment bitmask must be encoded as 1 octet';
     }
 
@@ -130,7 +135,7 @@ function parseFlowSpecPrefixComponent(buffer, position, type, afi) {
 
     if (isIpv6) {
         const isMatchAny = prefixLength === 0 && prefixOffset === 0;
-        if (!isMatchAny && !(prefixOffset < prefixLength && prefixLength < 129)) {
+        if (!isMatchAny && !(prefixOffset < prefixLength && prefixLength <= BgpConst.IPV6_HOST_LEN)) {
             errors.push(`Invalid IPv6 FlowSpec prefix length/offset: length=${prefixLength}, offset=${prefixOffset}`);
         }
     } else if (prefixLength > BgpConst.IP_HOST_LEN) {
@@ -195,7 +200,7 @@ function parseFlowSpecComponents(buffer, afi) {
         }
         lastType = type;
 
-        if (type === 1 || type === 2) {
+        if (type === FLOW.DST_PREFIX || type === FLOW.SRC_PREFIX) {
             const parsed = parseFlowSpecPrefixComponent(buffer, position, type, afi);
             components.push(parsed.component);
             errors.push(...parsed.errors);
@@ -204,14 +209,14 @@ function parseFlowSpecComponents(buffer, afi) {
         }
 
         const operations = [];
-        const isBitmask = type === 9 || type === 12;
+        const isBitmask = type === FLOW.TCP_FLAGS || type === FLOW.FRAGMENT;
         let endOfList = false;
         while (position < buffer.length && !endOfList) {
             const operator = buffer[position];
             position += 1;
 
             const valueLength = getFlowSpecOperatorValueLength(operator);
-            if (operations.length === 0 && (operator & 0x40) !== 0) {
+            if (operations.length === 0 && (operator & OPERATOR.AND) !== 0) {
                 errors.push(`FlowSpec component type ${type} first operator has AND bit set`);
             }
             const lengthError = validateFlowSpecOperationLength(type, valueLength);
@@ -225,7 +230,7 @@ function parseFlowSpecComponents(buffer, afi) {
             }
             const value = readBigEndianValue(buffer, position, valueLength);
             position += valueLength;
-            endOfList = (operator & 0x80) !== 0;
+            endOfList = (operator & OPERATOR.END_OF_LIST) !== 0;
 
             operations.push({
                 operator,

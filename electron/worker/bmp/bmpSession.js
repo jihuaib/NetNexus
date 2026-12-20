@@ -1,6 +1,17 @@
 const logger = require('../../log/logger');
 const BmpConst = require('../../const/bmpConst');
 const {
+    PEER_AS_BYTES,
+    PEER_ADDRESS_BYTES,
+    TIMESTAMP_FIELD_BYTES,
+    SHORT_SEQUENCE_BYTES,
+    SEQUENCE_NUMBER_BYTES,
+    TIMESTAMP_TLV_LENGTHS,
+    GLOBAL_TLV_INDEX,
+    TLV_INDEX_MASK,
+    TLV_INDEX_BYTES,
+    TLV_GROUP_FLAG,
+    parsePeerAddress,
     getInitiationTlvName,
     getInitiationBgpInstanceName,
     toUnixTimestampMs,
@@ -19,7 +30,8 @@ const BgpConst = require('../../const/bgpConst');
 const BmpBgpSession = require('./bmpBgpSession');
 const BmpBgpRoute = require('./bmpBgpRoute');
 const { rdBufferToString } = require('../../utils/bgp/bgpEncoding');
-const { ipv4BufferToString, ipv6BufferToString } = require('../../utils/ipUtils');
+const { MESSAGE_TYPE_OFFSET } = require('../../utils/bgp/bgpWire');
+const { ipv4BufferToString } = require('../../utils/ipUtils');
 const { parseBgpPacket, getBgpPacketSummary: getBgpUpdateSummary } = require('../../utils/bgp/bgpPacketParser');
 const { parseBmpPacket, getBmpPacketSummary } = require('../../utils/bmp/bmpPacketParser');
 const { getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
@@ -45,6 +57,21 @@ const LOC_RIB_DEFAULT_RD = '0:0';
 const LOC_RIB_DEFAULT_RD_RAW = 'raw:0000000000000000';
 const MAX_BMP_MESSAGE_BYTES = 16 * 1024 * 1024;
 const BMP_BUFFER_BLOCK_BYTES = 64 * 1024;
+const LEGACY_ASN_BYTES = 2;
+const FOUR_OCTET_ASN_BYTES = 4;
+const PORT_BYTES = 2;
+const PATH_STATUS_BYTES = 4;
+const PATH_REASON_BYTES = 2;
+const PATH_MARKING_WITH_REASON_BYTES = PATH_STATUS_BYTES + PATH_REASON_BYTES;
+const MAX_TEXT_TLV_BYTES = 255;
+const ASCII_SPACE = 0x20;
+const ASCII_DELETE = 0x7f;
+
+function monitoredAsnSize(peerType, flags) {
+    const legacy = peerType !== BmpConst.BMP_PEER_TYPE.LOCAL_RIB && (flags & BmpConst.BMP_SESSION_FLAGS.AS_PATH) !== 0;
+    return legacy ? LEGACY_ASN_BYTES : FOUR_OCTET_ASN_BYTES;
+}
+
 const FRAME_STATES = new WeakMap();
 
 function frameState(session) {
@@ -436,7 +463,7 @@ class BmpSession {
 
     getPathMarkingTlvType() {
         const configuredType = Number(this.bmpWorker?.bmpConfigData?.pathMarkingTlvType);
-        if (Number.isInteger(configuredType) && configuredType >= 1 && configuredType <= 0x3fff) {
+        if (BmpConst.isPathMarkingTlvType(configuredType)) {
             return configuredType;
         }
 
@@ -450,7 +477,7 @@ class BmpSession {
     }
 
     isRouteMonitoringBgpMessageTlv(tlv) {
-        if (tlv.enterprise || (tlv.index !== 0 && tlv.index !== null)) {
+        if (tlv.enterprise || (tlv.index !== GLOBAL_TLV_INDEX && tlv.index !== null)) {
             return false;
         }
 
@@ -480,7 +507,7 @@ class BmpSession {
         if (tlv.type !== this.getPathMarkingTlvType()) {
             return false;
         }
-        if (tlv.value.length !== 4 && tlv.value.length !== 6) {
+        if (tlv.value.length !== PATH_STATUS_BYTES && tlv.value.length !== PATH_MARKING_WITH_REASON_BYTES) {
             return false;
         }
 
@@ -488,11 +515,11 @@ class BmpSession {
     }
 
     isTextTlvValue(value) {
-        if (!Buffer.isBuffer(value) || value.length === 0 || value.length > 255) {
+        if (!Buffer.isBuffer(value) || value.length === 0 || value.length > MAX_TEXT_TLV_BYTES) {
             return false;
         }
 
-        return value.every(byte => byte >= 0x20 && byte !== 0x7f);
+        return value.every(byte => byte >= ASCII_SPACE && byte !== ASCII_DELETE);
     }
 
     isVrfTableNameTlv(tlv) {
@@ -524,7 +551,7 @@ class BmpSession {
             tlv.name = 'Stateless Parsing';
             tlv.decoded = { capabilities: [] };
             let position = 0;
-            while (position + 2 <= tlv.value.length) {
+            while (position + TLV_INDEX_BYTES <= tlv.value.length) {
                 const capCode = tlv.value[position];
                 position += 1;
                 const capLength = tlv.value[position];
@@ -566,7 +593,12 @@ class BmpSession {
         return addPathMap;
     }
 
-    createBgpParsingContext(tlvs, fallbackContext, direction = 'receive', asnSize = fallbackContext?.asnSize || 4) {
+    createBgpParsingContext(
+        tlvs,
+        fallbackContext,
+        direction = 'receive',
+        asnSize = fallbackContext?.asnSize || FOUR_OCTET_ASN_BYTES
+    ) {
         const statelessAddPathMap = this.decodeStatelessParsingTlvs(tlvs);
         const getFallbackAddPathInfo = (afi, safi) => {
             if (!fallbackContext) {
@@ -777,7 +809,8 @@ class BmpSession {
         const pathStatus = tlv.value.readUInt32BE(0) >>> 0;
         const pathStatusNames = BmpBgpRoute.getPathStatusNames(pathStatus);
         const pathStatusUnknownBits = BmpBgpRoute.getPathStatusUnknownBits(pathStatus);
-        const reasonCode = tlv.value.length >= 6 ? tlv.value.readUInt16BE(4) : null;
+        const reasonCode =
+            tlv.value.length >= PATH_MARKING_WITH_REASON_BYTES ? tlv.value.readUInt16BE(PATH_STATUS_BYTES) : null;
         const reasonName = reasonCode === null ? null : BmpConst.BMP_PATH_STATUS_REASON_NAME?.[reasonCode] || null;
         const reasonText =
             reasonCode === null ? null : reasonName || `Unknown(0x${reasonCode.toString(16).padStart(4, '0')})`;
@@ -793,7 +826,7 @@ class BmpSession {
             reasonCodeHex: reasonCode === null ? null : `0x${reasonCode.toString(16).padStart(4, '0')}`,
             reasonName,
             reasonText,
-            target: tlv.group ? 'group' : tlv.index === 0 ? 'all' : 'nlri'
+            target: tlv.group ? 'group' : tlv.index === GLOBAL_TLV_INDEX ? 'all' : 'nlri'
         };
 
         return {
@@ -831,10 +864,10 @@ class BmpSession {
 
             const indexes = [];
             let position = 0;
-            while (position + 2 <= tlv.value.length) {
+            while (position + TLV_INDEX_BYTES <= tlv.value.length) {
                 const rawIndex = tlv.value.readUInt16BE(position);
-                position += 2;
-                const index = rawIndex & 0x7fff;
+                position += TLV_INDEX_BYTES;
+                const index = rawIndex & TLV_INDEX_MASK;
                 if (index > 0) {
                     indexes.push(index);
                 }
@@ -855,12 +888,14 @@ class BmpSession {
         if (!nlriCount) {
             return [];
         }
-        if (tlv.rawIndex === 0 || (!tlv.group && tlv.index === 0)) {
+        if (tlv.rawIndex === GLOBAL_TLV_INDEX || (!tlv.group && tlv.index === GLOBAL_TLV_INDEX)) {
             return Array.from({ length: nlriCount }, (_, offset) => offset + 1);
         }
         if (tlv.group) {
             const groupRawIndex =
-                tlv.rawIndex !== null && tlv.rawIndex !== undefined ? tlv.rawIndex : 0x8000 | Number(tlv.index || 0);
+                tlv.rawIndex !== null && tlv.rawIndex !== undefined
+                    ? tlv.rawIndex
+                    : TLV_GROUP_FLAG | Number(tlv.index || GLOBAL_TLV_INDEX);
             const indexes = groupMap.get(groupRawIndex);
             if (!Array.isArray(indexes)) {
                 logger.warn(`Path Marking TLV references unknown group index ${groupRawIndex}`);
@@ -967,7 +1002,7 @@ class BmpSession {
             this.isBmpV4TlvDraft20() &&
             !tlv.enterprise &&
             tlv.type === BmpConst.BMP_TLV_TYPE.SEQUENCE_NUMBER &&
-            [4, 8].includes(tlv.value.length)
+            [SHORT_SEQUENCE_BYTES, SEQUENCE_NUMBER_BYTES].includes(tlv.value.length)
         ) {
             tlv.name = 'Sequence Number';
             tlv.decoded = {
@@ -980,7 +1015,7 @@ class BmpSession {
             this.isBmpV4TlvDraft20() &&
             !tlv.enterprise &&
             tlv.type === BmpConst.BMP_TLV_TYPE.TIMESTAMP &&
-            [8, 9, 10].includes(tlv.value.length)
+            TIMESTAMP_TLV_LENGTHS.includes(tlv.value.length)
         ) {
             tlv.name = 'Timestamp';
             tlv.decoded = decodeTimestampTlvValue(tlv.value);
@@ -1167,7 +1202,7 @@ class BmpSession {
             parsed.errors?.length > 0 &&
             parsed.errors.every(error => error.startsWith('AS_PATH: '))
         ) {
-            const alternateAsnSize = asnSize === 2 ? 4 : 2;
+            const alternateAsnSize = asnSize === LEGACY_ASN_BYTES ? FOUR_OCTET_ASN_BYTES : LEGACY_ASN_BYTES;
             const alternate = parseBgpPacket(packet, { ...context, asnSize: alternateAsnSize });
             if (alternate.valid) {
                 parsed = alternate;
@@ -1181,7 +1216,7 @@ class BmpSession {
             );
             if (hasAsPath && asnSize !== context.asnSize) {
                 const warning =
-                    `BMP AS_PATH encoding mismatch: A=${context.asnSize === 2 ? 1 : 0} declares ` +
+                    `BMP AS_PATH encoding mismatch: A=${context.asnSize === LEGACY_ASN_BYTES ? 1 : 0} declares ` +
                     `${context.asnSize}-byte ASNs; decoded ${asnSize}-byte ASNs from AS_PATH structure`;
                 parsed.warnings.push(warning);
                 logger.warn(`${label} from ${this.remoteIp}:${this.remotePort}: ${warning}`);
@@ -1242,11 +1277,7 @@ class BmpSession {
                 routeTlvs,
                 context,
                 this.getAddPathParsingDirection(peerType, effectivePeerFlags),
-                peerType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB
-                    ? 4
-                    : (effectivePeerFlags & BmpConst.BMP_SESSION_FLAGS.AS_PATH) !== 0
-                      ? 2
-                      : 4
+                monitoredAsnSize(peerType, effectivePeerFlags)
             );
             bgpContext.allowAsnSizeFallback = peerType !== BmpConst.BMP_PEER_TYPE.LOCAL_RIB;
             const updates = [];
@@ -1281,11 +1312,7 @@ class BmpSession {
             [],
             context,
             this.getAddPathParsingDirection(peerType, peerFlags),
-            peerType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB
-                ? 4
-                : (peerFlags & BmpConst.BMP_SESSION_FLAGS.AS_PATH) !== 0
-                  ? 2
-                  : 4
+            monitoredAsnSize(peerType, peerFlags)
         );
         bgpContext.allowAsnSizeFallback = peerType !== BmpConst.BMP_PEER_TYPE.LOCAL_RIB;
         return this.parseRouteMonitoringBgpPackets(message, position, bgpContext, 'BMPv3');
@@ -1425,9 +1452,9 @@ class BmpSession {
             routeAttr.wireAsPath = routeAttr.asPath ?? null;
             routeAttr.as4Path = formatAsPath(as4Path.segments);
             if (
-                bgpUpdate.asnSize === 2 &&
+                bgpUpdate.asnSize === LEGACY_ASN_BYTES &&
                 asPath &&
-                !(aggregator && as4Aggregator && aggregator.aggregatorAs !== 23456)
+                !(aggregator && as4Aggregator && aggregator.aggregatorAs !== BgpConst.BGP_AS_TRANS)
             ) {
                 routeAttr.asPath = formatAsPath(reconstructLegacyAsPath(asPath.segments, as4Path.segments));
             }
@@ -2742,9 +2769,9 @@ class BmpSession {
             return null;
         }
 
-        const marker = buffer.subarray(0, 16).toString('hex');
-        const length = buffer.readUInt16BE(16);
-        const type = buffer.readUInt8(18);
+        const marker = buffer.subarray(0, BgpConst.BGP_MARKER_LEN).toString('hex');
+        const length = buffer.readUInt16BE(BgpConst.BGP_MARKER_LEN);
+        const type = buffer.readUInt8(MESSAGE_TYPE_OFFSET);
 
         return { marker, length, type };
     }
@@ -2938,46 +2965,29 @@ class BmpSession {
             const sessionRd = rdBufferToString(rdBuffer);
             const sessionRdRaw = `raw:${rdBuffer.toString('hex')}`;
 
-            let sessionAddress;
-            if (sessionFlags & BmpConst.BMP_SESSION_FLAGS.IPV6) {
-                // IPv6 peer
-                sessionAddress = ipv6BufferToString(message.subarray(position, position + 16), 128);
-                position += 16;
-            } else {
-                // IPv4 peer
-                // 12字节保留字段
-                position += 12;
-                sessionAddress = ipv4BufferToString(message.subarray(position, position + 4), 32);
-                position += 4;
-            }
+            const sessionAddress = parsePeerAddress(message, position, sessionFlags);
+            position += PEER_ADDRESS_BYTES;
 
             const sessionAs = message.readUInt32BE(position);
-            position += 4;
-            const sessionRouterId = ipv4BufferToString(message.subarray(position, position + 4), 32);
-            position += 4;
+            position += PEER_AS_BYTES;
+            const sessionRouterId = ipv4BufferToString(
+                message.subarray(position, position + BgpConst.IP_HOST_BYTE_LEN),
+                BgpConst.IP_HOST_LEN
+            );
+            position += BgpConst.IP_HOST_BYTE_LEN;
             const sessionTimestamp = message.readUInt32BE(position);
-            position += 4;
+            position += TIMESTAMP_FIELD_BYTES;
             const sessionTimestampMicroseconds = message.readUInt32BE(position);
-            position += 4;
+            position += TIMESTAMP_FIELD_BYTES;
             const sessionTimestampMs = toUnixTimestampMs(sessionTimestamp, sessionTimestampMicroseconds);
 
-            let localAddress;
-            if (sessionFlags & BmpConst.BMP_SESSION_FLAGS.IPV6) {
-                // IPv6 peer
-                localAddress = ipv6BufferToString(message.subarray(position, position + 16), 128);
-                position += 16;
-            } else {
-                // IPv4 peer
-                // 12字节保留字段
-                position += 12;
-                localAddress = ipv4BufferToString(message.subarray(position, position + 4), 32);
-                position += 4;
-            }
+            const localAddress = parsePeerAddress(message, position, sessionFlags);
+            position += PEER_ADDRESS_BYTES;
 
             const localPort = message.readUInt16BE(position);
-            position += 2;
+            position += PORT_BYTES;
             const remotePort = message.readUInt16BE(position);
-            position += 2;
+            position += PORT_BYTES;
 
             const opens = this.parsePeerUpOpenMessages(message, position);
             if (opens.error) {
@@ -3231,26 +3241,16 @@ class BmpSession {
                 peerTimestampMs: instanceTimestampMs
             } = peerHeader.peer;
 
-            let localAddress;
-            if (instanceType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB) {
-                localAddress = '0.0.0.0';
-                position += 16;
-            } else if (instanceFlags & BmpConst.BMP_SESSION_FLAGS.IPV6) {
-                // IPv6 peer
-                localAddress = ipv6BufferToString(message.subarray(position, position + 16), 128);
-                position += 16;
-            } else {
-                // IPv4 peer
-                // 12字节保留字段
-                position += 12;
-                localAddress = ipv4BufferToString(message.subarray(position, position + 4), 32);
-                position += 4;
-            }
+            const localAddress =
+                instanceType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB
+                    ? '0.0.0.0'
+                    : parsePeerAddress(message, position, instanceFlags);
+            position += PEER_ADDRESS_BYTES;
 
             const localPort = message.readUInt16BE(position);
-            position += 2;
+            position += PORT_BYTES;
             const remotePort = message.readUInt16BE(position);
-            position += 2;
+            position += PORT_BYTES;
 
             const opens = this.parsePeerUpOpenMessages(message, position);
             if (opens.error) {

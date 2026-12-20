@@ -6,6 +6,7 @@ const {
     getSessionStatisticsReportRibType,
     getSessionStatisticsReportIdentityParts
 } = require('../../utils/bmp/bmpStatistics');
+const { DEFAULT_TERMINAL_LENGTH, PAGING_DISABLED } = require('./telnet');
 const { CliCommandError } = require('./errors');
 const { formatDate, formatJson, formatPrefix, formatTable } = require('./formatters');
 
@@ -17,6 +18,10 @@ const BMP_ROUTE_STATE_KEYWORDS = buildKeywordMap(BmpConst.BMP_ROUTE_STATE_FILTER
 const BGP_ADDR_FAMILY_LABELS = invertKeywordMap(BGP_ADDR_FAMILY_KEYWORDS);
 const BMP_RIB_TYPE_LABELS = invertKeywordMap(BMP_RIB_TYPE_KEYWORDS);
 const BMP_ROUTE_PAGE_SIZE = 25;
+const HISTORY_DISPLAY_LIMIT = 50;
+const DEFAULT_PATH_ID = 0;
+const DEFAULT_ROUTE_DISTINGUISHER = '0:0';
+const PREFIX_ROUTE_KEY_FIELDS = 4;
 const CLI_GROUPS = {
     'show-cli-command-info': { handler: 'showCliCommandInfo' },
     'show-cli-history': { handler: 'showCliHistory' },
@@ -164,7 +169,7 @@ class CliHandlers {
     }
 
     showCliHistory(session) {
-        const rows = this.server.globalHistory.slice(-50).map((item, index) => ({
+        const rows = this.server.globalHistory.slice(-HISTORY_DISPLAY_LIMIT).map((item, index) => ({
             '#': index + 1,
             line: item.lineId,
             peer: item.peer,
@@ -200,13 +205,13 @@ class CliHandlers {
     }
 
     terminalLengthDisable(session) {
-        session.terminalLength = 0;
+        session.terminalLength = PAGING_DISABLED;
         session.writeLine('Terminal length is disabled.');
     }
 
     terminalLengthDefault(session) {
-        session.terminalLength = 24;
-        session.writeLine('Terminal length is 24.');
+        session.terminalLength = DEFAULT_TERMINAL_LENGTH;
+        session.writeLine(`Terminal length is ${DEFAULT_TERMINAL_LENGTH}.`);
     }
 
     showApiStatus(session) {
@@ -553,7 +558,7 @@ class CliHandlers {
             continue: null
         };
 
-        if (session.terminalLength === 0) {
+        if (session.terminalLength === PAGING_DISABLED) {
             let hasMore = true;
             while (hasMore && !session.closed) {
                 hasMore = await this.writeRoutePage(session, fetchPage, pager, false);
@@ -644,7 +649,7 @@ function mapCfgArgs(cfgArgs = {}, params = {}) {
 function parseRouteKeyArg(routeKey) {
     const text = String(routeKey);
     if (/^null\|/iu.test(text)) {
-        throw new CliCommandError('route-key path-id must use 0 instead of null.');
+        throw new CliCommandError(`route-key path-id must use ${DEFAULT_PATH_ID} instead of null.`);
     }
     return normalizeRouteKey(text);
 }
@@ -672,8 +677,8 @@ function normalizeRouteForCli(route) {
 
 function normalizeRouteKey(routeKey) {
     const parts = String(routeKey).split('|');
-    if (parts.length >= 4 && /^null$/iu.test(parts[0])) {
-        parts[0] = '0';
+    if (parts.length >= PREFIX_ROUTE_KEY_FIELDS && /^null$/iu.test(parts[0])) {
+        parts[0] = String(DEFAULT_PATH_ID);
         return parts.join('|');
     }
     return String(routeKey);
@@ -681,15 +686,15 @@ function normalizeRouteKey(routeKey) {
 
 function normalizeRoutePathId(pathId) {
     if (pathId === null || pathId === undefined || pathId === '') {
-        return 0;
+        return DEFAULT_PATH_ID;
     }
     const numericPathId = Number(pathId);
-    return Number.isInteger(numericPathId) ? numericPathId : 0;
+    return Number.isInteger(numericPathId) ? numericPathId : DEFAULT_PATH_ID;
 }
 
 function normalizeRouteRd(rd) {
     if (rd === null || rd === undefined || rd === '') {
-        return '0:0';
+        return DEFAULT_ROUTE_DISTINGUISHER;
     }
     return String(rd);
 }

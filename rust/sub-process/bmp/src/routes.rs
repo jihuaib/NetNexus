@@ -2,16 +2,37 @@ use crate::{
     catalog::SourceFile,
     number,
     store::invalidate,
-    topology::{self as topo, hex},
+    topology::{self as topo, hex, rib_type},
     Emit,
 };
 use anyhow::{ensure, Context, Result};
 use ipnet::IpNet;
-use netnexus_bgp_codec::{Attributes, Nlri, Origin};
-use netnexus_bmp_codec::Tlv;
+use netnexus_bgp_codec::{attr, Attributes, Nlri};
+use netnexus_bmp_codec::{
+    tlv_type as tlv, Tlv, COMMON_TLV_INDEX, PATH_REASON_LEN, PATH_STATUS_LEN, TLV_INDEX_LEN,
+};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::net::IpAddr;
+
+const PAGE_LIMIT: u64 = 1_000_000_000;
+const DEFAULT_PAGE_SIZE: u64 = 20;
+const MAX_PAGE_SIZE: u64 = 10_000;
+const MANAGEMENT_PAGE_SIZE: u64 = 25;
+const MAX_MANAGEMENT_PAGE_SIZE: u64 = 2_000;
+const MAX_CIDRS: usize = 256;
+
+// Stored in routes.flags independently of the peer header flags.
+pub(crate) mod route_flags {
+    pub const ADD_PATH: u8 = 0x01;
+    pub const INFERRED_ADD_PATH: u8 = 0x02;
+}
+
+pub(crate) mod parse_status {
+    pub const OK: u64 = 0;
+    pub const WARNING: u64 = 1;
+    pub const ERROR: u64 = 2;
+}
 
 pub(crate) fn key(route: &Nlri) -> String {
     let path = route.path_id.unwrap_or_default();
@@ -29,23 +50,10 @@ pub(crate) fn key(route: &Nlri) -> String {
 }
 
 pub(crate) fn attributes(a: &Attributes) -> Value {
-    let mut segments = Vec::new();
-    for segment in &a.segments {
-        let ids = segment.asns.iter().map(u32::to_string).collect::<Vec<_>>();
-        segments.push(match segment.kind {
-            1 => format!("{{{}}}", ids.join(",")),
-            3 => format!("({})", ids.join(" ")),
-            4 => format!("[{}]", ids.join(",")),
-            _ => ids.join(" "),
-        });
-    }
-    if segments.is_empty() {
-        segments.extend(a.as_path.iter().map(u32::to_string));
-    }
     let mut path = Vec::new();
     let mut otc = None;
     for attr in &a.unknown {
-        if attr.code == 35 && attr.value.len() == 4 {
+        if attr.code == attr::OTC && attr.value.len() == size_of::<u32>() {
             otc = Some(u32::from_be_bytes(
                 attr.value.as_slice().try_into().unwrap(),
             ));
@@ -67,37 +75,42 @@ pub(crate) fn attributes(a: &Attributes) -> Value {
                 })
             })
             .collect::<Vec<_>>();
-        path.push(json!({"typeCode":16,"rawValueHex":hex(&a.extended_communities.concat()),"extCommunities":communities}));
+        path.push(json!({"typeCode":attr::EXTENDED_COMMUNITIES,"rawValueHex":hex(&a.extended_communities.concat()),"extCommunities":communities}));
     }
     let communities = a
         .communities
         .iter()
-        .map(|v| format!("{}:{}", v >> 16, v & 65535))
+        .map(|v| format!("{}:{}", v >> u16::BITS, v & u32::from(u16::MAX)))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>()
         .join(" ");
-    json!({"origin":a.origin.map(|v|match v {Origin::Igp=>0,Origin::Egp=>1,Origin::Incomplete=>2}),
-        "asPath":segments.join(" "),"nextHop":a.next_hop,"med":a.med,"localPref":a.local_pref,
+    let next_hop = a.next_hop.map(|hop| match a.link_local {
+        Some(local) => format!("{hop}, {local}"),
+        None => hop.to_string(),
+    });
+    json!({"origin":a.origin.map(|v| v as u8),
+        "asPath":netnexus_bgp_codec::summary::as_path(a).to_string(),"nextHop":next_hop,"med":a.med,"localPref":a.local_pref,
         "communities":communities,"largeCommunities":a.large_communities,"pathAttributes":path,"otc":otc,
         "atomicAggregate":a.atomic_aggregate,"aggregator":a.aggregator,"originatorId":a.originator_id,"clusterList":a.cluster_list})
 }
 
-fn applies(tlv: &Tlv, items: &[Tlv], index: usize) -> bool {
-    let n = tlv.index.unwrap_or(0);
+fn applies(tlv: &Tlv, items: &[Tlv], index: usize, group_kind: u16) -> bool {
+    let n = tlv.index.unwrap_or(COMMON_TLV_INDEX);
     if !tlv.group {
-        return n == 0 || usize::from(n) == index;
+        return n == COMMON_TLV_INDEX || usize::from(n) == index;
     }
     items.iter().any(|group| {
         group.group
             && group.index == Some(n)
-            && matches!(group.kind, 2 | 4)
+            && group.enterprise.is_none()
+            && group.kind == group_kind
             && group
                 .value
-                .as_chunks::<2>()
+                .as_chunks::<TLV_INDEX_LEN>()
                 .0
                 .iter()
-                .any(|v| usize::from(u16::from_be_bytes([v[0], v[1]]) & 32767) == index)
+                .any(|v| usize::from(u16::from_be_bytes([v[0], v[1]]) & topo::INDEX_MASK) == index)
     })
 }
 
@@ -124,7 +137,7 @@ fn record(nlri: &Nlri, attrs: &Value, seen: &str) -> Value {
         "routeKey":key(nlri),"pathId":nlri.path_id.unwrap_or(0),"labels":nlri.labels,"displayPrefix":display,
         "ip":network.map(|(ip,_)|ip),"mask":network.map(|(_,mask)|mask),
         "rd":nlri.rd.as_ref().map(topo::rd).as_deref().unwrap_or("0:0"),"rdRaw":nlri.rd.map(|v|format!("raw:{}",hex(&v))),
-        "rawNlri":raw,"routeType":nlri.route_type(),"nlriDetail":detail,"parseStatus":0,"lastSeenAt":seen
+        "rawNlri":raw,"routeType":nlri.route_type(),"nlriDetail":detail,"parseStatus":parse_status::OK,"lastSeenAt":seen
     }).as_object().unwrap().clone());
     for key in ["rd", "rdRaw", "ip", "mask", "dqpn", "dqpnBits", "routeType"] {
         if !detail[key].is_null() {
@@ -146,64 +159,97 @@ pub(crate) fn annotations(tlvs: &[Tlv], index: usize, marking: u16) -> Value {
     let mut status = None;
     let mut reason = None;
     let mut route_tlvs = Vec::new();
-    let embedded = if tlvs.iter().any(|t| t.kind == 7 && t.enterprise.is_none()) {
-        7
-    } else {
-        4
-    };
-    for item in tlvs
+    let embedded = if tlvs
         .iter()
-        .filter(|t| (t.kind != embedded || t.enterprise.is_some()) && applies(t, tlvs, index))
+        .any(|t| t.kind == tlv::BGP_MESSAGE && t.enterprise.is_none())
     {
-        if item.kind == marking && item.value.len() >= 4 {
-            let bits = u32::from_be_bytes(item.value[..4].try_into().unwrap());
+        tlv::BGP_MESSAGE
+    } else {
+        tlv::LEGACY_BGP_MESSAGE
+    };
+    let modern = embedded == tlv::BGP_MESSAGE;
+    let group_kind = if modern {
+        tlv::GROUP
+    } else {
+        tlv::LEGACY_GROUP
+    };
+    let vrf_type = if modern {
+        tlv::VRF_NAME
+    } else {
+        tlv::LEGACY_VRF_NAME
+    };
+    for item in tlvs.iter().filter(|t| {
+        (t.kind != embedded || t.enterprise.is_some()) && applies(t, tlvs, index, group_kind)
+    }) {
+        let mut tlv = topo::tlv_info(item);
+        if item.group || item.index.is_some_and(|v| v != COMMON_TLV_INDEX) {
+            tlv["appliedNlriIndex"] = json!(index);
+        }
+        if item.enterprise.is_some() {
+            tlv.as_object_mut().unwrap().remove("valueText");
+            route_tlvs.push(tlv);
+            continue;
+        }
+        if modern {
+            topo::common_fields(item, &mut tlv);
+        }
+        let vrf = item.kind == vrf_type && topo::is_table_name(item);
+        let path_marking = item.kind == marking
+            && !vrf
+            && (item.value.len() == PATH_STATUS_LEN
+                || item.value.len() == PATH_STATUS_LEN + PATH_REASON_LEN);
+        if path_marking {
+            let bits = u32::from_be_bytes(item.value[..PATH_STATUS_LEN].try_into().unwrap());
             status = Some(status.unwrap_or(0) | bits);
-            if item.value.len() >= 6 {
-                reason = Some(u16::from_be_bytes([item.value[4], item.value[5]]));
+            if let Some(value) = item.value[PATH_STATUS_LEN..].first_chunk::<PATH_REASON_LEN>() {
+                reason = Some(u16::from_be_bytes(*value));
             }
         }
-        let mut tlv = topo::tlv_info(item);
         let name = match (embedded, item.kind) {
-            (_, k) if k == marking => "Path Marking",
-            (7, 5) | (4, 3) => {
-                if let Some(text) = tlv["valueText"].as_str().filter(|s| !s.trim().is_empty()) {
+            _ if path_marking => "Path Marking",
+            (tlv::BGP_MESSAGE, tlv::VRF_NAME) | (tlv::LEGACY_BGP_MESSAGE, tlv::LEGACY_VRF_NAME) => {
+                if let Some(text) = tlv["valueText"]
+                    .as_str()
+                    .filter(|s| vrf && !s.trim().is_empty())
+                {
                     vrfs.push(text.trim().to_owned());
+                    tlv["value"] = json!(text);
                 }
                 "VRF/Table Name"
             }
-            (7, 1) => "Sequence Number",
-            (7, 2) => "Extended Flags",
-            (7, 3) => "Timestamp",
-            (7, 4) | (4, 2) => "Group",
-            (7, 6) | (4, 1) => "Stateless Parsing",
+            (tlv::BGP_MESSAGE, tlv::SEQUENCE_NUMBER) => "Sequence Number",
+            (tlv::BGP_MESSAGE, tlv::EXTENDED_FLAGS) => "Extended Flags",
+            (tlv::BGP_MESSAGE, tlv::TIMESTAMP) => "Timestamp",
+            (tlv::BGP_MESSAGE, tlv::GROUP) | (tlv::LEGACY_BGP_MESSAGE, tlv::LEGACY_GROUP) => {
+                "Group"
+            }
+            (tlv::BGP_MESSAGE, tlv::STATELESS_PARSING)
+            | (tlv::LEGACY_BGP_MESSAGE, tlv::LEGACY_STATELESS_PARSING) => "Stateless Parsing",
             _ => "Unknown",
         };
         tlv["name"] = json!(name);
         route_tlvs.push(tlv);
     }
     if let Some(bits) = status {
-        let labels = [
-            "Invalid",
-            "Best",
-            "Nonselected",
-            "Primary",
-            "Backup",
-            "Non-installed",
-            "Best-external",
-            "Add-Path",
-            "Filtered in inbound policy",
-            "Filtered in outbound policy",
-            "Stale",
-            "Suppressed",
-        ];
+        let labels = netnexus_bmp_codec::PATH_STATUS_NAMES;
         let names = labels
             .into_iter()
             .enumerate()
             .filter_map(|(i, label)| (bits & (1 << i) != 0).then_some(label))
             .collect::<Vec<_>>();
+        let unknown = bits & !((1u32 << labels.len()) - 1);
+        let mut text = names.join(", ");
+        if unknown != 0 {
+            if !text.is_empty() {
+                text.push_str(", ");
+            }
+            text.push_str(&format!("Unknown(0x{unknown:08x})"));
+        } else if text.is_empty() {
+            text.push_str("None");
+        }
         route["pathStatusNames"] = json!(names);
-        route["pathStatusText"] = json!(names.join(", "));
-        route["pathStatusUnknownBits"] = json!(bits & !4095);
+        route["pathStatusText"] = json!(text);
+        route["pathStatusUnknownBits"] = json!(unknown);
     }
     if !vrfs.is_empty() {
         vrfs.sort_unstable();
@@ -212,24 +258,7 @@ pub(crate) fn annotations(tlvs: &[Tlv], index: usize, marking: u16) -> Value {
     }
     route["pathStatus"] = json!(status);
     route["pathStatusReason"] = json!(reason);
-    const REASONS: [&str; 11] = [
-        "Invalid due to AS loop",
-        "Invalid due to unresolvable nexthop",
-        "Not preferred for local preference",
-        "Not preferred for AS Path Length",
-        "Not preferred for origin",
-        "Not preferred for MED",
-        "Not preferred for peer type",
-        "Not preferred for IGP cost",
-        "Not preferred for router ID",
-        "Not preferred for peer address",
-        "Not preferred for AIGP",
-    ];
-    let reason_text = reason.map(|code| {
-        code.checked_sub(1)
-            .and_then(|i| REASONS.get(usize::from(i)))
-            .map_or_else(|| format!("Unknown(0x{code:04x})"), |name| name.to_string())
-    });
+    let reason_text = reason.map(netnexus_bmp_codec::path_reason);
     route["pathStatusReasonText"] = json!(reason_text);
     route["pathStatusReasonName"] = json!(reason_text);
     route["routeTlvCount"] = json!(route_tlvs.len());
@@ -244,10 +273,15 @@ pub(crate) fn request(
     args: &[Value],
     emit: &Emit,
 ) -> Result<Value> {
+    // Peer requests carry explicit AF and RIB arguments after the owner.
+    // Instance requests encode both in the owner selector.
+    const OWNER: usize = 1;
+    const FAMILY: usize = OWNER + 1;
+    const RIB: usize = FAMILY + 1;
     let arg = |i: usize| args.get(i).unwrap_or(&Value::Null);
     let src = client["sourceId"].as_str().context("缺少源标识")?;
     let instance = method.contains("Instance");
-    let selector = arg(1);
+    let selector = arg(OWNER);
     let owner = selector["persistentOwnerKey"]
         .as_str()
         .or_else(|| selector["ownerKey"].as_str());
@@ -258,13 +292,19 @@ pub(crate) fn request(
     let af = if instance {
         number(&selector["addrFamilyType"])
     } else {
-        Some(number(arg(2)).context("无效的 AF")?)
+        Some(number(arg(FAMILY)).context("无效的 AF")?)
     };
     let rib = if instance {
-        0
+        rib_type::LOCAL
     } else {
-        number(arg(3))
-            .filter(|v| matches!(v, 1 | 2 | 4 | 5))
+        number(arg(RIB))
+            .and_then(|n| u8::try_from(n).ok())
+            .filter(|&v| {
+                matches!(
+                    v,
+                    rib_type::PRE_IN | rib_type::POST_IN | rib_type::PRE_OUT | rib_type::POST_OUT
+                )
+            })
             .context("无效的 RIB")?
     };
     // Always include the authenticated source. A supplied scope ID is only a further restriction.
@@ -273,13 +313,7 @@ pub(crate) fn request(
             "SELECT id,active,stale FROM scopes WHERE src=?1 AND rib=?2 AND (?3 IS NULL OR af=?3)
         AND (?4 IS NULL OR owner=?4) AND (?5 IS NULL OR id=?5)",
             params![src, rib, af, owner, scope],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, u64>(2)?,
-                ))
-            },
+            |r| <(String, u64, u64)>::try_from(r),
         )
         .optional()?;
     let Some((scope, active, stale)) = row else {
@@ -295,13 +329,21 @@ pub(crate) fn request(
         let deleted = crate::refresh::purge(&tx, &scope)?;
         crate::refresh::collect(&tx)?;
         tx.commit()?;
-        topo::changed(db, emit, client, &scope, 0, deleted)?;
+        tracing::info!(source = src, %scope, deleted, "BMP 已手动清理陈旧路由");
+        topo::changed(
+            db,
+            emit,
+            client,
+            &scope,
+            topo::route_update::DELETE,
+            deleted,
+        )?;
         invalidate(emit);
         return Ok(json!({"deleted":deleted}));
     }
-    let i = if instance { 2 } else { 4 };
+    let first_query_arg = if instance { OWNER + 1 } else { RIB + 1 };
     if method.ends_with("Detail") {
-        let key = arg(i)
+        let key = arg(first_query_arg)
             .as_str()
             .filter(|v| !v.is_empty())
             .context("缺少路由键")?;
@@ -311,10 +353,16 @@ pub(crate) fn request(
             .and_then(Vec::pop)
             .unwrap_or(Value::Null));
     }
+    let mut query = args.iter().skip(first_query_arg);
     let mut data = page(
         db,
-        &json!({"scopeId":scope,"page":arg(i),"pageSize":arg(i+1),
-        "routeState":arg(i+2).as_str().unwrap_or("active"),"prefixFilter":arg(i+3)}),
+        &json!({
+            "scopeId": scope,
+            "page": query.next(),
+            "pageSize": query.next(),
+            "routeState": query.next().and_then(Value::as_str).unwrap_or("active"),
+            "prefixFilter": query.next()
+        }),
     )?;
     data["summary"] = topo::summary(active, stale);
     Ok(data)
@@ -382,6 +430,7 @@ impl<'a> Filter<'a> {
             ("prefixLength", "r.mask"),
             ("rd", "r.rd"),
             ("prefixExact", "r.ip"),
+            ("qpDisplayPrefix", "r.prefix"),
         ] {
             if let Some(v) = value(name) {
                 sql.push_str(&format!(" AND {column}=?"));
@@ -404,9 +453,13 @@ impl<'a> Filter<'a> {
             values.push(starts.to_owned());
         }
         if let Some(cidrs) = query["prefixCidrs"].as_array().filter(|a| !a.is_empty()) {
-            ensure!(cidrs.len() <= 256, "前缀过多");
-            sql.push_str(" AND r.prefix IN (SELECT value FROM json_each(?))");
-            values.push(json!(cidrs).to_string());
+            ensure!(cidrs.len() <= MAX_CIDRS, "前缀过多");
+            // A QP display prefix also contains its DQPN. The covering
+            // lookup still needs the normalized IP and mask for those rows.
+            sql.push_str(&format!(" AND (r.prefix IN (SELECT value FROM json_each(?))
+                OR (r.scope IN (SELECT seq FROM scopes WHERE safi={}) AND r.ip||'/'||r.mask IN (SELECT value FROM json_each(?))))", netnexus_bgp_codec::safi::QP));
+            let prefixes = json!(cidrs).to_string();
+            values.extend([prefixes.clone(), prefixes]);
         }
         if let Some(text) = query["routeIdentityText"].as_str() {
             sql.push_str(
@@ -452,7 +505,7 @@ impl<'a> Filter<'a> {
                     self.scope_sql
                 ),
                 params_from_iter(&self.values[..self.scope_params]),
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| r.try_into(),
             )?;
         if sum == 0 {
             return Ok((
@@ -540,16 +593,19 @@ impl<'a> Decoder<'a> {
 
     fn row_data(&mut self, row: &Row<'_>) -> Result<Value> {
         let family = netnexus_bgp_codec::AddressFamily {
-            afi: row.get(12)?,
-            safi: row.get(13)?,
+            afi: row.get(column::AFI)?,
+            safi: row.get(column::SAFI)?,
         };
-        let flags: u8 = row.get(14)?;
-        let nlri =
-            netnexus_route_storage::decode(row.get_ref(0)?.as_blob()?, family, flags & 1 != 0)?;
-        let seen = chrono::DateTime::from_timestamp_millis(row.get(15)?)
+        let flags: u8 = row.get(column::FLAGS)?;
+        let nlri = netnexus_route_storage::decode(
+            row.get_ref(column::NLRI)?.as_blob()?,
+            family,
+            flags & route_flags::ADD_PATH != 0,
+        )?;
+        let seen = chrono::DateTime::from_timestamp_millis(row.get(column::SEEN)?)
             .context("无效的路由时间")?
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let attr = row.get(16)?;
+        let attr = row.get(column::ATTRIBUTES)?;
         if self
             .projected
             .as_ref()
@@ -564,42 +620,65 @@ impl<'a> Decoder<'a> {
         );
         let meta = self
             .annotations
-            .get(row.get(17)?)?
+            .get(row.get(column::ANNOTATIONS)?)?
             .as_object()
             .context("无效的路由注解")?;
         data.as_object_mut()
             .context("路由数据无效")?
             .extend(meta.clone());
-        if flags & 2 != 0 {
-            data["parseStatus"] = json!(1);
+        if flags & route_flags::INFERRED_ADD_PATH != 0 {
+            data["parseStatus"] = json!(parse_status::WARNING);
             data["parseWarnings"] = json!(["Add-Path inferred from Path Marking"]);
         }
-        let stale: Option<String> = row.get(1)?;
-        let is_stale: bool = row.get(18)?;
+        let stale: Option<String> = row.get(column::STALE_AT)?;
+        let is_stale: bool = row.get(column::IS_STALE)?;
         ensure!(is_stale == stale.is_some(), "路由代次与陈旧记录不一致");
-        let id = row.get::<_, i64>(3)?.to_string();
-        let src: String = row.get(4)?;
-        let owner: String = row.get(5)?;
-        let scope: String = row.get(6)?;
-        let rib: u8 = row.get(7)?;
-        let epoch: u64 = row.get(8)?;
+        let id = row.get::<_, i64>(column::ROUTE_ID)?.to_string();
+        let src: String = row.get(column::SOURCE)?;
+        let owner: String = row.get(column::OWNER)?;
+        let scope: String = row.get(column::SCOPE)?;
+        let rib: u8 = row.get(column::RIB)?;
+        let epoch: u64 = row.get(column::EPOCH)?;
         data["currentEpoch"] = json!(epoch);
         data["ribEpoch"] = json!(epoch);
-        data["eorEpoch"] = json!(row.get::<_, Option<u64>>(9)?);
-        data["scopeState"] = json!(row.get::<_, String>(10)?);
-        data["scopeStaleReason"] = json!(row.get::<_, Option<String>>(11)?);
+        data["eorEpoch"] = json!(row.get::<_, Option<u64>>(column::EOR_EPOCH)?);
+        data["scopeState"] = json!(row.get::<_, String>(column::SCOPE_STATE)?);
+        data["scopeStaleReason"] = json!(row.get::<_, Option<String>>(column::SCOPE_REASON)?);
         if is_stale {
             data["staleEpoch"] = json!(epoch);
         }
         data.as_object_mut().context("路由数据无效")?.extend(json!({
-        "routeState":if is_stale{"stale"}else{"active"},"staleAt":stale,"staleReason":row.get::<_,Option<String>>(2)?,
+        "routeState":if is_stale{"stale"}else{"active"},"staleAt":stale,"staleReason":row.get::<_,Option<String>>(column::STALE_REASON)?,
         "routeId":id,"persistentRouteId":id,"sourceId":src,"persistentSourceId":src,"ownerKey":owner,"persistentOwnerKey":owner,
-        "scopeId":scope,"persistentScopeId":scope,"ribType":topo::rib_value(rib),"scopeKind":if rib==0{"loc-rib"}else{"peer"}
+        "scopeId":scope,"persistentScopeId":scope,"ribType":topo::rib_value(rib),"scopeKind":if rib==topo::rib_type::LOCAL{"loc-rib"}else{"peer"}
     }).as_object().unwrap().clone());
         Ok(data)
     }
 }
 
+// Common projection used by every route view. Optional metadata follows it.
+mod column {
+    pub(super) const NLRI: usize = 0;
+    pub(super) const STALE_AT: usize = 1;
+    pub(super) const STALE_REASON: usize = 2;
+    pub(super) const ROUTE_ID: usize = 3;
+    pub(super) const SOURCE: usize = 4;
+    pub(super) const OWNER: usize = 5;
+    pub(super) const SCOPE: usize = 6;
+    pub(super) const RIB: usize = 7;
+    pub(super) const EPOCH: usize = 8;
+    pub(super) const EOR_EPOCH: usize = 9;
+    pub(super) const SCOPE_STATE: usize = 10;
+    pub(super) const SCOPE_REASON: usize = 11;
+    pub(super) const AFI: usize = 12;
+    pub(super) const SAFI: usize = 13;
+    pub(super) const FLAGS: usize = 14;
+    pub(super) const SEEN: usize = 15;
+    pub(super) const ATTRIBUTES: usize = 16;
+    pub(super) const ANNOTATIONS: usize = 17;
+    pub(super) const IS_STALE: usize = 18;
+    pub(super) const NEXT: usize = IS_STALE + 1;
+}
 const SELECT: &str = "SELECT r.nlri,h.staleAt,h.reason,r.id,s.src,s.owner,s.id,s.rib,
     e.epoch,e.eor,e.state,e.reason,s.afi,s.safi,r.flags,r.seen,r.attr,r.meta,r.generation<s.generation";
 const SCOPE_JOINS: &str = "JOIN epochs e ON e.scope=s.id JOIN clients c ON c.src=s.src";
@@ -618,6 +697,11 @@ pub(crate) fn page(db: &Connection, query: &Value) -> Result<Value> {
     read_page(db, query, View::Management)
 }
 
+pub(crate) mod public_column {
+    pub const SOURCE: usize = super::column::NEXT;
+    pub const PEER: usize = SOURCE + 1;
+    pub const CONNECTION: usize = PEER + 1;
+}
 const PUBLIC_METADATA: &str = ",
     json_object('localIp',json_extract(c.data,'$.localIp'),'localPort',json_extract(c.data,'$.localPort'),
                 'remoteIp',json_extract(c.data,'$.remoteIp'),'remotePort',json_extract(c.data,'$.remotePort'),
@@ -650,11 +734,15 @@ fn read_pages<C: std::borrow::Borrow<Connection>>(
     query: &Value,
     view: View,
 ) -> Result<Value> {
-    let p = number(&query["page"]).unwrap_or(1).clamp(1, 1_000_000_000);
+    let p = number(&query["page"]).unwrap_or(1).clamp(1, PAGE_LIMIT);
     let size = if matches!(view, View::Management) {
-        number(&query["pageSize"]).unwrap_or(25).clamp(1, 2000)
+        number(&query["pageSize"])
+            .unwrap_or(MANAGEMENT_PAGE_SIZE)
+            .clamp(1, MAX_MANAGEMENT_PAGE_SIZE)
     } else {
-        number(&query["pageSize"]).unwrap_or(20).clamp(1, 10_000)
+        number(&query["pageSize"])
+            .unwrap_or(DEFAULT_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE)
     };
     let mut filter = Filter::new(query)?;
     let persisted = matches!(view, View::Persisted);
@@ -770,13 +858,15 @@ fn read_pages<C: std::borrow::Borrow<Connection>>(
     Ok(page)
 }
 
+const CLIENT_DATA: usize = column::NEXT;
+const OWNER_DATA: usize = CLIENT_DATA + 1;
 const OBSERVATION: &str = ",c.data AS client_data,o.data AS owner_data FROM routes r
     JOIN scopes s ON s.seq=r.scope";
 
 fn observation(decoder: &mut Decoder<'_>, row: &Row<'_>) -> Result<(Value, Value, Value)> {
     let route = decoder.row_data(row)?;
-    let mut client: Value = serde_json::from_str(row.get_ref("client_data")?.as_str()?)?;
-    let mut peer: Value = serde_json::from_str(row.get_ref("owner_data")?.as_str()?)?;
+    let mut client: Value = serde_json::from_str(row.get_ref(CLIENT_DATA)?.as_str()?)?;
+    let mut peer: Value = serde_json::from_str(row.get_ref(OWNER_DATA)?.as_str()?)?;
     client
         .as_object_mut()
         .context("无效的客户端数据")?
@@ -832,7 +922,8 @@ pub(crate) fn scan_lens(
         let mut decoder = Decoder::new(&db)?;
         let mut detail = db.prepare(&sql)?;
         while let Some(row) = rows.next()? {
-            let key = (Reverse(row.get::<_, Option<u8>>(0)?), row.get::<_, i64>(1)?);
+            let (mask, id): (Option<u8>, i64) = row.try_into()?;
+            let key = (Reverse(mask), id);
             if selected.len() == limit {
                 truncated = true;
                 if selected.keys().next_back().is_some_and(|last| key >= *last) {
@@ -840,7 +931,7 @@ pub(crate) fn scan_lens(
                 }
                 selected.pop_last();
             }
-            let mut data = detail.query([key.1])?;
+            let mut data = detail.query([id])?;
             let row = data.next()?.context("路由快照缺少已选记录")?;
             selected.insert(key, observation(&mut decoder, row)?);
         }
@@ -856,8 +947,10 @@ pub(crate) fn scan_lens(
 pub(crate) fn scan_assurance(
     dbs: &[SourceFile],
     query: &Value,
+    select_client: impl Fn(&Value) -> bool,
     mut visit: impl FnMut(Value, Value, Value) -> Result<()>,
-) -> Result<()> {
+) -> Result<usize> {
+    let mut scanned = 0;
     let filter = Filter::new(query)?;
     let mut ordered = dbs.iter().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|file| &file.src);
@@ -871,6 +964,19 @@ pub(crate) fn scan_assurance(
     for file in ordered {
         let db = file.snapshot()?;
         let db = &db;
+        let Some(client) = crate::store::client(db, &json!({"sourceId":file.src}))? else {
+            continue;
+        };
+        if !select_client(&client) {
+            continue;
+        }
+        // Count the source before applying state or query filters. The counters
+        // and filtered rows belong to the very same SQLite read transaction.
+        scanned += db.query_row(
+            "SELECT COALESCE(SUM(active+stale),0) FROM scopes",
+            [],
+            |row| row.get::<_, usize>(0),
+        )?;
         let mut stmt = db.prepare(&sql)?;
         let mut rows = stmt.query(params_from_iter(&filter.values))?;
         let mut decoder = Decoder::new(db)?;
@@ -879,5 +985,5 @@ pub(crate) fn scan_assurance(
             visit(route, client, peer)?;
         }
     }
-    Ok(())
+    Ok(scanned)
 }

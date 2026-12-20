@@ -60,9 +60,10 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated, onUnmounted } from 'vue';
+    import { useService } from '../../platform/services';
+    import { ref, onDeactivated, onUnmounted } from 'vue';
     import { notify } from '../../utils/notify';
-    import EventBus from '../../utils/eventBus';
+    import { useListenerList } from '../../platform/listenerList';
     import {
         DEFAULT_VALUES,
         HWTACACS_EVENT_PAGE_ID,
@@ -71,9 +72,8 @@
     } from '../../const/hwtacacsConst';
 
     defineOptions({ name: 'HwtacacsRequestLog' });
-    const loading = ref(false);
+    const { api } = useService('hwtacacs');
     const clearLoading = ref(false);
-    const requestList = ref([]);
     const drawerOpen = ref(false);
     const drawerTitle = ref('');
     const selected = ref(null);
@@ -126,7 +126,7 @@
     };
     const loadHistoryLimit = async () => {
         try {
-            const result = await window.hwtacacsApi.getConfig();
+            const result = await api.getConfig();
             const limit = result.data?.maxHistory;
             if (result.status === 'success' && Number.isInteger(limit) && limit > 0) {
                 historyLimit.value = limit;
@@ -136,22 +136,10 @@
             // History can still be viewed when the config file is temporarily unavailable.
         }
     };
-    const loadList = async () => {
-        loading.value = true;
-        try {
-            const result = await window.hwtacacsApi.getRequestList();
-            if (result.status === 'success') requestList.value = (result.data || []).slice(0, historyLimit.value);
-            else notify.error(result.msg || '获取 HWTACACS+ 请求日志失败');
-        } catch (error) {
-            notify.error(`获取 HWTACACS+ 请求日志失败: ${error.message}`);
-        } finally {
-            loading.value = false;
-        }
-    };
     const clearHistory = async () => {
         clearLoading.value = true;
         try {
-            const result = await window.hwtacacsApi.clearRequestHistory();
+            const result = await api.clearRequestHistory();
             if (result.status === 'success') {
                 requestList.value = [];
                 closeDetail();
@@ -179,16 +167,22 @@
             closeDetail();
         }
     };
-    onActivated(async () => {
-        EventBus.on('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.REQUEST_LOG, handleEvent);
-        await Promise.all([loadHistoryLimit(), loadList()]);
-    });
-    const deactivate = () => {
-        EventBus.off('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.REQUEST_LOG);
-        closeDetail();
-    };
-    onDeactivated(deactivate);
-    onUnmounted(deactivate);
+    const {
+        rows: requestList,
+        loading,
+        refresh: loadList
+    } = useListenerList(
+        'hwtacacs',
+        HWTACACS_EVENT_PAGE_ID.REQUEST_LOG,
+        async () => {
+            const [, result] = await Promise.all([loadHistoryLimit(), api.getRequestList()]);
+            return result;
+        },
+        handleEvent,
+        '获取请求日志失败'
+    );
+    onDeactivated(closeDetail);
+    onUnmounted(closeDetail);
 </script>
 
 <style scoped>

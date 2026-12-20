@@ -1,5 +1,6 @@
 //! Linux UAPI from include/uapi/linux/tcp.h. Use the fixed layouts directly
 //! so building the service doesn't depend on new distro header packages.
+pub mod rotation;
 use crate::config::{Ao, Authentication, Profile};
 use anyhow::{ensure, Context, Result};
 use socket2::{Domain, Protocol, Socket};
@@ -12,6 +13,18 @@ use std::{
 use tokio::net::TcpStream;
 use zeroize::Zeroize;
 
+// Fixed Linux UAPI layouts. Validate independently of the Rust representation.
+const SOCKADDR_BYTES: usize = 128;
+const ALGORITHM_NAME_BYTES: usize = 64;
+const AO_COUNTERS: usize = 5;
+const MD5_STRUCT_BYTES: usize = 216;
+const MD5_KEY_OFFSET: usize = 136;
+const ADD_STRUCT_BYTES: usize = 288;
+const ADD_PREFIX_OFFSET: usize = 202;
+const ADD_KEY_OFFSET: usize = 208;
+const INFO_STRUCT_BYTES: usize = 48;
+const INFO_CURRENT_OFFSET: usize = 6;
+
 const TCP_MD5SIG_EXT: libc::c_int = 32;
 const TCP_MD5SIG_FLAG_PREFIX: u8 = 1;
 const TCP_AO_ADD_KEY: libc::c_int = 38;
@@ -22,7 +35,7 @@ const fn flag(bit: u32) -> u32 {
     if cfg!(target_endian = "little") {
         1 << bit
     } else {
-        1 << (31 - bit)
+        1 << (u32::BITS - 1 - bit)
     }
 }
 const CURRENT: u32 = flag(0);
@@ -31,17 +44,17 @@ const REQUIRED: u32 = flag(2);
 
 #[repr(C, align(8))]
 struct Md5 {
-    addr: [u8; 128],
+    addr: [u8; SOCKADDR_BYTES],
     flags: u8,
     prefix: u8,
     keylen: u16,
     ifindex: i32,
-    key: [u8; 80],
+    key: [u8; crate::MAX_KEY_BYTES],
 }
 #[repr(C, align(8))]
 struct Add {
-    addr: [u8; 128],
-    algorithm: [u8; 64],
+    addr: [u8; SOCKADDR_BYTES],
+    algorithm: [u8; ALGORITHM_NAME_BYTES],
     ifindex: i32,
     flags: u32,
     reserved: u16,
@@ -51,7 +64,7 @@ struct Add {
     maclen: u8,
     keyflags: u8,
     keylen: u8,
-    key: [u8; 80],
+    key: [u8; crate::MAX_KEY_BYTES],
 }
 #[derive(Default)]
 #[repr(C, align(8))]
@@ -60,33 +73,38 @@ struct Info {
     reserved: u16,
     current: u8,
     rnext: u8,
-    counters: [u64; 5],
+    counters: [u64; AO_COUNTERS],
 }
 
 const _: () = {
-    assert!(size_of::<Md5>() == 216 && offset_of!(Md5, key) == 136);
+    assert!(size_of::<Md5>() == MD5_STRUCT_BYTES && offset_of!(Md5, key) == MD5_KEY_OFFSET);
     assert!(
-        size_of::<Add>() == 288 && offset_of!(Add, prefix) == 202 && offset_of!(Add, key) == 208
+        size_of::<Add>() == ADD_STRUCT_BYTES
+            && offset_of!(Add, prefix) == ADD_PREFIX_OFFSET
+            && offset_of!(Add, key) == ADD_KEY_OFFSET
     );
-    assert!(size_of::<Info>() == 48 && offset_of!(Info, current) == 6);
-    assert!(size_of::<libc::sockaddr_storage>() == 128);
+    assert!(
+        size_of::<Info>() == INFO_STRUCT_BYTES && offset_of!(Info, current) == INFO_CURRENT_OFFSET
+    );
+    assert!(size_of::<libc::sockaddr_storage>() == SOCKADDR_BYTES);
 };
 
-fn address(addr: IpAddr) -> [u8; 128] {
-    let mut out = [0; 128];
+fn address(addr: IpAddr) -> [u8; SOCKADDR_BYTES] {
+    let mut out = [0; SOCKADDR_BYTES];
     let family = match addr {
         IpAddr::V4(ip) => {
             let i = offset_of!(libc::sockaddr_in, sin_addr);
-            out[i..i + 4].copy_from_slice(&ip.octets());
+            out[i..i + ip.octets().len()].copy_from_slice(&ip.octets());
             libc::AF_INET
         }
         IpAddr::V6(ip) => {
             let i = offset_of!(libc::sockaddr_in6, sin6_addr);
-            out[i..i + 16].copy_from_slice(&ip.octets());
+            out[i..i + ip.octets().len()].copy_from_slice(&ip.octets());
             libc::AF_INET6
         }
     };
-    out[..2].copy_from_slice(&(family as libc::sa_family_t).to_ne_bytes());
+    out[..size_of::<libc::sa_family_t>()]
+        .copy_from_slice(&(family as libc::sa_family_t).to_ne_bytes());
     out
 }
 
@@ -133,10 +151,10 @@ fn info(socket: &impl AsRawFd) -> Result<Info> {
     Ok(result)
 }
 
-fn add_ao(socket: &Socket, profile: &Profile<'_>, secret: &[u8], ao: &Ao) -> Result<()> {
+fn add_ao(socket: &impl AsRawFd, profile: &Profile<'_>, secret: &[u8], ao: &Ao) -> Result<()> {
     let mut cmd = Add {
         addr: address(profile.network),
-        algorithm: [0; 64],
+        algorithm: [0; ALGORITHM_NAME_BYTES],
         ifindex: 0,
         flags: 0,
         reserved: 0,
@@ -146,7 +164,7 @@ fn add_ao(socket: &Socket, profile: &Profile<'_>, secret: &[u8], ao: &Ao) -> Res
         maclen: ao.mac_length,
         keyflags: 0,
         keylen: secret.len() as u8,
-        key: [0; 80],
+        key: [0; crate::MAX_KEY_BYTES],
     };
     cmd.algorithm[..ao.algorithm.len()].copy_from_slice(ao.algorithm.as_bytes());
     cmd.key[..secret.len()].copy_from_slice(secret);
@@ -161,7 +179,7 @@ fn add_md5(socket: &Socket, profile: &Profile<'_>, secret: &[u8]) -> Result<()> 
         prefix: profile.prefix,
         keylen: secret.len() as u16,
         ifindex: 0,
-        key: [0; 80],
+        key: [0; crate::MAX_KEY_BYTES],
     };
     cmd.key[..secret.len()].copy_from_slice(secret);
     let rc = set(socket, TCP_MD5SIG_EXT, &cmd);
@@ -191,13 +209,18 @@ pub(super) fn configure(socket: &Socket, ipv6: bool, profiles: &[Profile<'_>]) -
         }
     }
     if require_ao {
-        let command = Info {
-            flags: REQUIRED,
-            ..Info::default()
-        };
-        set(socket, TCP_AO_INFO, &command).context("强制 TCP-AO 认证失败")?;
-        info(socket)?;
+        require_authentication(socket)?;
     }
+    Ok(())
+}
+
+fn require_authentication(socket: &Socket) -> Result<()> {
+    let command = Info {
+        flags: REQUIRED,
+        ..Info::default()
+    };
+    set(socket, TCP_AO_INFO, &command).context("强制 TCP-AO 认证失败")?;
+    info(socket)?;
     Ok(())
 }
 

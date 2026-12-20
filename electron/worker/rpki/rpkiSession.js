@@ -3,12 +3,36 @@ const RpkiConst = require('../../const/rpkiConst');
 const BgpConst = require('../../const/bgpConst');
 const { ipToBytes } = require('../../utils/ipUtils');
 
+const HEADER = { VERSION: 0, TYPE: 1, SESSION_OR_ERROR: 2, LENGTH: 4 };
+const SERIAL_BYTES = 4;
+const ASN_BYTES = 4;
+const SKI_BYTES = 20;
+const PREFIX_FIELDS_BYTES = 4; // flags, prefix length, maximum length, padding
+const LEGACY_ASPA_FIELDS_BYTES = 4; // flags, AFI flags, provider count
+const LEGACY_ASPA_AFI = { IPV4: 0, IPV6: 1 };
+const ERROR_LENGTH_BYTES = 4;
+const ERROR_DATA_OFFSET = RpkiConst.RPKI_HEADER_LENGTH + ERROR_LENGTH_BYTES;
+const SESSION_ID_COUNT = 1 << 16;
+const END_OF_DATA_INTERVALS = { REFRESH: 3600, RETRY: 600, EXPIRE: 7200 };
+const CLOSE_FALLBACK_MS = 1000;
+const MIN_RESET_SNAPSHOT_TIMEOUT_MS = 1000;
+const MAX_RESET_SNAPSHOT_TIMEOUT_MS = 10 * 60 * 1000;
 const ROA_WRITE_CHUNK_SIZE = 1024 * 1024;
 const DEFAULT_RESET_SNAPSHOT_TIMEOUT_MS = 120000;
 const MAX_RPKI_PDU_BYTES = 16 * 1024 * 1024;
 
 function yieldToIoLoop() {
     return new Promise(resolve => setImmediate(resolve));
+}
+
+// The third header field carries the session ID, an error code or reserved zero.
+function allocatePdu(version, type, length, headerField = 0) {
+    const buffer = Buffer.alloc(length);
+    buffer[HEADER.VERSION] = version;
+    buffer[HEADER.TYPE] = type;
+    buffer.writeUInt16BE(headerField, HEADER.SESSION_OR_ERROR);
+    buffer.writeUInt32BE(length, HEADER.LENGTH);
+    return buffer;
 }
 
 class RpkiSession {
@@ -96,10 +120,10 @@ class RpkiSession {
     }
 
     parseRpkiHeader(buffer) {
-        const version = buffer[0];
-        const type = buffer[1];
-        const reserved = buffer.readUInt16BE(2);
-        const length = buffer.readUInt32BE(4);
+        const version = buffer[HEADER.VERSION];
+        const type = buffer[HEADER.TYPE];
+        const reserved = buffer.readUInt16BE(HEADER.SESSION_OR_ERROR);
+        const length = buffer.readUInt32BE(HEADER.LENGTH);
         return { version, type, reserved, length };
     }
 
@@ -264,7 +288,7 @@ class RpkiSession {
                     socket.destroy();
                 }
                 finish();
-            }, 1000);
+            }, CLOSE_FALLBACK_MS);
             if (typeof fallbackTimer.unref === 'function') {
                 fallbackTimer.unref();
             }
@@ -294,7 +318,7 @@ class RpkiSession {
         if (!Number.isFinite(configured) || configured <= 0) {
             return DEFAULT_RESET_SNAPSHOT_TIMEOUT_MS;
         }
-        return Math.min(Math.max(Math.floor(configured), 1000), 10 * 60 * 1000);
+        return Math.min(Math.max(Math.floor(configured), MIN_RESET_SNAPSHOT_TIMEOUT_MS), MAX_RESET_SNAPSHOT_TIMEOUT_MS);
     }
 
     // 协商协议版本：取客户端请求版本与服务端最高配置版本的较小者
@@ -400,7 +424,7 @@ class RpkiSession {
             this.sendError(RpkiConst.RPKI_ERROR_CODE.UNEXPECTED_PROTOCOL_VERSION);
             return;
         }
-        const sessionId = message.readUInt16BE(2);
+        const sessionId = message.readUInt16BE(HEADER.SESSION_OR_ERROR);
         const serial = message.readUInt32BE(RpkiConst.RPKI_HEADER_LENGTH);
         const currentSerial = this.getCurrentSerial();
         logger.info(`Serial Query: sessionId=${sessionId}, serial=${serial}, currentSerial=${currentSerial}`);
@@ -423,12 +447,9 @@ class RpkiSession {
     }
 
     handleErrorReport(message) {
-        const errorCode = message.readUInt16BE(2);
+        const errorCode = message.readUInt16BE(HEADER.SESSION_OR_ERROR);
         const encapPduLength = message.readUInt32BE(RpkiConst.RPKI_HEADER_LENGTH);
-        const encapPdu = message.subarray(
-            RpkiConst.RPKI_HEADER_LENGTH + 4,
-            RpkiConst.RPKI_HEADER_LENGTH + 4 + encapPduLength
-        );
+        const encapPdu = message.subarray(ERROR_DATA_OFFSET, ERROR_DATA_OFFSET + encapPduLength);
         logger.error(
             `RPKI Error Report from client: Code ${errorCode}, Encapsulated PDU(hex): ${Buffer.from(encapPdu).toString('hex')}`
         );
@@ -526,17 +547,15 @@ class RpkiSession {
     }
 
     buildCacheResponsePdu() {
-        const buffer = Buffer.alloc(RpkiConst.RPKI_HEADER_LENGTH);
-
-        buffer[0] = this.protocolVersion;
-        buffer[1] = RpkiConst.RPKI_MSG_TYPE.CACHE_RESPONSE;
         if (this.sessionId === null) {
-            this.sessionId = Math.floor(Math.random() * 65536);
+            this.sessionId = Math.floor(Math.random() * SESSION_ID_COUNT);
         }
-        buffer.writeUInt16BE(this.sessionId, 2);
-        buffer.writeUInt32BE(RpkiConst.RPKI_HEADER_LENGTH, 4);
-
-        return buffer;
+        return allocatePdu(
+            this.protocolVersion,
+            RpkiConst.RPKI_MSG_TYPE.CACHE_RESPONSE,
+            RpkiConst.RPKI_HEADER_LENGTH,
+            this.sessionId
+        );
     }
 
     sendCacheResponse() {
@@ -553,15 +572,13 @@ class RpkiSession {
     }
 
     buildSerialNotifyPdu() {
-        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 4;
-        const buffer = Buffer.alloc(totalLen);
-
-        buffer[0] = this.protocolVersion;
-        buffer[1] = RpkiConst.RPKI_MSG_TYPE.SERIAL_NOTIFY;
-        buffer.writeUInt16BE(this.sessionId, 2);
-        buffer.writeUInt32BE(totalLen, 4);
+        const buffer = allocatePdu(
+            this.protocolVersion,
+            RpkiConst.RPKI_MSG_TYPE.SERIAL_NOTIFY,
+            RpkiConst.RPKI_HEADER_LENGTH + SERIAL_BYTES,
+            this.sessionId
+        );
         buffer.writeUInt32BE(this.getCurrentSerial(), RpkiConst.RPKI_HEADER_LENGTH);
-
         return buffer;
     }
 
@@ -573,17 +590,11 @@ class RpkiSession {
     }
 
     buildPrefixPdu(rpkiRoa, flags, isIpv6) {
-        const prefixLen = isIpv6 ? 16 : 4;
-        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 8 + prefixLen;
-        const buffer = Buffer.alloc(totalLen);
-        let position = 0;
-
-        buffer[position++] = this.protocolVersion;
-        buffer[position++] = isIpv6 ? RpkiConst.RPKI_MSG_TYPE.IPV6_PREFIX : RpkiConst.RPKI_MSG_TYPE.IPV4_PREFIX;
-        buffer.writeUInt16BE(0, position);
-        position += 2;
-        buffer.writeUInt32BE(totalLen, position);
-        position += 4;
+        const prefixLen = isIpv6 ? BgpConst.IPV6_HOST_BYTE_LEN : BgpConst.IP_HOST_BYTE_LEN;
+        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + PREFIX_FIELDS_BYTES + prefixLen + ASN_BYTES;
+        const type = isIpv6 ? RpkiConst.RPKI_MSG_TYPE.IPV6_PREFIX : RpkiConst.RPKI_MSG_TYPE.IPV4_PREFIX;
+        const buffer = allocatePdu(this.protocolVersion, type, totalLen);
+        let position = RpkiConst.RPKI_HEADER_LENGTH;
 
         buffer[position++] = flags;
         buffer[position++] = Number(rpkiRoa.mask);
@@ -630,26 +641,18 @@ class RpkiSession {
         }
         const skiBuf = Buffer.from(rpkiRouterKey.ski, 'hex');
         const spkiBuf = Buffer.from(rpkiRouterKey.spki, 'hex');
-        if (skiBuf.length !== 20) {
-            logger.error(`Router Key SKI must be 20 bytes, got ${skiBuf.length}`);
+        if (skiBuf.length !== SKI_BYTES) {
+            logger.error(`Router Key SKI must be ${SKI_BYTES} bytes, got ${skiBuf.length}`);
             return null;
         }
-        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 20 + 4 + spkiBuf.length;
-        const buffer = Buffer.alloc(totalLen);
-        let position = 0;
-
-        buffer[position++] = this.protocolVersion;
-        buffer[position++] = RpkiConst.RPKI_MSG_TYPE.ROUTER_KEY;
-        // RFC 8210 §5.10: header bytes 2-3 = Flags(1) + zero(1)
-        buffer[position++] = flags;
-        buffer[position++] = 0;
-        buffer.writeUInt32BE(totalLen, position);
-        position += 4;
-
+        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + SKI_BYTES + ASN_BYTES + spkiBuf.length;
+        const buffer = allocatePdu(this.protocolVersion, RpkiConst.RPKI_MSG_TYPE.ROUTER_KEY, totalLen);
+        // RFC 8210 §5.10: header bytes 2-3 = Flags(1) + zero(1).
+        buffer[HEADER.SESSION_OR_ERROR] = flags;
+        let position = RpkiConst.RPKI_HEADER_LENGTH;
         skiBuf.copy(buffer, position);
-        position += 20;
-        buffer.writeUInt32BE(parseInt(rpkiRouterKey.asn, 10), position);
-        position += 4;
+        position += SKI_BYTES;
+        position = buffer.writeUInt32BE(parseInt(rpkiRouterKey.asn, 10), position);
         spkiBuf.copy(buffer, position);
 
         return buffer;
@@ -683,38 +686,28 @@ class RpkiSession {
         const legacyAfiFlags = [];
 
         if ((afiFlags & RpkiConst.RPKI_ASPA_AFI_FLAGS.IPV4) !== 0) {
-            legacyAfiFlags.push(0);
+            legacyAfiFlags.push(LEGACY_ASPA_AFI.IPV4);
         }
         if ((afiFlags & RpkiConst.RPKI_ASPA_AFI_FLAGS.IPV6) !== 0) {
-            legacyAfiFlags.push(1);
+            legacyAfiFlags.push(LEGACY_ASPA_AFI.IPV6);
         }
 
-        return legacyAfiFlags.length > 0 ? legacyAfiFlags : [0];
+        return legacyAfiFlags.length > 0 ? legacyAfiFlags : [LEGACY_ASPA_AFI.IPV4];
     }
 
     buildAspaLegacyPdu(rpkiAspa, flags, legacyAfiFlags) {
         const isWithdrawal = flags === RpkiConst.RPKI_FLAGS.WITHDRAWAL;
         const providerCount = isWithdrawal ? 0 : rpkiAspa.providerAsns.length;
-        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 8 + 4 * providerCount;
-        const buffer = Buffer.alloc(totalLen);
-        let position = 0;
-
-        buffer[position++] = this.protocolVersion;
-        buffer[position++] = RpkiConst.RPKI_MSG_TYPE.ASPA;
-        buffer.writeUInt16BE(0, position);
-        position += 2;
-        buffer.writeUInt32BE(totalLen, position);
-        position += 4;
+        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + LEGACY_ASPA_FIELDS_BYTES + ASN_BYTES * (1 + providerCount);
+        const buffer = allocatePdu(this.protocolVersion, RpkiConst.RPKI_MSG_TYPE.ASPA, totalLen);
+        let position = RpkiConst.RPKI_HEADER_LENGTH;
         buffer[position++] = flags;
         buffer[position++] = legacyAfiFlags;
-        buffer.writeUInt16BE(providerCount, position);
-        position += 2;
-        buffer.writeUInt32BE(parseInt(rpkiAspa.customerAsn, 10), position);
-        position += 4;
+        position = buffer.writeUInt16BE(providerCount, position);
+        position = buffer.writeUInt32BE(parseInt(rpkiAspa.customerAsn, 10), position);
 
         for (let i = 0; i < providerCount; i++) {
-            buffer.writeUInt32BE(parseInt(rpkiAspa.providerAsns[i], 10), position);
-            position += 4;
+            position = buffer.writeUInt32BE(parseInt(rpkiAspa.providerAsns[i], 10), position);
         }
 
         return buffer;
@@ -739,23 +732,14 @@ class RpkiSession {
 
         const isWithdrawal = flags === RpkiConst.RPKI_FLAGS.WITHDRAWAL;
         const pduProviderCount = isWithdrawal ? 0 : providerCount;
-        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 4 + 4 * pduProviderCount;
-        const buffer = Buffer.alloc(totalLen);
-        let position = 0;
-
-        buffer[position++] = this.protocolVersion;
-        buffer[position++] = RpkiConst.RPKI_MSG_TYPE.ASPA;
-        buffer[position++] = flags;
-        // byte 3 is zero in the latest ASPA PDU format.
-        buffer[position++] = 0;
-        buffer.writeUInt32BE(totalLen, position);
-        position += 4;
-
-        buffer.writeUInt32BE(parseInt(rpkiAspa.customerAsn, 10), position);
-        position += 4;
+        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + ASN_BYTES * (1 + pduProviderCount);
+        const buffer = allocatePdu(this.protocolVersion, RpkiConst.RPKI_MSG_TYPE.ASPA, totalLen);
+        // The current ASPA format uses the first reserved byte for flags, the second stays zero.
+        buffer[HEADER.SESSION_OR_ERROR] = flags;
+        let position = RpkiConst.RPKI_HEADER_LENGTH;
+        position = buffer.writeUInt32BE(parseInt(rpkiAspa.customerAsn, 10), position);
         for (let i = 0; i < pduProviderCount; i++) {
-            buffer.writeUInt32BE(parseInt(rpkiAspa.providerAsns[i], 10), position);
-            position += 4;
+            position = buffer.writeUInt32BE(parseInt(rpkiAspa.providerAsns[i], 10), position);
         }
 
         return [buffer];
@@ -870,36 +854,18 @@ class RpkiSession {
 
     buildEndOfDataPdu(serial = this.getCurrentSerial()) {
         const endOfDataSerial = this.normalizeSerial(serial, this.getCurrentSerial());
-        if (this.protocolVersion >= RpkiConst.RPKI_PROTOCOL_VERSION.V1) {
-            // RFC 8210 §5.8: Header(8, sessionID in bytes 2-3) + Serial(4) + Refresh(4) + Retry(4) + Expire(4)
-            // Total = 24
-            const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 16;
-            const buffer = Buffer.alloc(totalLen);
-
-            buffer[0] = this.protocolVersion;
-            buffer[1] = RpkiConst.RPKI_MSG_TYPE.END_OF_DATA;
-            buffer.writeUInt16BE(this.sessionId, 2);
-            buffer.writeUInt32BE(totalLen, 4);
-
-            buffer.writeUInt32BE(endOfDataSerial, RpkiConst.RPKI_HEADER_LENGTH); // Serial Number
-            buffer.writeUInt32BE(3600, RpkiConst.RPKI_HEADER_LENGTH + 4); // Refresh
-            buffer.writeUInt32BE(600, RpkiConst.RPKI_HEADER_LENGTH + 8); // Retry
-            buffer.writeUInt32BE(7200, RpkiConst.RPKI_HEADER_LENGTH + 12); // Expire
-
-            return buffer;
-        } else {
-            // RFC 6810 §5.8: Header(8, sessionID in bytes 2-3) + Serial(4). Total = 12
-            const totalLen = RpkiConst.RPKI_HEADER_LENGTH + 4;
-            const buffer = Buffer.alloc(totalLen);
-
-            buffer[0] = this.protocolVersion;
-            buffer[1] = RpkiConst.RPKI_MSG_TYPE.END_OF_DATA;
-            buffer.writeUInt16BE(this.sessionId, 2);
-            buffer.writeUInt32BE(totalLen, 4);
-            buffer.writeUInt32BE(endOfDataSerial, RpkiConst.RPKI_HEADER_LENGTH); // Serial Number
-
-            return buffer;
+        // RFC 6810 carries only the serial. RFC 8210 adds three 32-bit timers in seconds.
+        const withIntervals = this.protocolVersion >= RpkiConst.RPKI_PROTOCOL_VERSION.V1;
+        const intervalBytes = withIntervals ? 3 * Uint32Array.BYTES_PER_ELEMENT : 0;
+        const totalLen = RpkiConst.RPKI_HEADER_LENGTH + SERIAL_BYTES + intervalBytes;
+        const buffer = allocatePdu(this.protocolVersion, RpkiConst.RPKI_MSG_TYPE.END_OF_DATA, totalLen, this.sessionId);
+        let position = buffer.writeUInt32BE(endOfDataSerial, RpkiConst.RPKI_HEADER_LENGTH);
+        if (withIntervals) {
+            position = buffer.writeUInt32BE(END_OF_DATA_INTERVALS.REFRESH, position);
+            position = buffer.writeUInt32BE(END_OF_DATA_INTERVALS.RETRY, position);
+            buffer.writeUInt32BE(END_OF_DATA_INTERVALS.EXPIRE, position);
         }
+        return buffer;
     }
 
     sendEndOfData(serial = this.getCurrentSerial()) {
@@ -907,27 +873,15 @@ class RpkiSession {
     }
 
     sendCacheReset() {
-        const buffer = Buffer.alloc(RpkiConst.RPKI_HEADER_LENGTH);
-
-        buffer[0] = this.protocolVersion;
-        buffer[1] = RpkiConst.RPKI_MSG_TYPE.CACHE_RESET;
-        buffer.writeUInt16BE(0, 2);
-        buffer.writeUInt32BE(RpkiConst.RPKI_HEADER_LENGTH, 4);
-
-        this.sendMessage(buffer);
+        this.sendMessage(
+            allocatePdu(this.protocolVersion, RpkiConst.RPKI_MSG_TYPE.CACHE_RESET, RpkiConst.RPKI_HEADER_LENGTH)
+        );
     }
 
     buildErrorReportPdu(errorCode, protocolVersion = this.protocolVersion) {
-        const buffer = Buffer.alloc(RpkiConst.RPKI_HEADER_LENGTH + 8);
-
-        buffer[0] = protocolVersion;
-        buffer[1] = RpkiConst.RPKI_MSG_TYPE.ERROR_REPORT;
-        buffer.writeUInt16BE(errorCode, 2);
-        buffer.writeUInt32BE(RpkiConst.RPKI_HEADER_LENGTH + 8, 4);
-        buffer.writeUInt32BE(0, RpkiConst.RPKI_HEADER_LENGTH); // Encapsulated PDU length = 0
-        buffer.writeUInt32BE(0, RpkiConst.RPKI_HEADER_LENGTH + 4); // Error text length = 0
-
-        return buffer;
+        // Both the encapsulated PDU length and the error text length are zero.
+        const totalLen = ERROR_DATA_OFFSET + ERROR_LENGTH_BYTES;
+        return allocatePdu(protocolVersion, RpkiConst.RPKI_MSG_TYPE.ERROR_REPORT, totalLen, errorCode);
     }
 
     // Error Report PDU: Header + ErrorCode(2 in reserved) + Length(4) + EncapPduLen(4) + EncapPdu + ErrTextLen(4) + ErrText

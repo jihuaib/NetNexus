@@ -2,6 +2,13 @@ const logger = require('../../log/logger');
 const path = require('path');
 const fs = require('fs');
 const FtpConst = require('../../const/ftpConst');
+const REPLY = require('./ftpReplies');
+const DATA_CONNECTION_TIMEOUT_MS = 10000;
+const EPHEMERAL_PORT = 0;
+const PORT_OCTET_RADIX = 256;
+const IPV4_OCTETS = 4;
+const PORT_FIELDS = IPV4_OCTETS + 2;
+
 class FtpSession {
     constructor(messageHandler, ftpWorker) {
         this.socket = null;
@@ -51,7 +58,7 @@ class FtpSession {
             this.handleCommand(cmd, args);
         } catch (err) {
             logger.error(`Error processing message:`, err);
-            this.sendMsg(Buffer.from('500 Error processing command'));
+            this.sendMsg(Buffer.from(`${REPLY.COMMAND_ERROR} Error processing command`));
         }
     }
 
@@ -82,13 +89,13 @@ class FtpSession {
             // Check authentication except for USER, PASS, SYST, FEAT, QUIT
             const noAuthRequired = ['USER', 'PASS', 'SYST', 'FEAT', 'QUIT', 'NOOP', 'OPTS'];
             if (!this.authenticated && !noAuthRequired.includes(cmd)) {
-                this.sendMsg(Buffer.from('530 Not logged in'));
+                this.sendMsg(Buffer.from(`${REPLY.NOT_LOGGED_IN} Not logged in`));
                 return;
             }
 
             handlers[cmd](args);
         } else {
-            this.sendMsg(Buffer.from(`502 Command '${cmd}' not implemented`));
+            this.sendMsg(Buffer.from(`${REPLY.NOT_IMPLEMENTED} Command '${cmd}' not implemented`));
         }
     }
 
@@ -96,9 +103,9 @@ class FtpSession {
         const userConfig = this.ftpWorker.userConfig;
         if (userConfig.username === username) {
             this.username = username;
-            this.sendMsg(Buffer.from('331 Username OK, password required'));
+            this.sendMsg(Buffer.from(`${REPLY.PASSWORD_REQUIRED} Username OK, password required`));
         } else {
-            this.sendMsg(Buffer.from('530 Authentication failed'));
+            this.sendMsg(Buffer.from(`${REPLY.NOT_LOGGED_IN} Authentication failed`));
         }
     }
 
@@ -108,7 +115,7 @@ class FtpSession {
         if (userConfig.username === this.username && userConfig.password === password) {
             this.authenticated = true;
             this.currentDir = '/';
-            this.sendMsg(Buffer.from('230 User logged in, proceed'));
+            this.sendMsg(Buffer.from(`${REPLY.LOGGED_IN} User logged in, proceed`));
 
             this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.AUTHENTICATION, {
                 success: true,
@@ -116,7 +123,7 @@ class FtpSession {
                 clientInfo: this.getClientInfo()
             });
         } else {
-            this.sendMsg(Buffer.from('530 Authentication failed'));
+            this.sendMsg(Buffer.from(`${REPLY.NOT_LOGGED_IN} Authentication failed`));
 
             this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.AUTHENTICATION, {
                 success: false,
@@ -127,22 +134,22 @@ class FtpSession {
     }
 
     handleSyst() {
-        this.sendMsg(Buffer.from('215 UNIX Type: L8'));
+        this.sendMsg(Buffer.from(`${REPLY.SYSTEM_TYPE} UNIX Type: L8`));
     }
 
     handlePwd() {
-        this.sendMsg(Buffer.from(`257 "${this.currentDir}" is the current directory`));
+        this.sendMsg(Buffer.from(`${REPLY.PATHNAME} "${this.currentDir}" is the current directory`));
     }
 
     handleType(type) {
         if (type === 'A') {
             this.transferType = 'ascii';
-            this.sendMsg(Buffer.from('200 Type set to ASCII'));
+            this.sendMsg(Buffer.from(`${REPLY.COMMAND_OK} Type set to ASCII`));
         } else if (type === 'I') {
             this.transferType = 'binary';
-            this.sendMsg(Buffer.from('200 Type set to binary'));
+            this.sendMsg(Buffer.from(`${REPLY.COMMAND_OK} Type set to binary`));
         } else {
-            this.sendMsg(Buffer.from('504 Type not implemented'));
+            this.sendMsg(Buffer.from(`${REPLY.UNSUPPORTED_ARGUMENT} Type not implemented`));
         }
     }
 
@@ -163,23 +170,23 @@ class FtpSession {
         });
 
         // Listen on random port
-        this.passiveServer.listen(0, '0.0.0.0', () => {
+        this.passiveServer.listen(EPHEMERAL_PORT, '0.0.0.0', () => {
             const port = this.passiveServer.address().port;
             const ip = this.localIp.split('.').map(Number);
 
             // Calculate the port bytes (p1 * 256 + p2 = port)
-            const p1 = Math.floor(port / 256);
-            const p2 = port % 256;
+            const p1 = Math.floor(port / PORT_OCTET_RADIX);
+            const p2 = port % PORT_OCTET_RADIX;
 
             // Send PASV response with IP and port information
             // Format: 227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)
             if (this.localIp.includes(':')) {
                 // IPv6 - use the server's actual IPv4 address if available
                 // This is a simplified implementation, in a real app you'd detect the actual IPv4
-                const response = `227 Entering Passive Mode (127,0,0,1,${p1},${p2})`;
+                const response = `${REPLY.PASSIVE_MODE} Entering Passive Mode (127,0,0,1,${p1},${p2})`;
                 this.sendMsg(Buffer.from(response));
             } else {
-                const response = `227 Entering Passive Mode (${ip.join(',')},${p1},${p2})`;
+                const response = `${REPLY.PASSIVE_MODE} Entering Passive Mode (${ip.join(',')},${p1},${p2})`;
                 this.sendMsg(Buffer.from(response));
             }
 
@@ -188,23 +195,23 @@ class FtpSession {
 
         this.passiveServer.on('error', err => {
             logger.error(`Passive server error: ${err.message}`);
-            this.sendMsg(Buffer.from('425 Cannot open passive connection'));
+            this.sendMsg(Buffer.from(`${REPLY.CANNOT_OPEN_DATA} Cannot open passive connection`));
         });
     }
 
     handlePort(args) {
         const parts = args.split(',');
-        if (parts.length !== 6) {
-            this.sendMsg(Buffer.from('501 Invalid PORT command'));
+        if (parts.length !== PORT_FIELDS) {
+            this.sendMsg(Buffer.from(`${REPLY.INVALID_ARGUMENT} Invalid PORT command`));
             return;
         }
 
         // Parse IP and port
-        this.dataHost = parts.slice(0, 4).join('.');
-        this.dataPort = parseInt(parts[4], 10) * 256 + parseInt(parts[5], 10);
+        this.dataHost = parts.slice(0, IPV4_OCTETS).join('.');
+        this.dataPort = parseInt(parts[IPV4_OCTETS], 10) * PORT_OCTET_RADIX + parseInt(parts[IPV4_OCTETS + 1], 10);
 
         this.passive = false;
-        this.sendMsg(Buffer.from('200 PORT command successful'));
+        this.sendMsg(Buffer.from(`${REPLY.COMMAND_OK} PORT command successful`));
     }
 
     createDataConnection() {
@@ -215,7 +222,7 @@ class FtpSession {
                     // Wait for client to connect
                     const timeout = setTimeout(() => {
                         reject(new Error('Timeout waiting for data connection'));
-                    }, 10000);
+                    }, DATA_CONNECTION_TIMEOUT_MS);
 
                     this.passiveServer.once('connection', socket => {
                         clearTimeout(timeout);
@@ -264,11 +271,11 @@ class FtpSession {
 
         fs.access(fullPath, fs.constants.R_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 Directory not accessible'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Directory not accessible`));
                 return;
             }
 
-            this.sendMsg(Buffer.from('150 Opening ASCII mode data connection for file list'));
+            this.sendMsg(Buffer.from(`${REPLY.OPENING_DATA} Opening ASCII mode data connection for file list`));
 
             // Send directory listing event
             this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.DIRECTORY_LISTING, {
@@ -281,7 +288,7 @@ class FtpSession {
                     fs.readdir(fullPath, (err, files) => {
                         if (err) {
                             socket.end();
-                            this.sendMsg(Buffer.from('550 Failed to list directory'));
+                            this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to list directory`));
                             return;
                         }
 
@@ -291,7 +298,7 @@ class FtpSession {
                             if (index >= files.length) {
                                 // All files processed
                                 socket.end(fileList.join('\r\n') + '\r\n');
-                                this.sendMsg(Buffer.from('226 Transfer complete'));
+                                this.sendMsg(Buffer.from(`${REPLY.TRANSFER_COMPLETE} Transfer complete`));
                                 this.closeDataConnection();
                                 return;
                             }
@@ -322,7 +329,7 @@ class FtpSession {
                 })
                 .catch(err => {
                     logger.error(`Data connection error: ${err.message}`);
-                    this.sendMsg(Buffer.from('425 Cannot open data connection'));
+                    this.sendMsg(Buffer.from(`${REPLY.CANNOT_OPEN_DATA} Cannot open data connection`));
                 });
         });
     }
@@ -361,18 +368,18 @@ class FtpSession {
 
         fs.access(fullPath, fs.constants.R_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 Directory not accessible'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Directory not accessible`));
                 return;
             }
 
             fs.stat(fullPath, (err, stats) => {
                 if (err || !stats.isDirectory()) {
-                    this.sendMsg(Buffer.from('550 Not a directory'));
+                    this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Not a directory`));
                     return;
                 }
 
                 this.currentDir = newDir;
-                this.sendMsg(Buffer.from('250 Directory changed to ' + newDir));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_ACTION_OK} Directory changed to ` + newDir));
             });
         });
     }
@@ -387,19 +394,19 @@ class FtpSession {
 
         fs.access(fullPath, fs.constants.R_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 File not accessible'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} File not accessible`));
                 return;
             }
 
             fs.stat(fullPath, (err, stats) => {
                 if (err || !stats.isFile()) {
-                    this.sendMsg(Buffer.from('550 Not a regular file'));
+                    this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Not a regular file`));
                     return;
                 }
 
                 this.sendMsg(
                     Buffer.from(
-                        `150 Opening ${this.transferType} mode data connection for ${filePath} (${stats.size} bytes)`
+                        `${REPLY.OPENING_DATA} Opening ${this.transferType} mode data connection for ${filePath} (${stats.size} bytes)`
                     )
                 );
 
@@ -418,7 +425,7 @@ class FtpSession {
                         stream.on('error', err => {
                             logger.error(`File read error: ${err.message}`);
                             socket.end();
-                            this.sendMsg(Buffer.from('550 Failed to read file'));
+                            this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to read file`));
 
                             // Send file transfer error event
                             this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.FILE_TRANSFER_ERROR, {
@@ -432,7 +439,7 @@ class FtpSession {
                         stream.pipe(socket);
 
                         socket.on('close', () => {
-                            this.sendMsg(Buffer.from('226 Transfer complete'));
+                            this.sendMsg(Buffer.from(`${REPLY.TRANSFER_COMPLETE} Transfer complete`));
                             this.closeDataConnection();
 
                             // Send file transfer complete event
@@ -446,7 +453,7 @@ class FtpSession {
                     })
                     .catch(err => {
                         logger.error(`Data connection error: ${err.message}`);
-                        this.sendMsg(Buffer.from('425 Cannot open data connection'));
+                        this.sendMsg(Buffer.from(`${REPLY.CANNOT_OPEN_DATA} Cannot open data connection`));
 
                         // Send file transfer error event
                         this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.FILE_TRANSFER_ERROR, {
@@ -468,11 +475,13 @@ class FtpSession {
         // Ensure directory exists
         fs.access(dirPath, fs.constants.W_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 Directory not writable'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Directory not writable`));
                 return;
             }
 
-            this.sendMsg(Buffer.from(`150 Opening ${this.transferType} mode data connection for ${filePath}`));
+            this.sendMsg(
+                Buffer.from(`${REPLY.OPENING_DATA} Opening ${this.transferType} mode data connection for ${filePath}`)
+            );
 
             this.createDataConnection()
                 .then(socket => {
@@ -481,19 +490,19 @@ class FtpSession {
                     stream.on('error', err => {
                         logger.error(`File write error: ${err.message}`);
                         socket.end();
-                        this.sendMsg(Buffer.from('550 Failed to write file'));
+                        this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to write file`));
                     });
 
                     socket.pipe(stream);
 
                     socket.on('close', () => {
-                        this.sendMsg(Buffer.from('226 Transfer complete'));
+                        this.sendMsg(Buffer.from(`${REPLY.TRANSFER_COMPLETE} Transfer complete`));
                         this.closeDataConnection();
                     });
                 })
                 .catch(err => {
                     logger.error(`Data connection error: ${err.message}`);
-                    this.sendMsg(Buffer.from('425 Cannot open data connection'));
+                    this.sendMsg(Buffer.from(`${REPLY.CANNOT_OPEN_DATA} Cannot open data connection`));
                 });
         });
     }
@@ -504,17 +513,17 @@ class FtpSession {
 
         fs.access(fullPath, fs.constants.W_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 File not accessible'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} File not accessible`));
                 return;
             }
 
             fs.unlink(fullPath, err => {
                 if (err) {
-                    this.sendMsg(Buffer.from('550 Failed to delete file'));
+                    this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to delete file`));
                     return;
                 }
 
-                this.sendMsg(Buffer.from('250 File deleted'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_ACTION_OK} File deleted`));
             });
         });
     }
@@ -525,17 +534,17 @@ class FtpSession {
 
         fs.access(fullPath, fs.constants.W_OK, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 Directory not accessible'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Directory not accessible`));
                 return;
             }
 
             fs.rmdir(fullPath, err => {
                 if (err) {
-                    this.sendMsg(Buffer.from('550 Failed to remove directory'));
+                    this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to remove directory`));
                     return;
                 }
 
-                this.sendMsg(Buffer.from('250 Directory removed'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_ACTION_OK} Directory removed`));
             });
         });
     }
@@ -546,39 +555,39 @@ class FtpSession {
 
         fs.mkdir(fullPath, err => {
             if (err) {
-                this.sendMsg(Buffer.from('550 Failed to create directory'));
+                this.sendMsg(Buffer.from(`${REPLY.FILE_UNAVAILABLE} Failed to create directory`));
                 return;
             }
 
-            this.sendMsg(Buffer.from(`257 "${dirPath}" created`));
+            this.sendMsg(Buffer.from(`${REPLY.PATHNAME} "${dirPath}" created`));
         });
     }
 
     handleFeat() {
         // List supported features
-        this.sendMsg(Buffer.from('211-Features:'));
+        this.sendMsg(Buffer.from(`${REPLY.FEATURES}-Features:`));
         this.sendMsg(Buffer.from(' UTF8'));
         this.sendMsg(Buffer.from(' SIZE'));
         this.sendMsg(Buffer.from(' PASV'));
         this.sendMsg(Buffer.from(' TYPE A;I'));
-        this.sendMsg(Buffer.from('211 End'));
+        this.sendMsg(Buffer.from(`${REPLY.FEATURES} End`));
     }
 
     handleOpts(args) {
         const parts = args.split(' ');
         if (parts[0].toUpperCase() === 'UTF8') {
-            this.sendMsg(Buffer.from('200 UTF8 set to ON'));
+            this.sendMsg(Buffer.from(`${REPLY.COMMAND_OK} UTF8 set to ON`));
         } else {
-            this.sendMsg(Buffer.from('501 Option not supported'));
+            this.sendMsg(Buffer.from(`${REPLY.INVALID_ARGUMENT} Option not supported`));
         }
     }
 
     handleNoop() {
-        this.sendMsg(Buffer.from('200 NOOP command successful'));
+        this.sendMsg(Buffer.from(`${REPLY.COMMAND_OK} NOOP command successful`));
     }
 
     handleQuit() {
-        this.sendMsg(Buffer.from('221 Goodbye'));
+        this.sendMsg(Buffer.from(`${REPLY.GOODBYE} Goodbye`));
         this.closeSession();
     }
 

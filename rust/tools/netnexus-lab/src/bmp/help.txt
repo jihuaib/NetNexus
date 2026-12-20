@@ -1,0 +1,13 @@
+Usage: npm run mock:bmp -- [options]
+
+Options:
+  --host <ip>        BMP server host, default 127.0.0.1
+  --port <port>      BMP server port, default 1790
+  --routes <count>   IPv4 route count, default 25
+  --interval <ms>    Delay between message batches, default 30
+  --scenario <name>  Scenario: full or non-ip-lifecycle, default full
+  --once             Send data once and close the TCP connection
+  --dump-packets     Print each sent BMP packet as copyable hex bytes, default on
+  --no-dump-packets  Do not print packet hex bytes
+  -h, --help         Show this help
+

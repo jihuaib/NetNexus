@@ -1,4 +1,6 @@
 //! Bounded reads for nested network messages. Failed reads leave the input untouched.
+pub mod network;
+
 use std::io::{ErrorKind, Result};
 
 pub fn take<'a>(input: &mut &'a [u8], len: usize) -> Result<&'a [u8]> {

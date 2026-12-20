@@ -1,7 +1,10 @@
 use crate::{attributes, Node};
 use anyhow::Result;
 use netnexus_bgp_codec::{
-    self as wire, AddressFamily, Context, Message, NlriDetail, Open, UpdateSections, HEADER_LEN,
+    self as wire, afi, capability, mpls, mvpn, open_field as open_offset, safi,
+    unreachability as report, AddressFamily, Context, Message, NlriDetail, Open, UpdateSections,
+    AFI_LEN, AFI_SAFI_LEN, CAPABILITY_HEADER_LEN, HEADER_LEN, IPV4_LEN, IPV6_LEN, RD_LEN,
+    SECTION_LENGTH_WIDTH, SR_POLICY_ENDPOINT,
 };
 use netnexus_wire::{number, take};
 
@@ -13,7 +16,7 @@ pub(super) fn message(
     marked: bool,
 ) -> Result<()> {
     // The caller has already checked the frame length and marker.
-    let kind = frame[18];
+    let kind = frame[wire::TYPE_OFFSET];
     let name = [
         "",
         "OPEN",
@@ -23,32 +26,47 @@ pub(super) fn message(
         "ROUTE_REFRESH",
     ][usize::from(kind)];
     let node = tree.add("BGP Packet", start, frame.len(), "")?;
-    node.add("Marker", 0, 16, "All ones (0xFF)")?;
-    node.add("Length", 16, 2, frame.len())?;
-    node.add("Type", 18, 1, format!("{kind} ({name})"))?;
-    if kind == 2 {
+    node.add("Marker", 0, wire::MARKER.len(), "All ones (0xFF)")?;
+    node.add("Length", wire::MARKER.len(), size_of::<u16>(), frame.len())?;
+    node.add("Type", wire::TYPE_OFFSET, 1, format!("{kind} ({name})"))?;
+    if kind == wire::message::UPDATE {
         // Normalized routes intentionally discard on-wire ordering, original
         // AS4 segments and empty attributes. Keep the borrowed wire sections.
         let sections = UpdateSections::read(&frame[HEADER_LEN..])?;
-        node.add("Withdrawn Routes Length", 19, 2, sections.withdrawn.len())?;
+        node.add(
+            "Withdrawn Routes Length",
+            HEADER_LEN,
+            SECTION_LENGTH_WIDTH,
+            sections.withdrawn.len(),
+        )?;
         routes(
             node,
-            21,
+            HEADER_LEN + SECTION_LENGTH_WIDTH,
             sections.withdrawn,
             AddressFamily::IPV4_UNICAST,
             ctx,
             marked,
             true,
         )?;
-        let pos = 21 + sections.withdrawn.len();
-        node.add("Path Attributes Length", pos, 2, sections.attributes.len())?;
+        let pos = HEADER_LEN + SECTION_LENGTH_WIDTH + sections.withdrawn.len();
+        node.add(
+            "Path Attributes Length",
+            pos,
+            SECTION_LENGTH_WIDTH,
+            sections.attributes.len(),
+        )?;
         if !sections.attributes.is_empty() {
-            let group = node.add("Path Attributes", pos + 2, sections.attributes.len(), "")?;
+            let group = node.add(
+                "Path Attributes",
+                pos + SECTION_LENGTH_WIDTH,
+                sections.attributes.len(),
+                "",
+            )?;
             attributes::render(group, sections.attributes, ctx, marked)?;
         }
         return routes(
             node,
-            pos + 2 + sections.attributes.len(),
+            pos + SECTION_LENGTH_WIDTH + sections.attributes.len(),
             sections.announced,
             AddressFamily::IPV4_UNICAST,
             ctx,
@@ -59,29 +77,59 @@ pub(super) fn message(
 
     match wire::decode_message(frame, ctx)? {
         Message::Open(open) => {
-            let extended = frame[28] != 0 && frame.get(29) == Some(&255);
-            node.add("Version", 19, 1, frame[19])?;
-            node.add("ASN", 20, 2, u16::from_be_bytes([frame[20], frame[21]]))?;
-            node.add("Hold Time", 22, 2, open.hold_time)?;
+            let length = frame[open_offset::PARAMETER_LENGTH];
+            let extended = length != 0
+                && frame.get(open_offset::PARAMETERS) == Some(&wire::EXTENDED_PARAMETERS);
             node.add(
+                "Version",
+                open_offset::VERSION,
+                1,
+                frame[open_offset::VERSION],
+            )?;
+            node.field(
+                "ASN",
+                open_offset::ASN,
+                u16::from_be_bytes(frame[open_offset::ASN].try_into()?),
+            )?;
+            node.field("Hold Time", open_offset::HOLD_TIME, open.hold_time)?;
+            node.field(
                 "BGP Identifier (Router ID)",
-                24,
-                4,
+                open_offset::ROUTER_ID,
                 open.router_id.to_string(),
             )?;
-            node.add("Optional Parameters Length", 28, 1, frame[28])?;
-            if extended {
-                node.add("Extended Length Marker", 29, 1, 255)?;
-                node.add("Extended Length", 30, 2, frame.len() - 32)?;
-            }
-            let pos = if extended { 32 } else { 29 };
+            node.add(
+                "Optional Parameters Length",
+                open_offset::PARAMETER_LENGTH,
+                1,
+                length,
+            )?;
+            let pos = if extended {
+                node.add(
+                    "Extended Length Marker",
+                    open_offset::PARAMETERS,
+                    1,
+                    wire::EXTENDED_PARAMETERS,
+                )?;
+                node.field(
+                    "Extended Length",
+                    open_offset::EXTENDED_LENGTH,
+                    frame.len() - open_offset::EXTENDED_LENGTH.end,
+                )?;
+                open_offset::EXTENDED_LENGTH.end
+            } else {
+                open_offset::PARAMETERS
+            };
             let mut params = &frame[pos..];
             if !params.is_empty() {
                 let group = node.add("Optional Parameters", pos, params.len(), "")?;
                 while !params.is_empty() {
                     let start = group.length - params.len();
                     let (kind, body) = wire::read_parameter(&mut params, extended)?;
-                    let head = if extended { 3 } else { 2 };
+                    let head = if extended {
+                        wire::EXTENDED_PARAMETER_HEADER_LEN
+                    } else {
+                        wire::PARAMETER_HEADER_LEN
+                    };
                     let param = group.add(
                         format!("Parameter (Type: {kind})"),
                         start,
@@ -100,7 +148,7 @@ pub(super) fn message(
             ctx.add_path = open
                 .add_path
                 .into_iter()
-                .filter_map(|(af, mode)| (mode & 2 != 0).then_some(af))
+                .filter_map(|(af, mode)| (mode & wire::add_path::SEND != 0).then_some(af))
                 .collect();
         }
         Message::Notification {
@@ -108,21 +156,22 @@ pub(super) fn message(
             subcode,
             data,
         } => {
-            node.add("Error Code", 19, 1, code)?;
+            node.add("Error Code", HEADER_LEN, 1, code)?;
             node.add(
                 "Error Subcode",
-                20,
+                HEADER_LEN + 1,
                 1,
-                format!("{subcode} ({})", notification(code, subcode)),
+                format!("{subcode} ({})", wire::summary::notification(code, subcode)),
             )?;
             if !data.is_empty() {
-                node.raw("Data", 21, &data)?;
+                node.raw("Data", HEADER_LEN + wire::NOTIFICATION_FIXED_LEN, &data)?;
             }
         }
         Message::RouteRefresh(family) => {
-            node.add("AFI", 19, 2, afi(family.afi))?;
-            node.add("Reserved", 21, 1, frame[21])?;
-            node.add("SAFI", 22, 1, safi(family.safi))?;
+            node.add("AFI", HEADER_LEN, AFI_LEN, afi(family.afi))?;
+            let reserved = HEADER_LEN + AFI_LEN;
+            node.add("Reserved", reserved, 1, frame[reserved])?;
+            node.add("SAFI", reserved + 1, 1, safi(family.safi))?;
         }
         Message::Keepalive => {}
         Message::Update(_) => unreachable!(),
@@ -130,71 +179,13 @@ pub(super) fn message(
     Ok(())
 }
 
-fn notification(code: u8, subcode: u8) -> &'static str {
-    let names: &[&str] = match code {
-        1 => &[
-            "Message Header Error",
-            "Connection Not Synchronized",
-            "Bad Message Length",
-            "Bad Message Type",
-        ],
-        2 => &[
-            "OPEN Message Error",
-            "Unsupported Version Number",
-            "Bad Peer AS",
-            "Bad BGP Identifier",
-            "Unsupported Optional Parameter",
-            "Authentication Failure",
-            "Unacceptable Hold Time",
-            "Unsupported Capability",
-        ],
-        3 => &[
-            "UPDATE Message Error",
-            "Malformed Attribute List",
-            "Unrecognized Well-known Attribute",
-            "Missing Well-known Attribute",
-            "Attribute Flags Error",
-            "Attribute Length Error",
-            "Invalid ORIGIN Attribute",
-            "AS Routing Loop",
-            "Invalid NEXT_HOP Attribute",
-            "Optional Attribute Error",
-            "Invalid Network Field",
-            "Malformed AS_PATH",
-        ],
-        4 => &["Hold Timer Expired"],
-        5 => &[
-            "Finite State Machine Error",
-            "Unexpected Message in OpenSent State",
-            "Unexpected Message in OpenConfirm State",
-            "Unexpected Message in Established State",
-        ],
-        6 => &[
-            "Cease",
-            "Maximum Number of Prefixes Reached",
-            "Administrative Shutdown",
-            "Peer De-configured",
-            "Administrative Reset",
-            "Connection Rejected",
-            "Other Configuration Change",
-            "Connection Collision Resolution",
-            "Out of Resources",
-            "Hard Reset",
-            "BFD Down",
-        ],
-        7 => &["ROUTE-REFRESH Message Error", "Invalid Message Length"],
-        _ => &[],
-    };
-    names.get(usize::from(subcode)).unwrap_or(&"Unknown")
-}
-
 pub(super) fn afi(code: u16) -> String {
     let name = match code {
-        1 => "IPv4",
-        2 => "IPv6",
-        25 => "L2VPN",
-        16388 => "BGP-LS",
-        16397 => "Opaque",
+        afi::IPV4 => "IPv4",
+        afi::IPV6 => "IPv6",
+        afi::L2VPN => "L2VPN",
+        afi::LINK_STATE => "BGP-LS",
+        afi::OPAQUE => "Opaque",
         _ => "Unknown",
     };
     format!("{code} ({name})")
@@ -202,24 +193,24 @@ pub(super) fn afi(code: u16) -> String {
 
 pub(super) fn safi(code: u8) -> String {
     let name = match code {
-        1 => "Unicast",
-        2 => "Multicast",
-        4 => "Labeled Unicast",
-        5 => "MVPN",
-        7 => "Encap",
-        65 => "VPLS",
-        66 => "MDT",
-        70 => "EVPN",
-        71 => "BGP-LS",
-        72 => "BGP-LS-VPN",
-        73 => "SR Policy",
-        81 => "Unreachability",
-        128 => "MPLS VPN",
-        129 => "Multicast VPN",
-        132 => "Route Target Constraints",
-        133 => "FlowSpec",
-        134 => "VPN FlowSpec",
-        241 => "QP",
+        safi::UNICAST => "Unicast",
+        safi::MULTICAST => "Multicast",
+        safi::LABELED_UNICAST => "Labeled Unicast",
+        safi::MVPN => "MVPN",
+        safi::ENCAP => "Encap",
+        safi::VPLS => "VPLS",
+        safi::MDT => "MDT",
+        safi::EVPN => "EVPN",
+        safi::LINK_STATE => "BGP-LS",
+        safi::LINK_STATE_VPN => "BGP-LS-VPN",
+        safi::SR_POLICY => "SR Policy",
+        safi::UNREACHABILITY => "Unreachability",
+        safi::VPN_UNICAST => "MPLS VPN",
+        safi::VPN_MULTICAST => "Multicast VPN",
+        safi::RTC => "Route Target Constraints",
+        safi::FLOWSPEC => "FlowSpec",
+        safi::VPN_FLOWSPEC => "VPN FlowSpec",
+        safi::QP => "QP",
         _ => "Unknown",
     };
     format!("{code} ({name})")
@@ -231,16 +222,16 @@ pub(super) fn capabilities(group: &mut Node, mut bytes: &[u8]) -> Result<()> {
         let record = bytes;
         let (code, value) = wire::read_parameter(&mut bytes, false)?;
         let name = match code {
-            1 => "Multiprotocol Extensions",
-            2 | 128 => "Route Refresh",
-            5 => "Extended Next Hop Encoding",
-            9 => "BGP Role",
-            65 => "4-octet AS Number",
-            69 => "ADD-PATH",
-            250 => "Enhanced Unreachability Information",
+            capability::MULTIPROTOCOL => "Multiprotocol Extensions",
+            capability::ROUTE_REFRESH | capability::LEGACY_ROUTE_REFRESH => "Route Refresh",
+            capability::EXTENDED_NEXT_HOP => "Extended Next Hop Encoding",
+            capability::ROLE => "BGP Role",
+            capability::FOUR_OCTET_ASN => "4-octet AS Number",
+            capability::ADD_PATH => "ADD-PATH",
+            capability::ENHANCED_UNREACHABILITY => "Enhanced Unreachability Information",
             _ => "Unknown",
         };
-        let size = 2 + value.len();
+        let size = wire::CAPABILITY_HEADER_LEN + value.len();
         let cap = group.add(
             format!("Capability (Code: {code} - {name})"),
             offset,
@@ -251,58 +242,76 @@ pub(super) fn capabilities(group: &mut Node, mut bytes: &[u8]) -> Result<()> {
         cap.add("Length", 1, 1, value.len())?;
         let open = Open::decode_capabilities(&record[..size])?;
         match code {
-            1 => {
+            capability::MULTIPROTOCOL => {
                 let f = open.families[0];
-                cap.add("AFI", 2, 2, afi(f.afi))?;
-                cap.add("Reserved", 4, 1, value[2])?;
-                cap.add("SAFI", 5, 1, safi(f.safi))?;
+                cap.add("AFI", CAPABILITY_HEADER_LEN, AFI_LEN, afi(f.afi))?;
+                cap.add(
+                    "Reserved",
+                    CAPABILITY_HEADER_LEN + AFI_LEN,
+                    1,
+                    value[AFI_LEN],
+                )?;
+                cap.add("SAFI", CAPABILITY_HEADER_LEN + AFI_LEN + 1, 1, safi(f.safi))?;
             }
-            5 => {
+            capability::EXTENDED_NEXT_HOP => {
                 for (i, (f, hop)) in open.extended_next_hop.iter().enumerate() {
                     let tuple = cap.add(
                         format!("Next Hop Tuple {}", i + 1),
-                        2 + i * 6,
-                        6,
+                        CAPABILITY_HEADER_LEN + i * capability::NEXT_HOP_TUPLE_LEN,
+                        capability::NEXT_HOP_TUPLE_LEN,
                         format!("{} / {}", f.name(), afi(*hop)),
                     )?;
-                    tuple.add("NLRI AFI", 0, 2, afi(f.afi))?;
-                    tuple.add("NLRI SAFI", 2, 2, safi(f.safi))?;
-                    tuple.add("Next Hop AFI", 4, 2, afi(*hop))?;
+                    tuple.add("NLRI AFI", 0, AFI_LEN, afi(f.afi))?;
+                    tuple.add("NLRI SAFI", AFI_LEN, size_of::<u16>(), safi(f.safi))?;
+                    tuple.add(
+                        "Next Hop AFI",
+                        capability::NEXT_HOP_TUPLE_LEN - AFI_LEN,
+                        AFI_LEN,
+                        afi(*hop),
+                    )?;
                 }
             }
-            9 => {
+            capability::ROLE => {
                 if let Some(role) = open.role {
-                    let role_name = [
-                        "Provider",
-                        "Route Server",
-                        "Route Server Client",
-                        "Customer",
-                        "Peer",
-                    ][usize::from(role)];
-                    cap.add("Role", 2, 1, format!("{role} ({role_name})"))?;
+                    let role_name = wire::summary::role_name(role);
+                    cap.add(
+                        "Role",
+                        CAPABILITY_HEADER_LEN,
+                        1,
+                        format!("{role} ({role_name})"),
+                    )?;
                 }
             }
-            65 => {
-                cap.add("4-Octet AS Number", 2, 4, open.asn)?;
+            capability::FOUR_OCTET_ASN => {
+                cap.add(
+                    "4-Octet AS Number",
+                    CAPABILITY_HEADER_LEN,
+                    size_of::<u32>(),
+                    open.asn,
+                )?;
             }
-            69 => {
+            capability::ADD_PATH => {
                 for (i, (f, mode)) in open.add_path.iter().enumerate() {
-                    let direction =
-                        ["", "Receive Only", "Send Only", "Send/Receive"][usize::from(*mode)];
+                    let direction = wire::summary::direction(*mode);
                     let tuple = cap.add(
                         format!("ADD-PATH Tuple {}", i + 1),
-                        2 + i * 4,
-                        4,
+                        CAPABILITY_HEADER_LEN + i * capability::ADD_PATH_TUPLE_LEN,
+                        capability::ADD_PATH_TUPLE_LEN,
                         format!("{} {direction}", f.name()),
                     )?;
-                    tuple.add("AFI", 0, 2, afi(f.afi))?;
-                    tuple.add("SAFI", 2, 1, safi(f.safi))?;
-                    tuple.add("Send/Receive", 3, 1, format!("{mode} ({direction})"))?;
+                    tuple.add("AFI", 0, AFI_LEN, afi(f.afi))?;
+                    tuple.add("SAFI", AFI_LEN, 1, safi(f.safi))?;
+                    tuple.add(
+                        "Send/Receive",
+                        AFI_SAFI_LEN,
+                        1,
+                        format!("{mode} ({direction})"),
+                    )?;
                 }
             }
             _ => {
                 if !value.is_empty() {
-                    cap.raw("Value", 2, value)?;
+                    cap.raw("Value", CAPABILITY_HEADER_LEN, value)?;
                 }
             }
         }
@@ -328,7 +337,7 @@ pub(super) fn routes(
         "NLRI"
     }
     .to_owned();
-    if !matches!(family.safi, 1 | 2) {
+    if !matches!(family.safi, safi::UNICAST | safi::MULTICAST) {
         name.push_str(" Data");
     }
     let list = parent.add(name, start, bytes.len(), "")?;
@@ -361,36 +370,39 @@ pub(super) fn routes(
         )?;
         let mut pos = 0;
         if let Some(id) = route.path_id {
-            node.add("Path ID", 0, 4, id)?;
-            pos += 4;
+            node.add("Path ID", 0, size_of::<u32>(), id)?;
+            pos += size_of::<u32>();
         }
         if let Some((prefix, bits)) = route.prefix {
             node.add("Prefix Length", pos, 1, bits)?;
             pos += 1;
-            if matches!(family.safi, 4 | 128 | 129) {
+            if matches!(
+                family.safi,
+                safi::LABELED_UNICAST | safi::VPN_UNICAST | safi::VPN_MULTICAST
+            ) {
                 if route.labels.is_empty() {
-                    node.raw("Withdrawal Label", pos, &before[pos..pos + 3])?;
-                    pos += 3;
+                    node.raw("Withdrawal Label", pos, &before[pos..pos + mpls::LABEL_LEN])?;
+                    pos += mpls::LABEL_LEN;
                 }
                 for label in route.labels {
-                    node.add("MPLS Label", pos, 3, label)?;
-                    pos += 3;
+                    node.add("MPLS Label", pos, mpls::LABEL_LEN, label)?;
+                    pos += mpls::LABEL_LEN;
                 }
             }
             if let Some(rd) = route.rd {
                 node.add(
                     "Route Distinguisher",
                     pos,
-                    8,
+                    RD_LEN,
                     wire::distinguisher(&mut rd.as_slice())?.0,
                 )?;
-                pos += 8;
+                pos += RD_LEN;
             }
             if bits > 0 {
                 node.add(
                     "Prefix",
                     pos,
-                    usize::from(bits).div_ceil(8),
+                    usize::from(bits).div_ceil(wire::OCTET_BITS),
                     prefix.to_string(),
                 )?;
             }
@@ -401,12 +413,21 @@ pub(super) fn routes(
                 node.add(
                     "Route Type",
                     pos,
-                    if family.afi == 16388 { 2 } else { 1 },
+                    if family.afi == afi::LINK_STATE {
+                        size_of::<u16>()
+                    } else {
+                        1
+                    },
                     kind,
                 )?;
             }
-            if family.afi == 16388 {
-                crate::extensions::link_state(node, pos, &route.raw, family.safi == 72)?;
+            if family.afi == afi::LINK_STATE {
+                crate::extensions::link_state(
+                    node,
+                    pos,
+                    &route.raw,
+                    family.safi == safi::LINK_STATE_VPN,
+                )?;
             }
             if let Some(detail) = route.detail() {
                 details(node, pos, &route.raw, detail)?;
@@ -419,25 +440,45 @@ pub(super) fn routes(
 fn details(node: &mut Node, pos: usize, raw: &[u8], detail: NlriDetail) -> Result<()> {
     match detail {
         NlriDetail::SrPolicy(policy) => {
-            node.add("Distinguisher", pos + 1, 4, policy.distinguisher)?;
-            node.add("Color", pos + 5, 4, policy.color)?;
+            node.add(
+                "Distinguisher",
+                pos + 1,
+                size_of::<u32>(),
+                policy.distinguisher,
+            )?;
+            node.add(
+                "Color",
+                pos + wire::SR_POLICY_COLOR,
+                size_of::<u32>(),
+                policy.color,
+            )?;
             node.add(
                 "Endpoint",
-                pos + 9,
-                raw.len() - 9,
+                pos + SR_POLICY_ENDPOINT,
+                raw.len() - SR_POLICY_ENDPOINT,
                 policy.endpoint.to_string(),
             )?;
         }
         NlriDetail::Unreachability(info) => {
-            let size = usize::from(info.mask).div_ceil(8);
-            node.add("Prefix Length", pos + 2, 1, info.mask)?;
-            node.add("Prefix", pos + 3, size, info.ip.to_string())?;
-            let mut tlvs = &raw[3 + size..];
+            let size = usize::from(info.mask).div_ceil(wire::OCTET_BITS);
+            node.add(
+                "Prefix Length",
+                pos + report::PREFIX_LENGTH_OFFSET,
+                1,
+                info.mask,
+            )?;
+            node.add(
+                "Prefix",
+                pos + report::PREFIX_OFFSET,
+                size,
+                info.ip.to_string(),
+            )?;
+            let mut tlvs = &raw[report::PREFIX_OFFSET + size..];
             let mut reporters = info.reporters.iter().enumerate();
             while !tlvs.is_empty() {
                 let start = pos + raw.len() - tlvs.len();
                 let (kind, data) = wire::read_tlv(&mut tlvs)?;
-                if kind != 1 || data.len() < 8 {
+                if kind != report::REPORTER || data.len() < report::REPORTER_LEN {
                     continue;
                 }
                 let Some((index, reporter)) = reporters.next() else {
@@ -446,46 +487,61 @@ fn details(node: &mut Node, pos: usize, raw: &[u8], detail: NlriDetail) -> Resul
                 let record = node.add(
                     format!("Reporter {}", index + 1),
                     start,
-                    3 + data.len(),
+                    report::TLV_HEADER_LEN + data.len(),
                     format!("{} AS{}", reporter.router_id, reporter.asn),
                 )?;
-                record.add("Router ID", 3, 4, reporter.router_id.to_string())?;
-                record.add("ASN", 7, 4, reporter.asn)?;
-                let mut sub = &data[8..];
+                record.add(
+                    "Router ID",
+                    report::TLV_HEADER_LEN,
+                    IPV4_LEN,
+                    reporter.router_id.to_string(),
+                )?;
+                record.add(
+                    "ASN",
+                    report::TLV_HEADER_LEN + IPV4_LEN,
+                    size_of::<u32>(),
+                    reporter.asn,
+                )?;
+                let mut sub = &data[report::REPORTER_LEN..];
                 while !sub.is_empty() {
                     let off = record.length - sub.len();
                     let (kind, value) = wire::read_tlv(&mut sub)?;
                     match (kind, value.len()) {
-                        (1, 2) => {
+                        (report::REASON, report::REASON_LEN) => {
                             record.add(
                                 "Reason",
-                                off + 3,
-                                2,
+                                off + report::TLV_HEADER_LEN,
+                                report::REASON_LEN,
                                 u16::from_be_bytes(value.try_into()?),
                             )?;
                         }
-                        (2, 8) => {
+                        (report::TIMESTAMP, report::TIMESTAMP_LEN) => {
                             record.add(
                                 "Timestamp",
-                                off + 3,
-                                8,
+                                off + report::TLV_HEADER_LEN,
+                                report::TIMESTAMP_LEN,
                                 u64::from_be_bytes(value.try_into()?).to_string(),
                             )?;
                         }
-                        _ => record.raw("Value", off + 3, value)?,
+                        _ => record.raw("Value", off + report::TLV_HEADER_LEN, value)?,
                     }
                 }
             }
         }
         NlriDetail::Mdt(mdt) => {
-            node.add("Route Distinguisher", pos + 1, 8, mdt.rd)?;
+            node.add("Route Distinguisher", pos + 1, RD_LEN, mdt.rd)?;
             node.add(
                 "Originating Router IP",
-                pos + 9,
-                4,
+                pos + 1 + RD_LEN,
+                IPV4_LEN,
                 mdt.originating_router_ip.to_string(),
             )?;
-            node.add("Group IP", pos + 13, 4, mdt.group_ip.to_string())?;
+            node.add(
+                "Group IP",
+                pos + 1 + RD_LEN + IPV4_LEN,
+                IPV4_LEN,
+                mdt.group_ip.to_string(),
+            )?;
         }
         NlriDetail::Qp(qp) => {
             node.add("Prefix", pos, raw.len(), format!("{}/{}", qp.ip, qp.mask))?;
@@ -497,12 +553,23 @@ fn details(node: &mut Node, pos: usize, raw: &[u8], detail: NlriDetail) -> Resul
         NlriDetail::Mvpn(mvpn) => {
             let group = node.add("Route Attributes", pos, raw.len(), "")?;
             if let Some(key) = mvpn.leaf_route_key {
-                group.add("Leaf Route Key", 2, key.len() / 2, key)?;
+                const HEX_DIGITS_PER_BYTE: usize = 2;
+                group.add(
+                    "Leaf Route Key",
+                    mvpn::HEADER_LEN,
+                    key.len() / HEX_DIGITS_PER_BYTE,
+                    key,
+                )?;
             } else {
-                group.add("Route Distinguisher", 2, 8, mvpn.rd)?;
+                group.add("Route Distinguisher", mvpn::HEADER_LEN, RD_LEN, mvpn.rd)?;
             }
             if let Some(asn) = mvpn.source_as {
-                group.add("Source AS", 10, 4, asn)?;
+                group.add(
+                    "Source AS",
+                    mvpn::HEADER_LEN + RD_LEN,
+                    size_of::<u32>(),
+                    asn,
+                )?;
             }
             if let Some(ip) = mvpn.source_ip {
                 group.add("Source IP", 0, raw.len(), ip)?;
@@ -511,7 +578,7 @@ fn details(node: &mut Node, pos: usize, raw: &[u8], detail: NlriDetail) -> Resul
                 group.add("Group IP", 0, raw.len(), ip)?;
             }
             if let Some(ip) = mvpn.originating_router_ip {
-                let len = if ip.is_ipv4() { 4 } else { 16 };
+                let len = if ip.is_ipv4() { IPV4_LEN } else { IPV6_LEN };
                 group.add(
                     "Originating Router IP",
                     raw.len() - len,
@@ -532,8 +599,8 @@ pub(super) fn multiprotocol(
     withdrawn: bool,
 ) -> Result<()> {
     let family = AddressFamily::read(&mut bytes)?;
-    node.add("AFI", 0, 2, afi(family.afi))?;
-    node.add("SAFI", 2, 1, safi(family.safi))?;
+    node.add("AFI", 0, AFI_LEN, afi(family.afi))?;
+    node.add("SAFI", AFI_LEN, 1, safi(family.safi))?;
     if !withdrawn {
         let [size] = number(&mut bytes)?;
         let hop = take(&mut bytes, usize::from(size))?;
@@ -542,9 +609,14 @@ pub(super) fn multiprotocol(
         if let Some(local) = local {
             text.push_str(&format!(", {local}"));
         }
-        node.add("Next Hop Length", 3, 1, size)?;
-        node.add("Next Hop", 4, hop.len(), text)?;
-        node.add("Reserved", 4 + hop.len(), 1, number::<1>(&mut bytes)?[0])?;
+        node.add("Next Hop Length", AFI_SAFI_LEN, 1, size)?;
+        node.add("Next Hop", AFI_SAFI_LEN + 1, hop.len(), text)?;
+        node.add(
+            "Reserved",
+            AFI_SAFI_LEN + 1 + hop.len(),
+            1,
+            number::<1>(&mut bytes)?[0],
+        )?;
     }
     routes(
         node,

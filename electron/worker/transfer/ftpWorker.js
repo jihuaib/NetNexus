@@ -4,6 +4,7 @@ const logger = require('../../log/logger');
 const WorkerMessageHandler = require('../core/workerMessageHandler');
 const FtpSession = require('./ftpSession');
 const FtpConst = require('../../const/ftpConst');
+const REPLY = require('./ftpReplies');
 class FtpWorker {
     constructor() {
         this.server = null;
@@ -103,7 +104,7 @@ class FtpWorker {
                 ftpSession.remoteIp = clientAddress;
                 ftpSession.remotePort = clientPort;
 
-                ftpSession.sendMsg(Buffer.from('220  Welcome to the Mini Tools FTP server'));
+                ftpSession.sendMsg(Buffer.from(`${REPLY.READY}  Welcome to the Mini Tools FTP server`));
 
                 this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.FTP_EVT, {
                     type: FtpConst.FTP_SUB_EVT_TYPES.FTP_SUB_EVT_CONNCET,
@@ -207,7 +208,7 @@ class FtpWorker {
                 ftpSession.remoteIp = clientAddress;
                 ftpSession.remotePort = clientPort;
 
-                ftpSession.sendMsg(Buffer.from('220 Welcome to the Mini Tools FTP server'));
+                ftpSession.sendMsg(Buffer.from(`${REPLY.READY} Welcome to the Mini Tools FTP server`));
 
                 this.messageHandler.sendEvent(FtpConst.FTP_EVT_TYPES.FTP_EVT, {
                     type: FtpConst.FTP_SUB_EVT_TYPES.FTP_SUB_EVT_CONNCET,

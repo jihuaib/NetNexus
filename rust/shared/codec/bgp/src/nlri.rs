@@ -1,4 +1,7 @@
-use crate::{AddressFamily, Context};
+use crate::{
+    afi, flow_spec, mpls, safi, AddressFamily, Context, IPV4_BITS, IPV4_LEN, IPV6_BITS, IPV6_LEN,
+    OCTET_BITS, RD_BITS,
+};
 use anyhow::{bail, ensure, Result};
 use netnexus_wire::{number, take, word};
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,7 @@ pub struct Nlri {
     pub path_id: Option<u32>,
     pub prefix: Option<(IpAddr, u8)>,
     pub labels: Vec<u32>,
-    pub rd: Option<[u8; 8]>,
+    pub rd: Option<[u8; crate::RD_LEN]>,
     /// One complete opaque NLRI including length/type, without an Add-Path ID.
     pub raw: Vec<u8>,
 }
@@ -41,21 +44,21 @@ impl std::error::Error for MissingLabel {}
 fn network(addr: IpAddr, bits: u8) -> Result<IpAddr> {
     Ok(match addr {
         IpAddr::V4(ip) => {
-            ensure!(bits <= 32, "invalid IPv4 mask");
+            ensure!(bits <= IPV4_BITS, "invalid IPv4 mask");
             Ipv4Addr::from(
                 u32::from(ip)
                     & u32::MAX
-                        .checked_shl(32 - u32::from(bits))
+                        .checked_shl(u32::BITS - u32::from(bits))
                         .unwrap_or_default(),
             )
             .into()
         }
         IpAddr::V6(ip) => {
-            ensure!(bits <= 128, "invalid IPv6 mask");
+            ensure!(bits <= IPV6_BITS, "invalid IPv6 mask");
             Ipv6Addr::from(
                 u128::from(ip)
                     & u128::MAX
-                        .checked_shl(128 - u32::from(bits))
+                        .checked_shl(u128::BITS - u32::from(bits))
                         .unwrap_or_default(),
             )
             .into()
@@ -64,10 +67,64 @@ fn network(addr: IpAddr, bits: u8) -> Result<IpAddr> {
 }
 
 impl Nlri {
+    /// Display a classic UPDATE sequence, including partial records at its
+    /// boundary. Invalid masks and incomplete prefixes are never accepted by
+    /// the speaker's decoder. The caller supplies the Add-Path interpretation.
+    pub fn inspect_classic(
+        input: &mut &[u8],
+        ctx: &Context,
+        errors: &mut Vec<String>,
+    ) -> Option<Self> {
+        let family = AddressFamily::IPV4_UNICAST;
+        let mut start = *input;
+        if let Ok(route) = decode_nlri(input, family, ctx) {
+            return Some(route);
+        }
+        let path_id = if ctx.add_path.contains(&family) {
+            let Ok(id) = number(&mut start) else {
+                errors.push("ADD-PATH Path Identifier is truncated".into());
+                *input = &[];
+                return None;
+            };
+            Some(u32::from_be_bytes(id))
+        } else {
+            None
+        };
+        let Some((&length, body)) = start.split_first() else {
+            errors.push("prefix length is missing".into());
+            *input = &[];
+            return None;
+        };
+        if length > IPV4_BITS {
+            errors.push(format!(
+                "prefix length {length} exceeds IPv4 maximum {IPV4_BITS}"
+            ));
+        }
+        let len = usize::from(length).div_ceil(OCTET_BITS);
+        if body.len() < len {
+            errors.push("prefix is truncated".into());
+        }
+        let (available, rest) = body.split_at(body.len().min(len));
+        *input = rest;
+        let mut raw = [0; IPV4_LEN];
+        let n = available.len().min(raw.len());
+        raw[..n].copy_from_slice(&available[..n]);
+        Some(Self {
+            family,
+            path_id,
+            prefix: Some((Ipv4Addr::from(raw).into(), length)),
+            ..Default::default()
+        })
+    }
+
     pub fn route_type(&self) -> Option<u16> {
         match (self.family.afi, self.family.safi) {
-            (25, 70) | (1 | 2, 5) => self.raw.first().copied().map(u16::from),
-            (16388, 71 | 72) => self.raw.first_chunk().copied().map(u16::from_be_bytes),
+            (afi::L2VPN, safi::EVPN) | (afi::IPV4 | afi::IPV6, safi::MVPN) => {
+                self.raw.first().copied().map(u16::from)
+            }
+            (afi::LINK_STATE, safi::LINK_STATE | safi::LINK_STATE_VPN) => {
+                self.raw.first_chunk().copied().map(u16::from_be_bytes)
+            }
             _ => None,
         }
     }
@@ -100,29 +157,46 @@ impl fmt::Display for Nlri {
 }
 
 fn ip_family(family: AddressFamily) -> bool {
-    matches!(family.afi, 1 | 2) && matches!(family.safi, 1 | 2 | 4 | 7 | 128 | 129)
+    matches!(family.afi, afi::IPV4 | afi::IPV6)
+        && matches!(
+            family.safi,
+            safi::UNICAST
+                | safi::MULTICAST
+                | safi::LABELED_UNICAST
+                | safi::ENCAP
+                | safi::VPN_UNICAST
+                | safi::VPN_MULTICAST
+        )
 }
 
 /// Preserve per-route boundaries even when the family-specific data is opaque.
 fn opaque<'a>(input: &mut &'a [u8], family: AddressFamily) -> Result<&'a [u8]> {
     let start = *input;
     let len = match (family.afi, family.safi) {
-        (25, 70) | (1 | 2, 5) => usize::from(number::<2>(input)?[1]), // EVPN, MVPN
-        (16388, 71 | 72) => {
-            take(input, 2)?;
+        (afi::L2VPN, safi::EVPN) | (afi::IPV4 | afi::IPV6, safi::MVPN) => {
+            let [_kind, size] = number(input)?;
+            usize::from(size)
+        } // EVPN, MVPN
+        (afi::LINK_STATE, safi::LINK_STATE | safi::LINK_STATE_VPN) => {
+            take(input, size_of::<u16>())?;
             word(input)?
         }
-        (25, 65) | (1 | 2, 81) => word(input)?,
-        (1 | 2, 133 | 134) => {
+        (afi::L2VPN, safi::VPLS) | (afi::IPV4 | afi::IPV6, safi::UNREACHABILITY) => word(input)?,
+        (afi::IPV4 | afi::IPV6, safi::FLOWSPEC | safi::VPN_FLOWSPEC) => {
             let [a] = number(input)?;
-            if a >= 240 {
-                usize::from(u16::from_be_bytes([a & 15, number::<1>(input)?[0]]))
+            if a >= flow_spec::EXTENDED_LENGTH {
+                usize::from(u16::from_be_bytes([
+                    a & !flow_spec::EXTENDED_LENGTH,
+                    number::<1>(input)?[0],
+                ]))
             } else {
                 usize::from(a)
             }
         }
-        (1 | 2 | 16397, 241) => usize::from(number::<1>(input)?[0]),
-        (1 | 2, 66 | 73 | 132) => usize::from(number::<1>(input)?[0]).div_ceil(8),
+        (afi::IPV4 | afi::IPV6 | afi::OPAQUE, safi::QP) => usize::from(number::<1>(input)?[0]),
+        (afi::IPV4 | afi::IPV6, safi::MDT | safi::SR_POLICY | safi::RTC) => {
+            usize::from(number::<1>(input)?[0]).div_ceil(OCTET_BITS)
+        }
         _ => bail!("unsupported NLRI family {}/{}", family.afi, family.safi),
     };
     take(input, len)?;
@@ -131,17 +205,17 @@ fn opaque<'a>(input: &mut &'a [u8], family: AddressFamily) -> Result<&'a [u8]> {
 
 fn read_network(data: &[u8], afi: u16, bits: u8) -> Result<(IpAddr, u8)> {
     ensure!(
-        data.len() == usize::from(bits).div_ceil(8),
+        data.len() == usize::from(bits).div_ceil(OCTET_BITS),
         "invalid network length"
     );
-    let ip = if afi == 1 {
-        ensure!(bits <= 32, "invalid IPv4 mask");
-        let mut bytes = [0; 4];
+    let ip = if afi == afi::IPV4 {
+        ensure!(bits <= IPV4_BITS, "invalid IPv4 mask");
+        let mut bytes = [0; IPV4_LEN];
         bytes[..data.len()].copy_from_slice(data);
         Ipv4Addr::from(bytes).into()
     } else {
-        ensure!(bits <= 128, "invalid IPv6 mask");
-        let mut bytes = [0; 16];
+        ensure!(bits <= IPV6_BITS, "invalid IPv6 mask");
+        let mut bytes = [0; IPV6_LEN];
         bytes[..data.len()].copy_from_slice(data);
         Ipv6Addr::from(bytes).into()
     };
@@ -161,8 +235,8 @@ pub fn decode_nlri(input: &mut &[u8], family: AddressFamily, ctx: &Context) -> R
         return Ok(route);
     }
     let [length] = number(input)?;
-    let mut data = take(input, usize::from(length).div_ceil(8))?;
-    if family.safi == 4 && length < 24 {
+    let mut data = take(input, usize::from(length).div_ceil(OCTET_BITS))?;
+    if family.safi == safi::LABELED_UNICAST && length < mpls::LABEL_BITS {
         return Err(MissingLabel {
             family,
             path_id: route.path_id,
@@ -172,24 +246,29 @@ pub fn decode_nlri(input: &mut &[u8], family: AddressFamily, ctx: &Context) -> R
         .into());
     }
     let mut bits = length;
-    if matches!(family.safi, 4 | 128 | 129) {
+    if matches!(
+        family.safi,
+        safi::LABELED_UNICAST | safi::VPN_UNICAST | safi::VPN_MULTICAST
+    ) {
         loop {
-            ensure!(bits >= 24, "truncated MPLS label stack");
-            let [a, b, c] = number(&mut data)?;
-            let label = u32::from_be_bytes([0, a, b, c]);
-            bits -= 24;
-            if matches!(label, 0x800000 | 0) {
+            ensure!(bits >= mpls::LABEL_BITS, "truncated MPLS label stack");
+            let (label, value, _, bottom) = mpls::label_fields(number(&mut data)?);
+            bits -= mpls::LABEL_BITS;
+            if matches!(
+                label,
+                mpls::WITHDRAWAL_LABEL | mpls::LEGACY_WITHDRAWAL_LABEL
+            ) {
                 break;
             } // withdrawal compatibility labels
-            route.labels.push(label >> 4);
-            if c & 1 != 0 {
+            route.labels.push(value);
+            if bottom {
                 break;
             }
         }
-        if family.safi != 4 {
-            ensure!(bits >= 64, "truncated VPN route distinguisher");
+        if family.safi != safi::LABELED_UNICAST {
+            ensure!(bits >= RD_BITS, "truncated VPN route distinguisher");
             route.rd = Some(number(&mut data)?);
-            bits -= 64;
+            bits -= RD_BITS;
         }
     }
     route.prefix = Some(read_network(data, family.afi, bits)?);
@@ -215,15 +294,21 @@ pub fn encode_nlri(route: &Nlri, ctx: &Context) -> Result<Vec<u8>> {
     let (ip, bits) = route
         .prefix
         .ok_or_else(|| anyhow::anyhow!("missing network prefix"))?;
-    ensure!((family.afi == 1) == ip.is_ipv4(), "prefix family mismatch");
+    ensure!(
+        (family.afi == afi::IPV4) == ip.is_ipv4(),
+        "prefix family mismatch"
+    );
     let ip = network(ip, bits)?;
-    let labelled = matches!(family.safi, 4 | 128 | 129);
+    let labelled = matches!(
+        family.safi,
+        safi::LABELED_UNICAST | safi::VPN_UNICAST | safi::VPN_MULTICAST
+    );
     ensure!(
         labelled || route.labels.is_empty(),
         "labels on unlabelled family"
     );
     ensure!(
-        matches!(family.safi, 128 | 129) == route.rd.is_some(),
+        matches!(family.safi, safi::VPN_UNICAST | safi::VPN_MULTICAST) == route.rd.is_some(),
         "VPN route distinguisher mismatch"
     );
     let label_count = if labelled {
@@ -232,20 +317,22 @@ pub fn encode_nlri(route: &Nlri, ctx: &Context) -> Result<Vec<u8>> {
         0
     };
     out.push(u8::try_from(
-        usize::from(bits) + label_count * 24 + usize::from(route.rd.is_some()) * 64,
+        usize::from(bits)
+            + label_count * usize::from(mpls::LABEL_BITS)
+            + usize::from(route.rd.is_some()) * usize::from(RD_BITS),
     )?);
     if labelled && route.labels.is_empty() {
-        out.extend([0x80, 0, 0]);
+        out.extend_from_slice(&mpls::WITHDRAWAL_LABEL.to_be_bytes()[1..]);
     }
     for (i, label) in route.labels.iter().enumerate() {
-        ensure!(*label <= 0xfffff, "invalid MPLS label");
-        let entry = (label << 4) | u32::from(i + 1 == route.labels.len());
+        ensure!(*label <= mpls::MAX_LABEL, "invalid MPLS label");
+        let entry = (label << mpls::LABEL_SHIFT) | u32::from(i + 1 == route.labels.len());
         out.extend_from_slice(&entry.to_be_bytes()[1..]);
     }
     if let Some(rd) = route.rd {
         out.extend(rd);
     }
-    let size = usize::from(bits).div_ceil(8);
+    let size = usize::from(bits).div_ceil(OCTET_BITS);
     match ip {
         IpAddr::V4(ip) => out.extend_from_slice(&ip.octets()[..size]),
         IpAddr::V6(ip) => out.extend_from_slice(&ip.octets()[..size]),

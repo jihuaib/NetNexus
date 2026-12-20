@@ -1,5 +1,4 @@
-const DEFAULT_BMP_THREAD_COUNT = 4;
-const MAX_BMP_THREAD_COUNT = 16;
+const { DEFAULT_BMP_THREAD_COUNT, MAX_BMP_THREAD_COUNT } = require('../../../shared/bmpLimits.json');
 
 function normalizeBmpThreadCount(value) {
     if (value === undefined || value === null) return DEFAULT_BMP_THREAD_COUNT;

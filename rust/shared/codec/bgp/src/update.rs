@@ -1,11 +1,13 @@
 use crate::{
-    attributes, decode_nlri, encode_nlri, frame, AddressFamily, Attributes, Context, Nlri,
-    HEADER_LEN, MAX_LEN,
+    attr, attr_flags, attributes, decode_nlri, encode_nlri, frame, message, safi, AddressFamily,
+    Attributes, Context, Nlri, AFI_SAFI_LEN, HEADER_LEN, MAX_LEN, RD_LEN, UPDATE_FIXED_LEN,
 };
 use anyhow::{ensure, Result};
 use netnexus_wire::{number, take, word};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+
+const MP_REACH_RESERVED: u8 = 0;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,11 +62,26 @@ pub struct UpdateSections<'a> {
 }
 
 impl<'a> UpdateSections<'a> {
-    pub fn read(mut input: &'a [u8]) -> Result<Self> {
-        let len = word(&mut input)?;
-        let withdrawn = take(&mut input, len)?;
-        let len = word(&mut input)?;
-        let attributes = take(&mut input, len)?;
+    pub fn read(input: &'a [u8]) -> Result<Self> {
+        Self::split(input, |err, _| err.into())
+    }
+
+    /// Packet tools need to identify the section that broke the frame boundary.
+    pub fn inspect(input: &'a [u8]) -> Result<Self> {
+        Self::split(input, |err, section| {
+            anyhow::Error::from(err).context(format!("BGP UPDATE {section} length is inconsistent"))
+        })
+    }
+
+    fn split(
+        mut input: &'a [u8],
+        error: impl Fn(std::io::Error, &str) -> anyhow::Error,
+    ) -> Result<Self> {
+        let withdrawn_error = |err| error(err, "withdrawn routes");
+        let len = word(&mut input).map_err(withdrawn_error)?;
+        let withdrawn = take(&mut input, len).map_err(withdrawn_error)?;
+        let len = word(&mut input).map_err(withdrawn_error)?;
+        let attributes = take(&mut input, len).map_err(|e| error(e, "path attribute"))?;
         Ok(Self {
             withdrawn,
             attributes,
@@ -82,12 +99,15 @@ pub(crate) fn decode(input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpUpdat
     let decoded = attributes::decode(sections.attributes, ctx)?;
     if mode == Mode::PlainIpv4 {
         ensure!(
-            (1..=u8::MAX).all(|code| matches!(code, 1 | 2 | 3 | 5) || !decoded.has(code))
+            (1..=u8::MAX).all(|code| matches!(
+                code,
+                attr::ORIGIN | attr::AS_PATH | attr::NEXT_HOP | attr::LOCAL_PREF
+            ) || !decoded.has(code))
                 && !decoded.has(0),
             "unsupported BGP attribute"
         );
     }
-    let has_path = decoded.has(2);
+    let has_path = decoded.has(attr::AS_PATH);
     update.attributes = decoded.attrs;
     if sections.attributes.is_empty() && input.is_empty() && update.withdrawn.is_empty() {
         update.eor = Some(ipv4);
@@ -101,7 +121,7 @@ pub(crate) fn decode(input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpUpdat
         let family = AddressFamily::read(&mut mp)?;
         let [size] = number(&mut mp)?;
         let (hop, local) = attributes::next_hop(take(&mut mp, usize::from(size))?)?;
-        take(&mut mp, 1)?; // reserved
+        let [_reserved] = number(&mut mp)?;
         if input.is_empty() {
             update.attributes.next_hop = hop;
         }
@@ -132,9 +152,9 @@ pub(crate) fn decode(input: &[u8], ctx: &Context, mode: Mode) -> Result<BgpUpdat
 fn hop_bytes(attrs: &Attributes, family: AddressFamily) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     if let Some(hop) = attrs.next_hop {
-        let vpn = matches!(family.safi, 128 | 129);
+        let vpn = matches!(family.safi, safi::VPN_UNICAST | safi::VPN_MULTICAST);
         if vpn {
-            bytes.extend([0; 8]);
+            bytes.extend([0; RD_LEN]);
         }
         match hop {
             IpAddr::V4(addr) => bytes.extend(addr.octets()),
@@ -142,7 +162,7 @@ fn hop_bytes(attrs: &Attributes, family: AddressFamily) -> Result<Vec<u8>> {
                 bytes.extend(addr.octets());
                 if let Some(local) = attrs.link_local {
                     if vpn {
-                        bytes.extend([0; 8]);
+                        bytes.extend([0; RD_LEN]);
                     }
                     bytes.extend(local.octets());
                 }
@@ -150,7 +170,16 @@ fn hop_bytes(attrs: &Attributes, family: AddressFamily) -> Result<Vec<u8>> {
         }
     } else {
         ensure!(
-            matches!(family.safi, 81 | 133 | 134 | 71 | 72),
+            matches!(
+                family.safi,
+                safi::UNREACHABILITY
+                    | safi::MVPN
+                    | safi::QP
+                    | safi::FLOWSPEC
+                    | safi::VPN_FLOWSPEC
+                    | safi::LINK_STATE
+                    | safi::LINK_STATE_VPN
+            ),
             "missing next hop"
         );
     }
@@ -167,11 +196,20 @@ fn emit(withdrawn: &[u8], attrs: &[u8], announced: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Preserve a monitored speaker's attribute order and length encoding when
+/// reproducing an UPDATE. Native session encoding retains the normal defaults.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MonitoredEncoding {
+    pub origin_before_mp_reach: bool,
+    pub extended_mp_unreach: bool,
+}
+
 struct Encoder {
     family: AddressFamily,
     mp: bool,
     common: Vec<u8>,
     reach: Vec<u8>,
+    layout: MonitoredEncoding,
 }
 impl Encoder {
     fn new(update: &BgpUpdate, ctx: &Context) -> Result<Self> {
@@ -196,7 +234,7 @@ impl Encoder {
                 reach.extend(family.bytes());
                 reach.push(u8::try_from(hop.len())?);
                 reach.extend(hop);
-                reach.push(0);
+                reach.push(MP_REACH_RESERVED);
             } else {
                 ensure!(attrs.next_hop.is_some(), "missing NEXT_HOP");
             }
@@ -210,6 +248,7 @@ impl Encoder {
             mp,
             common,
             reach,
+            layout: MonitoredEncoding::default(),
         })
     }
     fn build(&self, withdrawn: &[u8], announced: &[u8]) -> Result<Vec<u8>> {
@@ -218,13 +257,25 @@ impl Encoder {
             if !announced.is_empty() {
                 let mut val = self.reach.clone();
                 val.extend_from_slice(announced);
-                attributes::put(&mut attrs, 0x80, 14, &val)?;
-                attrs.extend_from_slice(&self.common);
+                let mut common = self.common.as_slice();
+                if self.layout.origin_before_mp_reach {
+                    // attributes::encode emits ORIGIN first for announcements.
+                    let origin = crate::AttributeRef::read(&mut common)?;
+                    ensure!(origin.code == attr::ORIGIN, "missing ORIGIN");
+                    attrs.extend_from_slice(&self.common[..self.common.len() - common.len()]);
+                }
+                attributes::put(&mut attrs, attr_flags::OPTIONAL, attr::MP_REACH, &val)?;
+                attrs.extend_from_slice(common);
             }
             if !withdrawn.is_empty() || announced.is_empty() {
                 let mut val = self.family.bytes().to_vec();
                 val.extend_from_slice(withdrawn);
-                attributes::put(&mut attrs, 0x80, 15, &val)?;
+                let flags = if self.layout.extended_mp_unreach {
+                    attr_flags::OPTIONAL | attr_flags::EXTENDED_LENGTH
+                } else {
+                    attr_flags::OPTIONAL
+                };
+                attributes::put(&mut attrs, flags, attr::MP_UNREACH, &val)?;
             }
             emit(&[], &attrs, &[])
         } else {
@@ -240,7 +291,12 @@ impl Encoder {
             "cannot encode multiple families in one batch"
         );
         ensure!(
-            withdraw || !matches!(self.family.safi, 4 | 128 | 129) || !nlri.labels.is_empty(),
+            withdraw
+                || !matches!(
+                    self.family.safi,
+                    safi::LABELED_UNICAST | safi::VPN_UNICAST | safi::VPN_MULTICAST
+                )
+                || !nlri.labels.is_empty(),
             "missing MPLS label"
         );
         encode_nlri(nlri, ctx)
@@ -248,7 +304,23 @@ impl Encoder {
 }
 
 pub(crate) fn encode(update: &BgpUpdate, ctx: &Context) -> Result<Vec<u8>> {
-    let encoder = Encoder::new(update, ctx)?;
+    encode_payload(update, ctx, MonitoredEncoding::default())
+}
+
+/// Encode one complete UPDATE for an embedded BMP report. The reporting peer
+/// may have negotiated extended messages. Never split or truncate the batch.
+pub fn encode_monitored_update(
+    update: &BgpUpdate,
+    ctx: &Context,
+    layout: MonitoredEncoding,
+) -> Result<Vec<u8>> {
+    let payload = encode_payload(update, ctx, layout)?;
+    crate::frame_with_limit(message::UPDATE, &payload, crate::MAX_MONITORED_UPDATE_LEN)
+}
+
+fn encode_payload(update: &BgpUpdate, ctx: &Context, layout: MonitoredEncoding) -> Result<Vec<u8>> {
+    let mut encoder = Encoder::new(update, ctx)?;
+    encoder.layout = layout;
     let mut withdrawn = Vec::new();
     let mut announced = Vec::new();
     for route in &update.withdrawn {
@@ -266,15 +338,17 @@ pub fn encode_updates(update: &BgpUpdate, ctx: &Context) -> Result<Vec<Vec<u8>>>
     let encoder = Encoder::new(update, ctx)?;
     let mut frames = Vec::new();
     for (routes, withdraw) in [(&update.withdrawn, true), (&update.announced, false)] {
+        // Reserve the longer attribute header even for a short final batch.
+        const EXTENDED_ATTRIBUTE_HEADER_LEN: usize = 4;
         let overhead = HEADER_LEN
-            + 4
+            + UPDATE_FIXED_LEN
             + if withdraw { 0 } else { encoder.common.len() }
             + if !encoder.mp {
                 0
             } else if withdraw {
-                7
+                EXTENDED_ATTRIBUTE_HEADER_LEN + AFI_SAFI_LEN
             } else {
-                4 + encoder.reach.len()
+                EXTENDED_ATTRIBUTE_HEADER_LEN + encoder.reach.len()
             };
         let flush = |buf: &[u8]| -> Result<Vec<u8>> {
             let payload = if withdraw {
@@ -282,7 +356,7 @@ pub fn encode_updates(update: &BgpUpdate, ctx: &Context) -> Result<Vec<Vec<u8>>>
             } else {
                 encoder.build(&[], buf)?
             };
-            frame(2, &payload)
+            frame(message::UPDATE, &payload)
         };
         let mut buf = vec![];
         for route in routes {
@@ -302,7 +376,7 @@ pub fn encode_updates(update: &BgpUpdate, ctx: &Context) -> Result<Vec<Vec<u8>>>
         }
     }
     if frames.is_empty() {
-        frames.push(frame(2, &encoder.build(&[], &[])?)?);
+        frames.push(frame(message::UPDATE, &encoder.build(&[], &[])?)?);
     }
     Ok(frames)
 }

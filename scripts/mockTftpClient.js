@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 
 const dgram = require('dgram');
+const { lookup } = require('dns').promises;
+
+const OPCODE_BYTES = 2;
+const HEADER_BYTES = OPCODE_BYTES + 2;
 
 const OP = {
     RRQ: 1,
@@ -75,9 +79,10 @@ function buildAck(block) {
 
 async function main() {
     const options = parseOptions();
+    const { address } = await lookup(options.host, { family: 4 });
     const socket = dgram.createSocket('udp4');
     const payload = Buffer.from(options.content);
-    let serverPort = options.port;
+    let transferPort;
     let completed = false;
 
     const timeout = setTimeout(() => {
@@ -86,18 +91,29 @@ async function main() {
         process.exitCode = 1;
     }, options.timeout);
 
-    const send = buffer => {
-        socket.send(buffer, serverPort, options.host);
+    const send = (buffer, callback) => {
+        socket.send(buffer, transferPort ?? options.port, address, callback);
     };
 
-    socket.on('message', message => {
+    socket.on('message', (message, peer) => {
+        if (peer.address !== address || (transferPort !== undefined && peer.port !== transferPort)) return;
+        if (message.length < HEADER_BYTES) return;
         const opcode = message.readUInt16BE(0);
-        serverPort = serverPort || options.port;
+        const number = message.readUInt16BE(OPCODE_BYTES);
+        if (opcode === OP.ACK && message.length !== HEADER_BYTES) return;
+        if (opcode === OP.ERROR && (message.length === HEADER_BYTES || message.at(-1) !== 0)) return;
+
+        // Only a valid first reply can select the server's transfer ID (RFC 1350).
+        if (transferPort === undefined) {
+            const initialAck = options.mode === 'write' && opcode === OP.ACK && number === 0;
+            const initialData = options.mode === 'read' && opcode === OP.DATA && number === 1;
+            if (!initialAck && !initialData && opcode !== OP.ERROR) return;
+            transferPort = peer.port;
+        }
 
         if (opcode === OP.ERROR) {
-            const code = message.readUInt16BE(2);
-            const text = message.subarray(4, -1).toString('utf8');
-            emit('received-error', { code, text });
+            const text = message.subarray(HEADER_BYTES, -1).toString('utf8');
+            emit('received-error', { code: number, text });
             process.exitCode = 1;
             socket.close();
             return;
@@ -105,7 +121,7 @@ async function main() {
 
         if (options.mode === 'write') {
             if (opcode === OP.ACK) {
-                const block = message.readUInt16BE(2);
+                const block = number;
                 emit('received-ack', { block });
                 if (block === 0) {
                     send(buildData(1, payload));
@@ -117,16 +133,22 @@ async function main() {
                 }
             }
         } else if (options.mode === 'read' && opcode === OP.DATA) {
-            const block = message.readUInt16BE(2);
-            const data = message.subarray(4);
+            const block = number;
+            const data = message.subarray(HEADER_BYTES);
             emit('received-data', { block, bytes: data.length, content: data.toString('utf8') });
-            send(buildAck(block));
-            emit('sent-ack', { block });
-            if (data.length < options.blockSize) {
-                completed = true;
-                emit('completed', { mode: 'read', bytes: data.length });
-                socket.close();
-            }
+            // Closing before the send finishes drops the final ACK on Node 16.
+            send(buildAck(block), error => {
+                if (error) {
+                    socket.emit('error', error);
+                    return;
+                }
+                emit('sent-ack', { block });
+                if (data.length < options.blockSize) {
+                    completed = true;
+                    emit('completed', { mode: 'read', bytes: data.length });
+                    socket.close();
+                }
+            });
         }
     });
 

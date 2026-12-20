@@ -9,24 +9,25 @@
 const registry = require('./registryInstance');
 
 // Import parsers
-const { parseEthernetPacket } = require('./ethernetPacketParser');
-const { parseIPv4Packet, parseIPv6Packet } = require('./ipPacketParser');
+const { ETH_TYPE, parseEthernetPacket } = require('./ethernetPacketParser');
+const { IP_PROTOCOL, parseIPv4Packet, parseIPv6Packet } = require('./ipPacketParser');
 const { parseTcpPacket } = require('./tcpPacketParser');
 const { parseUdpPacket } = require('./udpPacketParser');
 const { parseArpPacket } = require('./arpPacketParser');
 
 // Register parsers
 // 数据链路层解析器
-registry.registerParser('ethernet', 0, parseEthernetPacket);
+const DEFAULT_ETHERNET_TYPE = 0;
+registry.registerParser('ethernet', DEFAULT_ETHERNET_TYPE, parseEthernetPacket);
 
 // 网络层解析器
-registry.registerParser('ip', 0x0800, parseIPv4Packet);
-registry.registerParser('ip', 0x86dd, parseIPv6Packet);
-registry.registerParser('arp', 0x0806, parseArpPacket);
+registry.registerParser('ip', ETH_TYPE.IPV4, parseIPv4Packet);
+registry.registerParser('ip', ETH_TYPE.IPV6, parseIPv6Packet);
+registry.registerParser('arp', ETH_TYPE.ARP, parseArpPacket);
 
 // 传输层解析器
-registry.registerParser('tcp', 6, parseTcpPacket);
-registry.registerParser('udp', 17, parseUdpPacket);
+registry.registerParser('tcp', IP_PROTOCOL.TCP, parseTcpPacket);
+registry.registerParser('udp', IP_PROTOCOL.UDP, parseUdpPacket);
 
 // Export the configured registry
 module.exports = registry;

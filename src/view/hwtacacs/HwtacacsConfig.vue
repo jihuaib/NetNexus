@@ -25,6 +25,7 @@
                                 <nn-input-password
                                     id="hwtacacs-shared-secret"
                                     v-model:value="formData.sharedSecret"
+                                    :placeholder="hasCredentials ? '已保存，留空保持不变' : ''"
                                     aria-label="默认共享密钥"
                                     :status="validationErrors.sharedSecret ? 'error' : ''"
                                 />
@@ -45,7 +46,13 @@
                 <nn-row :gutter="24">
                     <nn-col :xs="24" :xl="12">
                         <nn-form-item label="配置文件">
-                            <nn-input v-model:value="formData.configFilePath" aria-label="配置文件" readonly />
+                            <ServiceAccounts
+                                v-if="session"
+                                v-model:file="accounts"
+                                :saved="hasCredentials"
+                                :disabled="isServerRunning || serverLoading"
+                            />
+                            <nn-input v-else v-model:value="formData.configFilePath" aria-label="配置文件" readonly />
                         </nn-form-item>
                     </nn-col>
                     <nn-col :xs="24" :md="12" :xl="6">
@@ -85,14 +92,19 @@
                     </nn-col>
                 </nn-row>
                 <div class="nn-helper-text">
-                    用户与客户端策略保存在配置文件中，修改后在下次启动时加载；客户端单独配置的密钥优先于默认共享密钥。
+                    <template v-if="session">
+                        启动时导入 JSON 中的 users 和 clients。客户端单独配置的密钥优先于默认共享密钥。
+                    </template>
+                    <template v-else>
+                        用户与客户端策略保存在配置文件中，修改后在下次启动时加载；客户端单独配置的密钥优先于默认共享密钥。
+                    </template>
                 </div>
                 <div class="actions">
                     <nn-space>
                         <nn-button
                             type="primary"
                             :loading="serverLoading || runtimeStarting"
-                            :disabled="isServerRunning || configLoading || stopLoading"
+                            :disabled="disconnected || isServerRunning || configLoading || stopLoading"
                             @click="startServer"
                         >
                             启动服务器
@@ -101,7 +113,7 @@
                             type="primary"
                             danger
                             :loading="stopLoading"
-                            :disabled="!isServerRunning && !runtimeStarting"
+                            :disabled="disconnected || (!isServerRunning && !runtimeStarting)"
                             @click="stopServer"
                         >
                             停止服务器
@@ -128,12 +140,15 @@
 </template>
 
 <script setup>
+    import ServiceAccounts from '../../components/ServiceAccounts.vue';
+    import { useService } from '../../platform/services';
     import { ref, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
     import { DEFAULT_VALUES, HWTACACS_EVENT_PAGE_ID, HWTACACS_SUB_EVT_TYPES } from '../../const/hwtacacsConst';
 
     defineOptions({ name: 'HwtacacsConfig' });
+    const { api, observe, disconnected, session, hasCredentials, accounts } = useService('hwtacacs');
     const labelCol = { style: { width: '130px' } };
     const wrapperCol = { style: { flex: '1 1 0', minWidth: 0 } };
     const formData = ref({
@@ -162,7 +177,8 @@
         const errors = {};
         const port = Number(formData.value.port);
         if (!Number.isInteger(port) || port < 1 || port > 65535) errors.port = '监听端口范围 1-65535';
-        if (!String(formData.value.sharedSecret || '').trim()) errors.sharedSecret = '共享密钥不能为空';
+        if (!hasCredentials.value && !String(formData.value.sharedSecret || '').trim())
+            errors.sharedSecret = '共享密钥不能为空';
         const maxHistory = Number(formData.value.maxHistory);
         if (!Number.isInteger(maxHistory) || maxHistory < 1 || maxHistory > 10000)
             errors.maxHistory = '日志上限范围 1-10000';
@@ -191,7 +207,7 @@
     };
     const loadConfig = async (loadForm = false) => {
         try {
-            const result = await window.hwtacacsApi.getConfig();
+            const result = await api.getConfig();
             if (disposed) return;
             if (result.status === 'success' && result.data) {
                 const { runtimeStatus, ...config } = result.data;
@@ -210,9 +226,10 @@
         serverLoading.value = true;
         try {
             const config = payload();
-            const saved = await window.hwtacacsApi.saveConfig(config);
+            const saved = await api.saveConfig(config);
             if (saved.status !== 'success') return notify.error(saved.msg || '配置保存失败');
-            const result = await window.hwtacacsApi.start(config);
+            if (session) Object.assign(formData.value, saved.data, { sharedSecret: '' });
+            const result = await api.start(config);
             if (result.status === 'success') {
                 applyStatus({ ...result.data, status: 'running' });
                 notify.success(result.msg || 'HWTACACS+ 服务启动成功');
@@ -227,7 +244,7 @@
         if (stopLoading.value) return;
         stopLoading.value = true;
         try {
-            const result = await window.hwtacacsApi.stop();
+            const result = await api.stop();
             if (result.status === 'success') {
                 applyStatus({ status: 'stopped', requestCount: 0, sessionCount: 0, lastClient: '-' });
                 notify.success(result.msg || 'HWTACACS+ 服务已停止');
@@ -258,10 +275,11 @@
             validationErrors.value = {};
         }
     });
+    observe(() => loadConfig(true), applyStatus);
     onMounted(() => loadConfig(true));
     onActivated(() => {
         EventBus.on('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.CONFIG, handleEvent);
-        if (activated) void loadConfig();
+        if (activated && !session) void loadConfig();
         activated = true;
     });
     onDeactivated(() => EventBus.off('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.CONFIG));

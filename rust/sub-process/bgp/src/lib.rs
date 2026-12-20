@@ -13,7 +13,9 @@ mod settings;
 mod special;
 
 use anyhow::{ensure, Context as _, Result};
-use config::{config_key, family, num_or, number, route_family, string, Config, PeerConfig};
+use config::{
+    config_key, family, family_id, num_or, number, route_family, string, Config, PeerConfig,
+};
 pub use database::database_files;
 use netnexus_bgp_codec::{encode_message, Context, Message};
 use rib::Rib;
@@ -22,7 +24,7 @@ use session::{Inbound, Peer};
 pub use settings::BgpSettings;
 use std::{
     collections::BTreeMap,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -34,8 +36,34 @@ use tokio::{
 
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+// Error chains may include raw user fields, SQL, or an imported file. Log only
+// fixed diagnostics and typed error codes. The caller still gets the original error.
+fn failure(error: &anyhow::Error) -> String {
+    if let Some(e) = error.downcast_ref::<rusqlite::Error>() {
+        return format!("SQLite {:?}", e.sqlite_error_code());
+    }
+    if let Some(e) = error.downcast_ref::<std::io::Error>() {
+        return format!("I/O {:?}", e.kind());
+    }
+    if error.is::<tokio::time::error::Elapsed>() {
+        return "timeout".into();
+    }
+    error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("BGP 操作失败")
+        .into()
+}
+
 #[derive(Clone)]
 pub struct Bgp(Arc<Mutex<Service>>);
+
+/// A slow upload must not apply to a different listener after a restart.
+pub struct MrtImport {
+    family: u8,
+    limit: u32,
+    changes: watch::Receiver<()>,
+}
 
 struct Service {
     settings: BgpSettings,
@@ -62,6 +90,10 @@ impl Drop for Runtime {
 }
 
 // Use an independent file so opening the new RIB never overwrites a pre-partition database.
+const LISTEN_BACKLOG: i32 = 128;
+const LINUX_EAFNOSUPPORT: i32 = 97;
+const BSD_EAFNOSUPPORT: i32 = 47;
+const WSAEAFNOSUPPORT: i32 = 10047;
 const RIB_FILE: &str = "routes-v2.sqlite";
 
 pub fn default_mrt_files() -> Result<Value> {
@@ -84,9 +116,33 @@ impl Bgp {
     pub async fn shutdown(&self) {
         self.0.lock().await.stop().await;
     }
+    pub async fn prepare_mrt(&self, family: u8, limit: Option<u32>) -> Result<MrtImport> {
+        let service = self.0.lock().await;
+        let rt = service.runtime.as_ref().context("BGP 协议没有运行")?;
+        let family = rt.enabled(&json!(family))?;
+        let limit = limit.unwrap_or(mrt::DEFAULT_IMPORT_ROUTES);
+        mrt::validate_import(family, limit)?;
+        Ok(MrtImport {
+            family,
+            limit,
+            changes: rt.changes.subscribe(),
+        })
+    }
+    pub async fn import_mrt(&self, job: MrtImport, file: std::fs::File) -> Result<Value> {
+        let service = self.0.lock().await;
+        let rt = service.runtime.as_ref().context("BGP 协议没有运行")?;
+        ensure!(
+            job.changes.same_channel(&rt.changes.subscribe()),
+            "BGP 已重启，请重新导入 MRT"
+        );
+        rt.mutate(move |db| mrt::import_file(db, file, job.limit, job.family))
+            .await
+    }
     pub async fn call(&self, method: &str, args: Vec<Value>) -> Result<Value> {
         let mut service = self.0.lock().await;
-        service.call(method, args).await
+        service.call(method, args).await.inspect_err(|e| {
+            tracing::error!(operation = method, reason = %failure(e), "BGP 操作失败");
+        })
     }
 }
 
@@ -100,7 +156,7 @@ fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     sock.set_reuse_address(true)?;
     sock.set_nonblocking(true)?;
     sock.bind(&addr.into())?;
-    sock.listen(128)?;
+    sock.listen(LISTEN_BACKLOG)?;
     TcpListener::from_std(sock.into())
 }
 
@@ -121,21 +177,36 @@ impl Service {
         ensure!(self.runtime.is_none(), "BGP 已启动");
         let config = Config::parse(value)?;
         let mut bound = vec![];
+        let required = |addr| {
+            bind(addr).inspect_err(|e| {
+                tracing::error!(local = %addr, reason = ?e.kind(), "BGP TCP 监听失败");
+            })
+        };
         if let Some(ip) = value["listenIp"].as_str() {
-            bound.push(bind(SocketAddr::new(ip.parse()?, config.port))?);
+            bound.push(required(SocketAddr::new(ip.parse()?, config.port))?);
         } else {
-            bound.push(bind(([0, 0, 0, 0], config.port).into()).context("BGP IPv4 监听失败")?);
-            match bind(([0u16; 8], config.port).into()) {
+            bound.push(
+                required((Ipv4Addr::UNSPECIFIED, config.port).into())
+                    .context("BGP IPv4 监听失败")?,
+            );
+            let addr = (Ipv6Addr::UNSPECIFIED, config.port).into();
+            match bind(addr) {
                 Ok(sock) => bound.push(sock),
                 Err(e)
                     if matches!(
                         e.kind(),
                         std::io::ErrorKind::Unsupported | std::io::ErrorKind::AddrNotAvailable
-                    ) || matches!(e.raw_os_error(), Some(97 | 47 | 10047)) =>
+                    ) || matches!(
+                        e.raw_os_error(),
+                        Some(LINUX_EAFNOSUPPORT | BSD_EAFNOSUPPORT | WSAEAFNOSUPPORT)
+                    ) =>
                 {
-                    tracing::debug!("未启用 IPv6: {e}")
+                    tracing::debug!(local = %addr, reason = ?e.kind(), "BGP 未启用 IPv6")
                 }
-                Err(e) => return Err(e).context("BGP IPv6 监听失败"),
+                Err(e) => {
+                    tracing::error!(local = %addr, reason = ?e.kind(), "BGP TCP 监听失败");
+                    return Err(e).context("BGP IPv6 监听失败");
+                }
             }
         }
         let db = Rib::open(&self.file)?;
@@ -144,6 +215,13 @@ impl Service {
             .into_iter()
             .map(|s| session::listen(s, inbound.clone()))
             .collect();
+        tracing::info!(
+            port = config.port,
+            local_as = config.local_as,
+            router_id = %config.router_id,
+            families = ?config.families,
+            "BGP 服务启动成功"
+        );
         self.runtime = Some(Runtime {
             config,
             listeners,
@@ -167,6 +245,7 @@ impl Service {
                 tasks.spawn(peer.close());
             }
             while tasks.join_next().await.is_some() {}
+            tracing::info!(port = rt.config.port, "BGP 服务已停止");
             (self.emit)("bgp:runtimeChanged", self.status());
         }
     }
@@ -208,7 +287,10 @@ impl Service {
                         if read {
                             rib::page(conn, f, &args)
                         } else {
-                            rib::detail(conn, f, args.get(1).context("缺少查询路由")?)
+                            let [_, route, ..] = args.as_slice() else {
+                                anyhow::bail!("缺少查询路由")
+                            };
+                            rib::detail_with_attributes(conn, f, route)
                         }
                     })
                     .await;
@@ -257,7 +339,11 @@ impl Service {
                 rt.configure(c, self.emit.clone()).await?;
             }
             "sendRawPacket" => {
-                ensure!(num_or(&arg["vrfIndex"], 0)? == 0, "不支持的 VRF");
+                ensure!(
+                    num_or(&arg["vrfIndex"], config::DEFAULT_VRF_INDEX)?
+                        == config::DEFAULT_VRF_INDEX,
+                    "不支持的 VRF"
+                );
                 let ip: IpAddr = string(&arg["peerIp"]).parse()?;
                 return rt
                     .peers
@@ -287,9 +373,9 @@ impl Service {
             }
             "deleteAllRoutesByFamily" => {
                 let f = rt.enabled(arg)?;
-                return rt
-                    .mutate(move |db| rib::clear(db, f, args.get(1).unwrap_or(&Value::Null)))
-                    .await;
+                let mut args_iter = args.into_iter();
+                let [_, options] = std::array::from_fn(|_| args_iter.next().unwrap_or_default());
+                return rt.mutate(move |db| rib::clear(db, f, &options)).await;
             }
             "withdrawRouteGroup" => {
                 return rt
@@ -297,9 +383,18 @@ impl Service {
                     .await
             }
             "importRouteViewsData" => {
-                let f = rt.enabled(args.get(2).context("缺少导入地址族")?)?;
+                let mut args = args.into_iter();
+                let [Some(input), Some(limit), Some(family)] = std::array::from_fn(|_| args.next())
+                else {
+                    anyhow::bail!("缺少导入地址族")
+                };
+                let f = rt.enabled(&family)?;
+                // Public RouteViews limits are counts. The storage importer
+                // separately uses zero as its full-batch sentinel for restores.
+                let limit = num_or(&limit, mrt::DEFAULT_IMPORT_ROUTES)?;
+                mrt::validate_import(f, limit)?;
                 return rt
-                    .mutate(move |db| mrt::import(db, &args[0], &args[1], f))
+                    .mutate(move |db| mrt::import(db, &input, &json!(limit), f))
                     .await;
             }
             _ => {
@@ -311,18 +406,26 @@ impl Service {
                 let default = route_family(stem)?;
                 let f = rt.enabled(arg.get("addressFamily").unwrap_or(&json!(default)))?;
                 ensure!(
-                    f == default || (default == 1 && f == 12),
+                    f == default
+                        || (default == family_id::IPV4_UNICAST && f == family_id::IPV4_LABEL),
                     "路由地址族与操作不匹配"
                 );
                 ensure!(arg.is_object(), "路由配置必须为对象");
                 if delete {
+                    ensure!(
+                        family(f)?.safi != netnexus_bgp_codec::safi::QP
+                            || arg["ipGenerationMode"] != "rangeIncrement"
+                            || arg["routes"].is_array()
+                            || arg["routeKey"].is_string(),
+                        "指定范围递增 QP 路由请使用快照或路由组撤销"
+                    );
                     ensure!(
                         string(&arg["peerIp"]).is_empty() && arg["source"] != "received",
                         "不能从本地路由组删除邻居通告的路由"
                     );
                 }
                 let mut config = arg.clone();
-                if matches!(f, 21 | 22) {
+                if family(f)?.safi == netnexus_bgp_codec::safi::UNREACHABILITY {
                     for reporter in config["reporters"].as_array_mut().into_iter().flatten() {
                         ensure!(reporter.is_object(), "无效的 Reporter");
                         if reporter["routerId"].is_null() || reporter["routerId"] == "" {
@@ -333,21 +436,27 @@ impl Service {
                         }
                     }
                 }
+                let speaker = (f == family_id::IPV6_UNICAST).then(|| rt.config.clone());
                 let stats = rt
                     .mutate(move |db| {
                         if delete && config["routes"].is_null() && num_or(&config["count"], 1)? == 1
                         {
                             return rib::delete_one(db, f, &config);
                         }
-                        let routes = route::generate(f, &config)?;
-                        rib::mutate(db, f, &config, routes, delete)
+                        if let Some(speaker) = speaker.as_ref() {
+                            let routes = route::generate_for(f, &config, Some(speaker))?;
+                            rib::mutate(db, f, &config, routes, delete)
+                        } else {
+                            let routes = route::generate(f, &config)?;
+                            rib::mutate(db, f, &config, routes, delete)
+                        }
                     })
                     .await?;
                 if !delete {
                     let name = match f {
-                        1 => "Ipv4UNC",
-                        2 => "Ipv6UNC",
-                        12 => "Ipv4Label",
+                        family_id::IPV4_UNICAST => "Ipv4UNC",
+                        family_id::IPV6_UNICAST => "Ipv6UNC",
+                        family_id::IPV4_LABEL => "Ipv4Label",
                         _ => stem,
                     };
                     self.settings.save(&format!("{name}RouteConfig"), arg)?;
@@ -385,6 +494,15 @@ impl Runtime {
         }
         if !c.open.families.is_empty() {
             let ip = c.ip;
+            tracing::info!(
+                peer = %ip,
+                peer_as = c.peer_as,
+                local_as = c.local_as,
+                advertised_as = c.open.asn,
+                active = c.port.is_some(),
+                retry_seconds = c.retry,
+                "BGP 邻居配置生效"
+            );
             let peer = Peer::spawn(
                 c,
                 &self.inbound,
@@ -393,6 +511,8 @@ impl Runtime {
                 emit,
             );
             self.peers.insert(ip, peer);
+        } else {
+            tracing::info!(peer = %c.ip, "BGP 邻居已删除");
         }
         Ok(())
     }
@@ -412,3 +532,6 @@ impl Runtime {
         result
     }
 }
+
+#[cfg(test)]
+mod ci_bgp;

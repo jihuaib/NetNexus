@@ -1,0 +1,99 @@
+ci/bmp_as_path_width_detection.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_as_path_width_detection|rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_two_updates_keep_first|rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_batched_update_isolation	混合位宽、歧义、AS4_PATH、Add-Path 及 Loc-RIB 严格四字节。按用户确认，同帧第二条 UPDATE 损坏时保留第一条，验证同连接续写和 SQLite 重开。缺回退告警次数、远端地址及文案。
+ci/bmp_bgp_instance_identity.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_bgp_instance_identity	205 字节 H3C 实包、同名多实例和重启恢复，缺全部自定义匹配和历史哈希。
+ci/bmp_client_database_isolation.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_client_database_isolation	独立物理库、跨库游标、重启恢复与单源删除，缺完整连接池异常场景。
+ci/bmp_client_delete_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_client_delete_app	拒绝在线删除和伪造地址并验证离线删除隔离，缺原 Electron 旧库存在时不得创建读取客户端的断言。
+ci/bmp_client_persistence_pool.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_client_persistence_pool	四写线程、四源分流和重复关闭，缺 JS 队列水位回调。
+ci/bmp_client_persistence_store_edges.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_client_persistence_store_edges	删除游标续查和目录保护。缺旧缓存淘汰后 firstSeen 排序及跨分页身份全数组核对。
+ci/bmp_committed_route_refresh.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_committed_route_refresh	按提交结果查增删事件、来源和作用域。原共享描述符批次 5000 次只发一次 changedCount=0 且无 session 的刷新事件尚未验证。
+ci/bmp_committed_route_refresh_sqlite.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_committed_route_refresh_sqlite	属性替换、撤销、路由 ID 和 EOR，未核对另一库三条不变与异步事件精确时序。
+ci/bmp_cross_client_sweep_isolation.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_cross_client_sweep_isolation	双源重连后仅清扫到期源，未复现原调度器调用序列。
+ci/bmp_database_delete_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_database_delete_app	统计和删除客户端 SQLite 及其附属文件，保留外部文件，缺设置页确认交互。
+ci/bmp_database_version_check.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_database_version_check	缺失和损坏文件、非普通文件保护，缺旧版 user_version 与崩溃 WAL 矩阵。
+ci/bmp_database_version_startup.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_database_version_startup	启动拒绝不兼容库且原表与版本不变，缺窗口与 IPC 初始化顺序。
+ci/bmp_destructive_ipc_authorization.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_destructive_ipc_authorization	拒绝跨源清除和无效删除请求，未复现窗口发送者鉴权。
+ci/bmp_detailed_stale_purge.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_detailed_stale_purge	两代稀疏过期、双 RIB 与引用回收，缺原 sqlite_stat1 清理前采样及回执逐字段核对。
+ci/bmp_duplicate_source.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_duplicate_source	拒绝有或无 Initiation 的重复连接且原连接仍可写，缺并发批次的完整事件顺序。
+ci/bmp_epoch_aging.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_epoch_aging	重置代数、过期原因和同步状态，未逐项复现旧代切换条件。
+ci/bmp_http_route_key_limits.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_http_route_key_limits	40 kB BGP-LS TLV 和完整路由键查询，未覆盖完整 HTTP 体限制矩阵。
+ci/bmp_incremental_events.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_incremental_events	会话与 Loc-RIB 事件、来源标识和增量路由，缺所有窗口事件顺序。
+ci/bmp_ingest_attribute_reuse.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_ingest_attribute_reuse	多 NLRI 复用一条属性且路径标记分离，未验证 JS 哈希调用次数。
+ci/bmp_ingest_compact_reuse.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_ingest_compact_reuse	跨批次及双 RIB 验证描述对象的数据库计数，未验证 JS 对象引用相等。
+ci/bmp_ingest_delete_fence.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_ingest_delete_fence	在线禁删、601 条提交后离线清空。缺写入挂起时解析槽占用及 hasCapacity=false 的精确时序。
+ci/bmp_ingest_dto_handoff.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_ingest_dto_handoff	混合更新、撤回和 NLRI 二进制存储，未检查旧 DTO 结构和复制次数。
+ci/bmp_ingest_pool_failure.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_ingest_pool_failure	坏帧隔离、线程清理、停止重启，缺池崩溃时挂起回调必须全部完成的注入验证。
+ci/bmp_ingest_resource_limits.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_ingest_resource_limits	半包占用、超长帧拒绝和健康连接隔离，缺等待初始化超时的断言。
+ci/bmp_ingest_threads.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_ingest_threads	验证两客户端的解析与写入线程、超额连接和关闭，缺 JS 池调度全场景。
+ci/bmp_interactive_read_no_fence.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_interactive_read_no_fence	SQLite 写事务期间拓扑、详情和 Route Lens 只读快照，缺完整调用次数断言。
+ci/bmp_log_level_propagation.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_log_level_propagation	两个 SQLite 连接随日志等级切换追踪，缺回复必须晚于异步日志钩子结束的跨进程时序。
+ci/bmp_manual_stale_purge.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_manual_stale_purge	手工清理 140 条并验证路由及分析失效事件，缺 20000 条首批 changedCount 和重建调度。
+ci/bmp_manual_stale_purge_sqlite.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_manual_stale_purge_sqlite	双源与双 RIB 清理隔离和 SQLite 快照，未验证原写池调用顺序。
+ci/bmp_mock_loc_rib_lifecycle.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_mock_loc_rib_lifecycle	实际模拟器写入、会话及本地统计和路由，缺默认 Loc-RIB 的单条 EOR 只触发一个拓扑事件。
+ci/bmp_mock_non_ip_lifecycle.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_mock_non_ip_lifecycle	EVPN、BGP-LS、FlowSpec 历史序列及路由身份，缺原生成器每次宣告与替换的事件数组比对。
+ci/bmp_monitor_ui_lifecycle.js	covered	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_monitor_ui_lifecycle|scripts/rust-e2e/shared-views.spec.js	复用共享 Vue 窗口激活与订阅生命周期原断言，另校验 Rust 同源重连后旧标识和更新。
+ci/bmp_non_ip_bulk_refresh.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_non_ip_bulk_refresh	两源非 IP 路由批量替换、键与 ID 稳定及撤销，缺原批处理统计。
+ci/bmp_packet_parser.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_packet_parser	Initiation 和多条 UPDATE 的报文解析树，缺 JS 所有字段和偏移组合。
+ci/bmp_peer_up_common_tlvs.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_peer_up_common_tlvs	111.pcapng 双 RIB 的混合索引、VRF、时间戳、序号、后续更新，坏索引和截断不改变所有者，v3/v4 普通 VRF。未比对 JS 摘要字符串。
+ci/bmp_persistence_bulk_refresh.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_bulk_refresh	750 条刷新、局部替换与撤销后时间戳和引用一致，未复验 5000 条合并为 20 次 SQL。
+ci/bmp_persistence_client.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_persistence_client	WAL、撤回、重开恢复和非法筛选，缺背压和排空时序。
+ci/bmp_persistence_current_refs.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_current_refs	新旧代引用、撤销和 EOR 清理，缺原 5000 条预取查询次数。
+ci/bmp_persistence_descriptor_reuse.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_descriptor_reuse	双 RIB 各 64 条共享属性和元数据，未检查原描述符创建次数。
+ci/bmp_persistence_existing_objects.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_existing_objects	重启后重放 501 条再新增一条，旧 ID 保留，缺只插入缺失对象的 SQL 计数。
+ci/bmp_persistence_mutation.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_mutation	路由键、属性、详情和撤销后清理，未复现全部对象修改路径。
+ci/bmp_persistence_node_fork.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_persistence_node_fork	断开重连、活动路由与键排序。缺原 Node 子进程双轮运行以及等待 44 条、不完整 55 条和完整 55 条的三次读取。
+ci/bmp_persistence_open_owned_status.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_persistence_open_owned_status	重开后客户端库计数和清理，缺写线程独占打开路径的调用监控。
+ci/bmp_persistence_partitions.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_partitions	混合地址族与双 RIB 隔离、引用和撤销。Rust 用作用域共享表，原分区名称唯一性和固定清单无同构对象。
+ci/bmp_persistence_query_statistics.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_query_statistics	属性增长、索引计划及分页，缺旧读连接的统计信息刷新。
+ci/bmp_persistence_refresh.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_refresh	重放后 ID 与属性不变、时间戳更新，缺原上下文重建矩阵。
+ci/bmp_persistence_stale_purge.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_persistence_stale_purge	三个 RIB 的到期数据清理，未逐字段比对 affectedScopes、hasMore 与故障恢复。
+ci/bmp_persistence_storage_regressions.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_storage_regressions	路径标记、属性和引用回收，缺被拒绝批次不能回滚既有序号的故障恢复矩阵。
+ci/bmp_persistence_store.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_store	WAL、筛选、分页、撤销和重开，未逐字段核对 JS 批次返回的 deltas、scope 与 mutation。
+ci/bmp_persistence_sweep_scheduler.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_persistence_sweep_scheduler	EOR 与断连后的到期状态，未复现调度器定时器与调用次数。
+ci/bmp_persistence_topology.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_persistence_topology	会话和实例的持久身份和拓扑快照，缺原多次重连后的逐字段 routeSummary 对照。
+ci/bmp_persistence_withdraw_identity.js	partial	rust/sub-process/bmp/tests/ci_bmp/storage.rs#bmp_persistence_withdraw_identity	EVPN、BGP-LS、FlowSpec 详情和撤销后查空，缺原 MP_UNREACH 字段与旧标识逐一转换。
+ci/bmp_persistence_worker_e2e.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_persistence_worker_e2e	TCP 写入、WAL、客户端及双 RIB 所有者详情、Lens 和分析计数、重开恢复。缺 Electron 独立进程种类及旧库 sidecar 清理。
+ci/bmp_persistent_route_key.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_persistent_route_key	重连后来源与路由键稳定、连接标识变化，缺旧格式和全地址族组合。
+ci/bmp_prefix_normalization_fast.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_prefix_normalization_fast	固定与伪随机 IPv4 的全掩码规范化、IPv6 样例，缺内存分配次数、前缀冲突与地址族错误。
+ci/bmp_protocol_correctness.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_protocol_correctness	双向 Add-Path、同帧坏条隔离、截断帧拒绝、下一帧恢复及双连接独立写库，缺原写入失败注入和全部 NLRI 组合。
+ci/bmp_protocol_review_regressions.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_protocol_review_regressions	Peer 和 Loc-RIB 坏 Peer Down 不撤销路由，四组 AS4_PATH 与 AGGREGATOR。缺全部通知原因及错误帧后的会话状态。
+ci/bmp_rd_identity.js	covered	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_rd_identity	两种二进制 RD 同显 65000:7，Peer 和 Loc-RIB 均按原始 RD 区分，拒绝仅用显示值选择，路径 ID 11 的 VPNv4 同前缀两条均可查详情。
+ci/bmp_reconnect_no_eor_timeout.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_reconnect_no_eor_timeout	无 EOR 重连后两类路由过期并通知，未复现旧超时调度细节。
+ci/bmp_reconnect_scope_timeout.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_reconnect_scope_timeout	同源只清理到期范围、保留另一范围，缺全部重连计时矩阵。
+ci/bmp_repeated_ingest_baseline.js	partial	rust/sub-process/bmp/tests/ci_bmp/benchmark.rs#bmp_repeated_ingest_baseline	原百万路由基线文件散列及计时报告完整性，缺原 JS 比较程序错误输入与命令行退出码。
+ci/bmp_repeated_ingest_tcp.js	partial	rust/sub-process/bmp/tests/ci_bmp/benchmark.rs#bmp_repeated_ingest_tcp	两种 RIB 各 5000 条重放、三处样本、5001/5002 总数和 lastSeen 刷新，缺原独立子进程生成的 4 条摘要及散列格式。
+ci/bmp_restart_page_restore.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_restart_page_restore	重开后的第二页、离线状态与路由恢复，缺 Vue 页面缓存与重载检查。
+ci/bmp_route_aging_integration.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_route_aging_integration	SQLite 刷新超时和 EOR 后路由回收，未验证所有旧老化时序。
+ci/bmp_route_analysis_identity.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_analysis_identity	QP 五种 DQPN、IP 覆盖、qp 文本精确匹配与聚合。缺 EVPN 网关替换及重复刷新合并为一次的 JS 缓存断言。
+ci/bmp_route_analysis_regressions.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_analysis_regressions|rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_persisted_delta	AF 名称与数字、VPN 标签顺序、社区去重、30 个出口中最后一个冲突、跨页证据。原服务的每类保留上限和截断分页未模拟。
+ci/bmp_route_assurance.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance	五阶段漏斗、设备名与地址筛选、证据文本及翻页、2005 条 Global 路由及同出口 Add-Path 不误报。缺旧 JS 的 EVPN/MVPN routeLensQuery 文本格式和无效 IP 对象回退。
+ci/bmp_route_assurance_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_app	停服时拒绝查询和启用分析并不建库。JS 指定 BMP未启动，Rust 按已确认的 HTTP 409 和 BMP_NOT_RUNNING 返回较长文案。
+ci/bmp_route_assurance_async_query.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_async_query	300 条分析期间并发读取状态，缺 JS 筛选缓存未命中时让出事件循环以及取消断言。
+ci/bmp_route_assurance_incremental.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_incremental	添加不同阶段路由后核对异常数量与分类，缺原增量更新调用监控。
+ci/bmp_route_assurance_performance.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_performance	每阶段 100 个前缀、半数错位的性能样本，未验证原百万规模。
+ci/bmp_route_assurance_persisted.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_persisted	重开恢复 stale、重连分状态聚合和 EOR 清理，1 活动加 1 过期时扫描 2 条、筛选 1 条。缺原引导加载器分页与缓存对象裁剪断言。
+ci/bmp_route_assurance_persisted_delta.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_persisted_delta	提交、撤回及重复替换后验证 scannedPathCount 与首页外的证据计数，缺原双页引导回调次数及 cacheHit。
+ci/bmp_route_assurance_races.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_races	并发查询和撤回只返回完整快照，缺重建期间延迟到达的未提交 delta 拒绝与调度断言。
+ci/bmp_route_assurance_service.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_service	启用、禁用、分页及非法请求，未验证缓存修订次数。
+ci/bmp_route_assurance_stream.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_stream	多邻居策略前后路由分组，未覆盖原流式处理的全部边界。
+ci/bmp_route_assurance_update_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_update_app	数据变动失效通知及停止重启，未覆盖窗口完成订阅与取消。
+ci/bmp_route_assurance_worker_cache.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_assurance_worker_cache	重复查询及更新撤销后的分析结果一致性，未验证旧缓存命中次数。
+ci/bmp_route_detail_identity.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_route_detail_identity	双 RIB 五个 QP 路由键及 ID 唯一性与详情，缺 legacyRouteKey 冲突及其余复杂 NLRI 全组合。
+ci/bmp_route_detail_readable.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_route_detail_readable	IPv4、EVPN、BGP-LS 与 FlowSpec 详情，未复验原前端全部可读字段。
+ci/bmp_route_detail_ui.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_route_detail_ui	双 RIB 详情路由键与非法键拒绝，未复现 Vue 过期响应竞争。
+ci/bmp_route_lens.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_lens	多阶段、路径标记、精确与覆盖查询及属性变化。缺 JS 历史快照全组合与各个匹配原因逐字段断言。
+ci/bmp_route_lens_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/analysis.rs#bmp_route_lens_app	停服拒绝查询指定前缀且不建库。JS 指定 BMP未启动，Rust 按已确认的 HTTP 409 和 BMP_NOT_RUNNING 返回较长文案。
+ci/bmp_route_path_attributes.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_route_path_attributes	重开后属性完整性和未知属性保留，缺全部编码排列。
+ci/bmp_runtime_failure.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_runtime_failure	实际端口冲突、启动重试、停止事件和端口释放，缺空闲写线程故障注入。
+ci/bmp_session_lifecycle.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_session_lifecycle	v3 和 v4 客户端、四种地址族及会话状态，缺旧事件全序验证。
+ci/bmp_source_instance_config.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_source_instance_config	H3C 默认值、自定义模板和 TLV 范围，缺 IPC 与 worker 传递全链路。
+ci/bmp_source_scoped_fence.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_source_scoped_fence	单源持有写锁时可清理另一源，缺 JS 解析和写入屏障回调验证。
+ci/bmp_sql_trace.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_sql_trace	SQL 参数脱敏、规范化、行数、截断和日志级别，缺原 JS 全部语句钩子。
+ci/bmp_sql_trace_routing.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_sql_trace_routing	写入、失败和独立日志接收器隔离，缺 Electron 文件分流与跨进程日志。
+ci/bmp_stale_purge_app_ui.js	partial	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_stale_purge_app_ui	两类 RIB 拒绝过期选择并正确清理，未模拟窗口和延迟操作。
+ci/bmp_statistics_persistence.js	covered	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_statistics_persistence	真实 TCP 统计值 80，独立只读 SQLite 核对落盘记录，重开后逐字节不变，离线会话按当前状态投影，实例报告为空。
+ci/bmp_statistics_worker.js	covered	rust/sub-process/bmp/tests/ci_bmp/lifecycle.rs#bmp_statistics_worker	四种策略阶段和 Loc-RIB 计数、未提交写事务期间读快照、离线状态及重连后只更新 Pre-In。实时端口与新 TCP 连接比对，旧报告保持离线。
+ci/bmp_tcp_ao_app.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_tcp_ao_app	TCP-AO 配置引用、凭据过滤及无密钥拒绝启动，缺原 helper 热更新。
+ci/bmp_tcp_auth_forward.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_tcp_auth_forward	AO 和 MD5 配置不匹配、空密钥时禁止明文监听，缺实际 Linux 转发链路。
+ci/bmp_thread_count_config.js	partial	rust/sub-process/bmp/tests/ci_bmp/runtime.rs#bmp_thread_count_config	线程数默认值、边界、持久化及非法值拒绝，缺 Electron IPC 传参检查。
+ci/bmp_timestamp.js	covered	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_timestamp	原始秒、微秒、毫秒截断，999999 微秒为 999 毫秒，1000000 与 u32::MAX 忽略越界小数且保留原始值。
+ci/bmp_v4_parser.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_v4_parser	两版草案、PEN 与原始字节、组和单 NLRI 索引、未知位置、序号精度和三种时间戳长度。原脚本还检查 EVPN VNI 与 MPLS 双标签、会话 EOR 单次广播等组合。
+ci/bmp_vpnv6_mapped_next_hop.js	partial	rust/sub-process/bmp/tests/ci_bmp/protocol.rs#bmp_vpnv6_mapped_next_hop	原三组 VPNv6 实包、两种 RIB 列表和详情均验证映射、原生及链路本地双下一跳。Rust 为类型化属性，缺旧 attr_json 非规范字符串重开和 lean 流式投影。

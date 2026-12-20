@@ -1,0 +1,1847 @@
+{
+    "revision": "5ab29a79409b733eec9cc1408432fe4ef99bb31b",
+    "scope": "git ls-files scripts",
+    "notes": [
+        "npm 只统计 package.json scripts 中直接出现的文件路径。build 单列打包入口。",
+        "exports 记录 CommonJS 静态导出，含对象子键。importedBy 仅记录 scripts、test 和根 Vite、Playwright 配置内的静态相对 require 和 import。",
+        "localDependencies 使用原相对引用解析出的仓库路径，外部目录可省扩展名。relatedLocations 仅补充部分路径调用、资源和指纹位置。缺少引用记录不代表文件可删除。",
+        "各项均为迁移前清单。SHA-256 针对工作区原始文件字节。"
+    ],
+    "summary": {
+        "total": 178,
+        "js": 109,
+        "commonJs": 67,
+        "npmEntries": 95,
+        "directNpmEntries": 61,
+        "npmTargets": 39,
+        "testFilesImportingScripts": 91,
+        "groups": {
+            "传输和日志模拟": {
+                "count": 5,
+                "action": "首批并行实现 Rust CLI"
+            },
+            "路由协议模拟": {
+                "count": 3,
+                "action": "补齐共享编码后并行实现 Rust CLI"
+            },
+            "其他协议模拟": {
+                "count": 8,
+                "action": "按协议补齐依赖后迁移，保留现有模拟端"
+            },
+            "原生运行库": {
+                "count": 20,
+                "action": "保留 Electron 构建和验证，按 Rust 运行时需求单独验收"
+            },
+            "构建和发布": {
+                "count": 10,
+                "action": "保留构建钩子，按产物分开处理 Rust 发布"
+            },
+            "开发入口和文档": {
+                "count": 5,
+                "action": "保留 JS 启动器和前端工具链"
+            },
+            "测试和手工检查": {
+                "count": 35,
+                "action": "原样保留，另做跨实现检查"
+            },
+            "独立互通环境": {
+                "count": 28,
+                "action": "保留独立对端和设备恢复流程"
+            },
+            "基准和审计": {
+                "count": 16,
+                "action": "保留测量方法，新增 Rust 场景单独版本化"
+            },
+            "基准记录": {
+                "count": 43,
+                "action": "保留原始数据、指纹和说明"
+            },
+            "固定资源": {
+                "count": 5,
+                "action": "保留路径和字节，生成器单独比对"
+            }
+        }
+    },
+    "files": [
+        {
+            "path": "scripts/benchmarks/BGP_WRITE.md",
+            "group": "基准记录",
+            "sha256": "216576a7db69afaa6055e561aa101bb804e5f0f32b633dbaacd12e59ca125fdf"
+        },
+        {
+            "path": "scripts/benchmarks/BMP_RUST_INGEST.md",
+            "group": "基准记录",
+            "sha256": "361bacdea74601ced99b3ad50fcd65930d6936adf3071fa67793c1dd5ee76a5c"
+        },
+        {
+            "path": "scripts/benchmarks/audit_bmp_rust_ingest.py",
+            "group": "基准和审计",
+            "sha256": "02c8917880ae03e4386e736f807f1fd7b544c0e037ab55c84c38105f18fd953a"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bgp_write_1m_m4pro_20261220.json",
+            "group": "基准记录",
+            "sha256": "08c36236d3f016e92063a51da69933bd14cdd1a838dcf805b2875bc59f1f9cd1"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bgp_write_1m_m4pro_20261220_v2.json",
+            "group": "基准记录",
+            "sha256": "6ae821a0d9b577b2b42887aa0eb63407bb7a14ff82cad81c473309dad96ed025"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_repeated_ingest_1m_m4pro_20261003.json",
+            "group": "基准记录",
+            "sha256": "cac2a0275508477a08be54ce177540024f351e70efcd39ddc202b8cd592f0954",
+            "importedBy": ["scripts/benchmarks/bmp_rust_ingest_benchmark.js:46"]
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_ingest_1m_m4pro_20261220.json",
+            "group": "基准记录",
+            "sha256": "49aae28f74ef9df9b902e4c804c670de62d9f0b3cbfc11fe17b6618639c8929a"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_ingest_1m_m4pro_20261220_v2.json",
+            "group": "基准记录",
+            "sha256": "a9160d0bcc7f7f7f8255a5b8d93d16392811f3e15490f2c41c6d8a6e1056f615"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_ingest_1m_m4pro_20261220_v2_audit.json",
+            "group": "基准记录",
+            "sha256": "6bd95f3430e99ce8647b0b63efa3f0af7b796671a4bbe0dc8b9d5b4962c04f19"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_ingest_1m_m4pro_20261220_v3.json",
+            "group": "基准记录",
+            "sha256": "d08b7dc1cd3eefb94993d4298de5d76821339bc537579b455d5637ca1683ac96"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_ingest_1m_m4pro_20261220_v3_audit.json",
+            "group": "基准记录",
+            "sha256": "e742d482b38579000cfd3c57ac7442cd88288aab1cac2784a1ce7b3e87d5a95a"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_threads_1m_m4pro_20261220_v3.json",
+            "group": "基准记录",
+            "sha256": "c4fcac491fe87fda70043703e32b4100a0a8044537f8c7e7217fb8fb8158256d"
+        },
+        {
+            "path": "scripts/benchmarks/baselines/bmp_rust_threads_1m_m4pro_20261220_v3_audit.json",
+            "group": "基准记录",
+            "sha256": "2a11ab5884f8351060b13eab132796aa1adaa8872c7fbed3b049f1d70a1ac8fa"
+        },
+        {
+            "path": "scripts/benchmarks/bgp_route_group_regeneration_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "85f1b2006f75c6a44fd0a5c2aeb03144525b49d67275dc8c191392cf186b6d7a",
+            "localDependencies": [
+                "electron/worker/core/workerMessageHandler",
+                "electron/worker/bgp/bgpWorker",
+                "electron/worker/bgp/bgpInstance",
+                "electron/worker/bgp/bgpPeer",
+                "electron/worker/bgp/bgpRouteSqliteStore",
+                "electron/const/bgpConst"
+            ]
+        },
+        {
+            "path": "scripts/benchmarks/bgp_route_scale_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "5332a840f772bdd60112b8de94c325aedf6c143699bc9c58f880831f709eeb7f",
+            "localDependencies": ["electron/worker/bgp/bgpRouteSqliteStore", "electron/worker/bgp/bgpRoute"]
+        },
+        {
+            "path": "scripts/benchmarks/bgp_write_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "07ef39b8d341a048264d32ab3db089a3d404d1f823c079400689446a5764ebed"
+        },
+        {
+            "path": "scripts/benchmarks/bmp_persistence_ingest_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "061f976424aff098cc62baf2966e6f8de228db1fe580c04b2510bb44dc2f3709",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "electron/const/bgpConst",
+                "electron/worker/bmp/bmpBgpRoute",
+                "electron/worker/bmp/bmpBgpSession",
+                "electron/worker/bmp/bmpPersistenceClient",
+                "electron/worker/bmp/bmpPersistenceStore",
+                "electron/worker/bmp/bmpPersistenceMutation"
+            ]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_repeated_ingest_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "25c0e28d748a50e54023781ad9181615d2355dba2d7c88b71bb49d4d3c0004e6",
+            "localDependencies": ["electron/const/bmpConst", "electron/worker/core/protocolProcessHost"]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_route_scale_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "0b63d93952f99c01913a0bbe0f8eeaf67973f0ae95f41355227afd4d2c2338b9",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "electron/const/bgpConst",
+                "electron/worker/bmp/bmpBgpRoute",
+                "electron/worker/bmp/bmpBgpSession",
+                "electron/worker/bmp/bmpPersistenceStore",
+                "electron/worker/bmp/bmpPersistenceMutation"
+            ]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_rust_ingest_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "dc65f77466c25586f6851b37364099af4708158160684cdcea17e1862946b219",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "scripts/mockBmpClient.js",
+                "scripts/benchmarks/baselines/bmp_repeated_ingest_1m_m4pro_20261003.json"
+            ],
+            "exports": ["run"],
+            "importedBy": ["scripts/benchmarks/bmp_rust_threads_benchmark.js:6"]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_rust_threads_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "1711d1238127e62fa6f91998527648d9025d2f9bc74cdb15b36dcdd2426753d2",
+            "localDependencies": ["scripts/benchmarks/bmp_rust_ingest_benchmark.js"]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_stale_purge_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "1fe0d984863b75504e89a3874a4e1ec84e4f94b982e8bcb88465217fe3ec99bb",
+            "localDependencies": [
+                "electron/worker/bmp/bmpPersistenceStore",
+                "electron/worker/bmp/bmpBgpSession",
+                "electron/worker/bmp/bmpBgpInstance",
+                "electron/worker/bmp/bmpBgpRoute",
+                "electron/worker/bmp/bmpPersistenceMutation"
+            ]
+        },
+        {
+            "path": "scripts/benchmarks/bmp_stale_purge_full_gc.js",
+            "group": "基准和审计",
+            "sha256": "c38990dac02ac5a61bc46938e045a3601a6c809c976013e74b47fe9ef3c20c8c",
+            "localDependencies": ["electron/worker/bmp/bmpPersistenceStore"]
+        },
+        {
+            "path": "scripts/benchmarks/compare_bgp_write_baseline.js",
+            "group": "基准和审计",
+            "sha256": "c7a79e886adb63c857c170bc77e425be4e3770915ea95248c7385492450bb108"
+        },
+        {
+            "path": "scripts/benchmarks/compare_bmp_repeated_ingest_baseline.js",
+            "group": "基准和审计",
+            "sha256": "cdf61d45c5fbd2873882157dd6c39314c2824d4351c28292dd0eeeb443ad41a5"
+        },
+        {
+            "path": "scripts/benchmarks/compare_bmp_repeated_ingest_benchmarks.js",
+            "group": "基准和审计",
+            "sha256": "a67cfd345227c895101aeddd746f1ac375d55bb5ff6b1a9b426f1612d5f70e8d"
+        },
+        {
+            "path": "scripts/benchmarks/compare_bmp_rust_ingest_baseline.js",
+            "group": "基准和审计",
+            "sha256": "bf5d23cb4e61dfa45a45b55303b35f09b45b5ee6690b81ec0ea4ebc663cf7ab5"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_ab1mPeer.json",
+            "group": "基准记录",
+            "sha256": "b58c7e1adb85702c06a3b37ee9c953541be9724f239bf48bacc25e6022409f83"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_ab200k.json",
+            "group": "基准记录",
+            "sha256": "dce5785cbf76ff9d209169c4d18c8e23ecddd5b672c157470c38adc7fc572e03"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_diagnosis.json",
+            "group": "基准记录",
+            "sha256": "39a7a2e0d3fc25be6b3e9fbad1a4b012b24b0ed3aee223bfc3348d8255795832"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fix_epoch.json",
+            "group": "基准记录",
+            "sha256": "f7e4d46f27116acfdd763dd651a5f1ad7461a98a87b308a9d6595d71d29a92fe"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fix_loc_rib.json",
+            "group": "基准记录",
+            "sha256": "1498f62548d7b44b804c594dfc1d39d847ae72ee4d0ea367a52d6f79081b40cd"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fix_peer.json",
+            "group": "基准记录",
+            "sha256": "667e930d898dbdda9896163f31853a17ab32695fdc33b7805fb30e86cb28a75b"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fix_prefix.json",
+            "group": "基准记录",
+            "sha256": "012115d21a0651a9519df8d86622ccfb44731b5a5465daccc654c0d62ba278d9"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fix_summary.json",
+            "group": "基准记录",
+            "sha256": "54c8de7b00cfc4e32d881176e62b27d8814f3d876e12005a5180de2990445ce9"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_fullAnalyze1mPeer.json",
+            "group": "基准记录",
+            "sha256": "98ad89496352c37fa682356d56c499f5109a79dffbfc1120d8a289409e29cde9"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_locRibPlan1m.json",
+            "group": "基准记录",
+            "sha256": "959a4f437942ce82b495ede784bc31bb32d48c7a0dbfb38435ef88121b4d5bb6"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/cleanup_orderedIndex1mPeer.json",
+            "group": "基准记录",
+            "sha256": "67d4f390f4cd0de2d043d9068828a675c37ef2d9d3d9c1ae73de0a39431311e2"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/ingest.json",
+            "group": "基准记录",
+            "sha256": "d27f90f976aebe6c9642921879c4f096fdeaed400405e1f53a21061cce4057b1"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/ingest.log",
+            "group": "基准记录",
+            "sha256": "aaaf79445bfc8b6229c61f31af5ac7b1ecb406f33ca2336caa995902542b103f"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/ingest_comparison.json",
+            "group": "基准记录",
+            "sha256": "61ae106927ee1b97b80f027d41c0a1a9772746040351e5026cac8a3f988911c3"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/invocations.json",
+            "group": "基准记录",
+            "sha256": "73b468ec8c3e877338b241810f8a8d5c58eb2d9135cbf85e362993a50c37b72d"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/provenance.json",
+            "group": "基准记录",
+            "sha256": "a6e2b04f7c87566f64fe9f1cb23136a7abb9521d773faee0aa5c8b9bd15f5cbc"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/route_assurance.log",
+            "group": "基准记录",
+            "sha256": "867331f6e793d01c62e022795d4cf90f4b54f785d652ac4543bb77ac026f90f8"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/run_status.json",
+            "group": "基准记录",
+            "sha256": "68d90b3dd44a03424f9de28bc4cfe6fcca84f81c2605118630ad83020e927463"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/stale_full_gc.json",
+            "group": "基准记录",
+            "sha256": "6336cf1dc59ff12858bdbac9983df4e02fec13de8b1b538c33c6af222cb7ffb7"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/stale_full_gc.log",
+            "group": "基准记录",
+            "sha256": "013048512ef2b36b3f8407c41816ac852a2b15d2a5c420ede4bc218b1b0fee12"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/stale_full_gc_comparison.json",
+            "group": "基准记录",
+            "sha256": "d74b0d20cd9ffcc532c3b1a83d9802c7376645e1f6073fda458d14eacbced91f"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/summary.csv",
+            "group": "基准记录",
+            "sha256": "7b3a9ecd28fbfb9994b97648e67f884968370640600307d0e3c8e05dd0f8864f"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_latest_20261007/summary.json",
+            "group": "基准记录",
+            "sha256": "5d70f6173c95a64bde524d0713b1f0a86495d8f86001482754c5bdeed037c86b"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/after.json",
+            "group": "基准记录",
+            "sha256": "f1fd7df05256ce2b50ae093a4046844698f94aff84d9354ae48ffe47704f6d17"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/before.json",
+            "group": "基准记录",
+            "sha256": "5bdbb29fbe2f86e567ca2db418d6dc60dc7b9c9c544f8a52240723b90de3143e"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/before_after.json",
+            "group": "基准记录",
+            "sha256": "f7bb87a43aacee84a0158b816754f8aac932713c0dcef054d50cee5de6c036df"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/historical_comparison.json",
+            "group": "基准记录",
+            "sha256": "6575c7913ef2a5f47cea688a9215964015319a7b5d24d84d6e25de5678c30d00"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/stale_full_gc.json",
+            "group": "基准记录",
+            "sha256": "f4d5eebc06c9449c36508df55d6f92e19fac52873e74830a2c035966a63a8a97"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/stale_full_gc_before.json",
+            "group": "基准记录",
+            "sha256": "e385a73c46808d8906ea11c2007fb0fc447dc9b7025f2b42a03fdcd29aa43b46"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/stale_full_gc_comparison.json",
+            "group": "基准记录",
+            "sha256": "05139f6db7755c0c2f161f15acad81201c397e7261ac85f9d5ccb98dece54f0b"
+        },
+        {
+            "path": "scripts/benchmarks/reports/bmp_review_20261005/validation.json",
+            "group": "基准记录",
+            "sha256": "65202a4cdc64a9e0a52a4206da8b4b79c554d0e9972d8eff58c3e4aaad13edcc"
+        },
+        {
+            "path": "scripts/benchmarks/rpki_sqlite_scale_benchmark.js",
+            "group": "基准和审计",
+            "sha256": "cea37567152f78039ce7d4d6eaa0229af4d153de2043d97131eb4def76608ccd",
+            "npm": ["benchmark:rpki-sqlite"],
+            "localDependencies": ["electron/worker/rpki/rpkiSqliteStore"]
+        },
+        {
+            "path": "scripts/better-sqlite3-rebuild-lock.js",
+            "group": "原生运行库",
+            "sha256": "e5d9b5860cd3badcaa4ed42c6c8841c61fd4fb8e74229e77ff4c945d65a68fda",
+            "exports": [
+                "LOCK_MAX_AGE_MS",
+                "LOCK_POLL_MS",
+                "LOCK_WAIT_TIMEOUT_MS",
+                "acquireRebuildLock",
+                "lockFilePath",
+                "processIsRunning",
+                "readLock",
+                "removeStaleLock",
+                "sleepSync",
+                "waitForRebuild"
+            ],
+            "importedBy": [
+                "scripts/rebuild-better-sqlite3.js:4",
+                "scripts/smoke-better-sqlite3-runtime.js:5",
+                "test/ci/better_sqlite3_runtime.js:7"
+            ]
+        },
+        {
+            "path": "scripts/bmp-worker-loader.js",
+            "group": "测试和手工检查",
+            "sha256": "9463f6ed4eaa35f4036c7ae7aa342d51d89e2057c573e008ac0105eacc252351",
+            "exports": ["loadBmpWorkerClassFromFile", "patchBmpWorkerSource"],
+            "importedBy": ["scripts/e2e-support/bmp.js:139", "test/ci/helpers/bmpWorkerLoader.js:2"]
+        },
+        {
+            "path": "scripts/build-libyang-runtime.ps1",
+            "group": "原生运行库",
+            "sha256": "b2901b34d2ae7a140116b2eed4c7d281d29d21d8c1652b0e9704fc16c9f6be66",
+            "npm": ["libyang:build:windows"]
+        },
+        {
+            "path": "scripts/build-libyang-runtime.sh",
+            "group": "原生运行库",
+            "sha256": "329e11c1a07260c493cee31fe0de7a9a5a0d11473f84e98c94301f3e1671dacf",
+            "npm": ["libyang:build:unix"]
+        },
+        {
+            "path": "scripts/build-linux-deb.js",
+            "group": "构建和发布",
+            "sha256": "ac9eb894791edb9fd5dd7057eb2347db7edfad8430b836cbbc4ebe28862c8077",
+            "localDependencies": ["scripts/prepare-linux-package.js", "scripts/verify-packaging-runtime.js"],
+            "exports": [
+                "buildLinuxDeb",
+                "debianArchitecture",
+                "directorySizeBytes",
+                "expandArtifactName",
+                "normalizeTreeModes",
+                "patchPackagedElectronRpath",
+                "renderControl",
+                "renderDesktopEntry",
+                "renderPostInstall",
+                "renderPreRemove",
+                "renderPostRemove",
+                "verifyUnpackedExecutable"
+            ],
+            "importedBy": ["scripts/build-linux-distribution.js:3", "test/ci/yang_libyang_packaging.js:48"]
+        },
+        {
+            "path": "scripts/build-linux-distribution.js",
+            "group": "构建和发布",
+            "sha256": "c5f3c93d7f1fad18d5edce8dbb7102c267b196697ff01be52cfd5393d26ec8ec",
+            "npm": ["dist:linux", "dist:linux:x64", "dist:linux:arm64"],
+            "localDependencies": ["scripts/build-linux-deb.js", "scripts/prepare-linux-package.js"],
+            "exports": ["builderArguments", "buildLinuxDistribution"],
+            "importedBy": ["test/ci/yang_libyang_packaging.js:49"]
+        },
+        {
+            "path": "scripts/build-tcp-auth-helper.sh",
+            "group": "原生运行库",
+            "sha256": "0acab8c5093e3d4c5563104ac1aa7213364406cf0a9d36800ace9d46645129ed",
+            "npm": ["tcp-auth:build"]
+        },
+        {
+            "path": "scripts/captureDocsScreenshots.js",
+            "group": "开发入口和文档",
+            "sha256": "5fa652d233307dd742e81bbc433c178334178d6b750a4e4f85beb3252b6f0ce0",
+            "npm": ["docs:screenshots"],
+            "localDependencies": [
+                "electron/app/systemApp",
+                "electron/const/bgpConst",
+                "electron/window/monitorWindowManager",
+                "scripts/mockNetconfServer.js"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/bgp-nlri-editor.js",
+            "group": "测试和手工检查",
+            "sha256": "dea6c3fe0289be8f938a3264848974a74bf06e85b5f39882e091bf733adecd0d",
+            "localDependencies": ["scripts/e2e-support/electron-test.js"],
+            "exports": ["ipv4TestPrefix", "openIpv4Section", "expandNlriPattern", "configurePrefixPaths"],
+            "importedBy": ["test/e2e/bgp-route-pages.spec.js:7", "test/e2e/bgp.spec.js:1"]
+        },
+        {
+            "path": "scripts/e2e-support/bgp.js",
+            "group": "测试和手工检查",
+            "sha256": "36a0b87f366fab29986a4a72a175819efaac3dceb6a5a1b8e570e125c442dcde",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": [
+                "BgpE2eController",
+                "bgpBrowserMockScript",
+                "bgpPageApiScript",
+                "createBgpPageState",
+                "handlePageCall"
+            ],
+            "importedBy": [
+                "scripts/e2e-support/index.js:1",
+                "scripts/e2e-support/page-browser-mocks.js:2",
+                "scripts/e2e-support/page-controller.js:3",
+                "test/integration/bgp/route-pages.js:2",
+                "test/integration/bgp/sr-policy.js:5",
+                "test/integration/bgp/vlan-peers.js:6"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/bmp-raw-analyzer.js",
+            "group": "测试和手工检查",
+            "sha256": "5772fa4da8e32d18c2e5f119928a0bf69f36636a4b5717509deaeebbeeebdfcb",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "electron/const/bgpConst",
+                "electron/utils/bmp/bmpUtils",
+                "electron/utils/bgp/bgpPacketParser"
+            ],
+            "exports": ["analyzeBmpFile", "analyzeBmpStream", "bgpRouteGroups", "ribTypeFromFlags"],
+            "importedBy": [
+                "scripts/huawei-bmp-lifecycle-e2e.js:6",
+                "scripts/huawei-bmp-loc-rib-modes-e2e.js:4",
+                "scripts/huawei-bmp-vpn-flake-e2e.js:5"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/bmp.js",
+            "group": "测试和手工检查",
+            "sha256": "67c79819348789e983d60c9623ef6f7dd812f736c29cd815e746c0efed8cec93",
+            "localDependencies": ["scripts/bmp-worker-loader.js", "scripts/e2e-support/packaged-app.js"],
+            "exports": ["BmpE2eController", "bmpBrowserMockScript"],
+            "importedBy": [
+                "scripts/e2e-support/huawei-bmp-live-suite.js:5",
+                "scripts/e2e-support/index.js:2",
+                "scripts/huawei-bmp-lifecycle-e2e.js:5",
+                "scripts/huawei-bmp-live-smoke.js:4",
+                "scripts/huawei-bmp-loc-rib-modes-e2e.js:3",
+                "scripts/huawei-bmp-vpn-flake-e2e.js:4",
+                "test/e2e/bmp-route-refresh.spec.js:2",
+                "test/e2e/bmp-stale-purge.spec.js:2"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/common.js",
+            "group": "测试和手工检查",
+            "sha256": "a28bb0c490025ce574bfd56b479029f765d1dedc4a970401a4d9deed357945b2",
+            "importedBy": [
+                "scripts/e2e-support/bgp.js:1",
+                "scripts/e2e-support/dhcp.js:1",
+                "scripts/e2e-support/ftp.js:2",
+                "scripts/e2e-support/grpc.js:1",
+                "scripts/e2e-support/hwtacacs.js:1",
+                "scripts/e2e-support/native.js:1",
+                "scripts/e2e-support/ntp.js:1",
+                "scripts/e2e-support/page-browser-mocks.js:1",
+                "scripts/e2e-support/page-controller.js:17",
+                "scripts/e2e-support/radius.js:1",
+                "scripts/e2e-support/rpki.js:1",
+                "scripts/e2e-support/snmp.js:1",
+                "scripts/e2e-support/syslog.js:1",
+                "scripts/e2e-support/tftp.js:2",
+                "scripts/e2e-support/tools.js:1",
+                "scripts/e2e-support/yang.js:28"
+            ],
+            "exports": [
+                "buildFeaturePageBrowserMockScript",
+                "delay",
+                "errorResponse",
+                "getFreeTcpPort",
+                "getFreeUdpPort",
+                "successResponse",
+                "timestamp"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/dhcp.js",
+            "group": "测试和手工检查",
+            "sha256": "c714740f1272e0bc4b5663d78fb3c81fb708bdaef8e14d97754cf3d466b7fd9a",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createDhcpPageState", "dhcpPageApiScript", "handlePageCall"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:3", "scripts/e2e-support/page-controller.js:4"]
+        },
+        {
+            "path": "scripts/e2e-support/electron-test.js",
+            "group": "测试和手工检查",
+            "sha256": "66cf60696d714cc94174c828adbbd06791f58372e82c7ff7137bf89b33aff7e7",
+            "importedBy": [
+                "scripts/e2e-support/bgp-nlri-editor.js:1",
+                "test/e2e/bgp-family-tree-tcp.spec.js:1",
+                "test/e2e/bgp-family-tree.spec.js:1",
+                "test/e2e/bgp-gobgp.spec.js:2",
+                "test/e2e/bgp-mrt-export.spec.js:1",
+                "test/e2e/bgp-mrt-import.spec.js:1",
+                "test/e2e/bgp-mvpn.spec.js:1",
+                "test/e2e/bgp-nlri-editor.spec.js:1",
+                "test/e2e/bgp-peer-label-add-path.spec.js:1",
+                "test/e2e/bgp-raw-packet.spec.js:1",
+                "test/e2e/bgp-route-pages.spec.js:8",
+                "test/e2e/bgp-vpn-evpn.spec.js:1",
+                "test/e2e/bgp.spec.js:2",
+                "test/e2e/bmp-huawei-live.spec.js:3",
+                "test/e2e/bmp-huawei-loc-rib-modes-live.spec.js:3",
+                "test/e2e/bmp-incremental-page.spec.js:1",
+                "test/e2e/bmp-loc-rib-instance-detail-modal.spec.js:1",
+                "test/e2e/bmp-offline-page.spec.js:1",
+                "test/e2e/bmp-route-detail-modal.spec.js:1",
+                "test/e2e/bmp-route-detail-tooltip.spec.js:1",
+                "test/e2e/bmp-route-refresh.spec.js:1",
+                "test/e2e/bmp-session-detail-modal.spec.js:1",
+                "test/e2e/bmp-source-instance-config.spec.js:1",
+                "test/e2e/bmp-stale-purge.spec.js:1",
+                "test/e2e/bmp-statistics-page.spec.js:1",
+                "test/e2e/bmp-write-pressure.spec.js:1",
+                "test/e2e/bmp.spec.js:1",
+                "test/e2e/changelog.spec.js:1",
+                "test/e2e/dhcp.spec.js:1",
+                "test/e2e/ftp.spec.js:1",
+                "test/e2e/grpc.spec.js:1",
+                "test/e2e/hwtacacs.spec.js:1",
+                "test/e2e/log-settings.spec.js:1",
+                "test/e2e/notification-lifecycle.spec.js:1",
+                "test/e2e/ntp.spec.js:1",
+                "test/e2e/process-resource-manager.spec.js:1",
+                "test/e2e/rpki.spec.js:1",
+                "test/e2e/snmp.spec.js:1",
+                "test/e2e/string-generator.spec.js:1",
+                "test/e2e/syslog.spec.js:1",
+                "test/e2e/tftp.spec.js:1",
+                "test/e2e/tools.spec.js:1",
+                "test/e2e/ui-components.spec.js:1",
+                "test/e2e/update-release-notes.spec.js:1",
+                "test/e2e/yang-large-rpc.spec.js:1",
+                "test/e2e/yang.spec.js:1"
+            ],
+            "exports": ["test", "expect"],
+            "localDependencies": ["scripts/e2e-support/packaged-app.js"]
+        },
+        {
+            "path": "scripts/e2e-support/ftp.js",
+            "group": "测试和手工检查",
+            "sha256": "974ca21e6c724e4e97d801bfa8d360811fdddb56d072248e7f50947f40a54dd9",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["cleanup", "createFtpPageState", "ftpPageApiScript", "handlePageCall", "runClient"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:4", "scripts/e2e-support/page-controller.js:5"]
+        },
+        {
+            "path": "scripts/e2e-support/gobgp-bmp-lab.js",
+            "group": "独立互通环境",
+            "sha256": "fd5e448dbe8d3ca9a443cd35cda85e0e2f6fad5d6506f71bafcbd8123ae621a4",
+            "localDependencies": ["scripts/e2e-support/gobgp-tool.js"],
+            "exports": [
+                "BMP_MONITOR_POLICIES",
+                "DEFAULT_ROUTES_PER_FAMILY",
+                "GOBGP_BMP_ADDRESS_FAMILIES",
+                "GoBgpBmpLab",
+                "MAX_ROUTES_PER_FAMILY",
+                "PEER_AS",
+                "PEER_ROUTER_ID",
+                "ROUTER_AS",
+                "ROUTER_ID",
+                "buildRoutePlan"
+            ],
+            "importedBy": [
+                "scripts/gobgp-bmp-lab-cli.js:7",
+                "test/ci/gobgp_bmp_lab_cli.js:14",
+                "test/integration/bgp/bmp.js:19"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/gobgp-sr-policy-peer.js",
+            "group": "独立互通环境",
+            "sha256": "eb514422942991d0dab2077261f9e0b99fe65bde9204fa021610fd6335a0162a",
+            "localDependencies": ["scripts/e2e-support/gobgp-tool.js"],
+            "exports": ["startGoBgpPeer"],
+            "importedBy": ["test/integration/bgp/sr-policy.js:6"]
+        },
+        {
+            "path": "scripts/e2e-support/gobgp-tool.js",
+            "group": "独立互通环境",
+            "sha256": "8009d0c7c65d77d9d4795dc06b679a4cc4cc64d5beb80ab1627a6587a2386227",
+            "importedBy": [
+                "scripts/e2e-support/gobgp-bmp-lab.js:3",
+                "scripts/e2e-support/gobgp-sr-policy-peer.js:1",
+                "test/e2e/bgp-gobgp.spec.js:4",
+                "test/integration/bgp/vlan-peers.js:7"
+            ],
+            "exports": ["startGoBgpTool"]
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/bmp-lab/flowspec.go",
+            "group": "独立互通环境",
+            "sha256": "8c7b262f25c1d1440e1adc473d0fc2493b89245b53659e9ab7d7d592ccf0f657"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/bmp-lab/link_state.go",
+            "group": "独立互通环境",
+            "sha256": "dcf30e639a9e93e7746b6d6bd0ea5ed6da8ca1bfa150b0a08ce80a9db84bc437"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/bmp-lab/main.go",
+            "group": "独立互通环境",
+            "sha256": "c9eca0eda008b41a5d62307f85a090229e3e31e348038acc7d394a4fded8c68a"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/bmp-lab/sr_policy.go",
+            "group": "独立互通环境",
+            "sha256": "9fb38f6f7e70dff334f418f628c7143440dc3037c0b82c7772988064ac879373"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/route-peer/main.go",
+            "group": "独立互通环境",
+            "sha256": "0db510f6f5adbd22c17faa7d3f235d86d11704895c3fb871115b1b3d66f0680a"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/sr-policy/main.go",
+            "group": "独立互通环境",
+            "sha256": "b346c9c6315ec079a958fe9965da6dfdd667df765b90b4a79bac4a9a8f437049"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/cmd/vlan-peers/main.go",
+            "group": "独立互通环境",
+            "sha256": "f61d601fc9fa591c83f027d03a7e357544f43c3bac1aaef00b39093105eedac5"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/go.mod",
+            "group": "独立互通环境",
+            "sha256": "abaebdef3877857b370c13c4c4abe8c78b492c6a3667bb0a7ac9abe6d311acb3"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/go.sum",
+            "group": "独立互通环境",
+            "sha256": "374dadc8b7252172c73ad74d862ac8825d562bb1825ddda0a4a18f62c531956a"
+        },
+        {
+            "path": "scripts/e2e-support/gobgp/vlan-links.sh",
+            "group": "独立互通环境",
+            "sha256": "76692e455e1b883f65868408f291d9cebc5e632c63b7fa5a972e789d3647370a"
+        },
+        {
+            "path": "scripts/e2e-support/grpc.js",
+            "group": "测试和手工检查",
+            "sha256": "c53b80dd536fe3d9af1c3bf9a53e0ce99a698813b6de66650ea4233afcdd5ac9",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createGrpcPageState", "grpcPageApiScript", "handlePageCall"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:5", "scripts/e2e-support/page-controller.js:6"]
+        },
+        {
+            "path": "scripts/e2e-support/huawei-bmp-lab.js",
+            "group": "独立互通环境",
+            "sha256": "4b431e10406d02fd1a31e6326976f1537af0751eb8843127f0f0f222b37fd894",
+            "localDependencies": [
+                "scripts/e2e-support/huawei-telnet.js",
+                "scripts/huawei-bmp-restore.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": [
+                "DEFAULT_COLLECTOR_PORT",
+                "DEVICE_PROFILES",
+                "HUAWEI_BMP_FAMILIES",
+                "HuaweiBmpLab",
+                "commandFailed",
+                "peerLineEstablished",
+                "bmpConfiguration",
+                "publicBgpConfiguration"
+            ],
+            "importedBy": ["scripts/e2e-support/huawei-bmp-live-suite.js:6", "scripts/huawei-bmp-live-smoke.js:5"]
+        },
+        {
+            "path": "scripts/e2e-support/huawei-bmp-live-suite.js",
+            "group": "独立互通环境",
+            "sha256": "988cd846ea9417da11013987437a0324ff06f796cd1de0a35d5d28ec3319a2f3",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "electron/const/bgpConst",
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/huawei-bmp-lab.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": ["HuaweiBmpLiveScenario", "sanitizeFilePart", "sessionMatchesFamily", "summarizeRoute"],
+            "importedBy": [
+                "scripts/huawei-bmp-e2e.js:3",
+                "scripts/huawei-bmp-lifecycle-e2e.js:7",
+                "scripts/huawei-bmp-loc-rib-modes-e2e.js:5",
+                "scripts/huawei-bmp-vpn-flake-e2e.js:6",
+                "test/e2e/bmp-huawei-live.spec.js:5",
+                "test/e2e/bmp-huawei-loc-rib-modes-live.spec.js:5"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/huawei-bmp-scenarios.js",
+            "group": "独立互通环境",
+            "sha256": "c9833f1f65c5617087110fd1bc99d525ee1c630ac52067313b393f1c3a7bcf5f",
+            "importedBy": [
+                "scripts/e2e-support/huawei-bmp-lab.js:5",
+                "scripts/e2e-support/huawei-bmp-live-suite.js:7",
+                "scripts/huawei-bmp-e2e.js:4",
+                "scripts/huawei-bmp-lifecycle-e2e.js:8",
+                "scripts/huawei-bmp-loc-rib-modes-e2e.js:6",
+                "scripts/huawei-bmp-vpn-flake-e2e.js:7",
+                "test/e2e/bmp-huawei-live.spec.js:6"
+            ],
+            "localDependencies": ["electron/const/bgpConst"],
+            "exports": [
+                "ALL_ADJ_RIB_TYPES",
+                "EVPN_VRF",
+                "HUAWEI_BMP_SCENARIOS",
+                "SCENARIO_DEVICE_PROFILES",
+                "TEST_VRF",
+                "bmpSessionCommands",
+                "getScenario",
+                "routeModes"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/huawei-telnet.js",
+            "group": "独立互通环境",
+            "sha256": "dbd4d5b703e9fcec9d8bb173646162fb5eaa7a916a8d71fbfbbf2bf5ebd8c6b5",
+            "importedBy": [
+                "scripts/e2e-support/huawei-bmp-lab.js:3",
+                "scripts/huawei-bmp-baseline.js:4",
+                "scripts/huawei-bmp-probe.js:1",
+                "scripts/huawei-bmp-restore.js:3",
+                "scripts/huawei-bmp-wait-trial-restore.js:3"
+            ],
+            "exports": ["HuaweiTelnetClient", "decodeTelnetData", "stripTerminalControl"]
+        },
+        {
+            "path": "scripts/e2e-support/hwtacacs.js",
+            "group": "测试和手工检查",
+            "sha256": "cb9e9e84861f1d21512e94aee410660e3afdaaba7c684febeb945ddec139fc7d",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createHwtacacsPageState", "handlePageCall", "hwtacacsPageApiScript"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:6", "scripts/e2e-support/page-controller.js:7"]
+        },
+        {
+            "path": "scripts/e2e-support/index.js",
+            "group": "测试和手工检查",
+            "sha256": "b9481e4446c3cc5b8733d2e9f278eef08a2bdfef265d04ab142cbd1192f66f73",
+            "localDependencies": [
+                "scripts/e2e-support/bgp.js",
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/page-browser-mocks.js",
+                "scripts/e2e-support/page-test-helper.js",
+                "scripts/e2e-support/rpki.js",
+                "scripts/e2e-support/string-generator.js"
+            ],
+            "exports": [
+                "BgpE2eController",
+                "BmpE2eController",
+                "expectAnyTextVisible",
+                "formatEvents",
+                "getBrowserMockScript",
+                "recordStep",
+                "RpkiE2eController",
+                "setupFeaturePagesE2e",
+                "verifyPage"
+            ],
+            "importedBy": [
+                "test/e2e/bgp-family-tree-tcp.spec.js:2",
+                "test/e2e/bgp-family-tree.spec.js:2",
+                "test/e2e/bgp-gobgp.spec.js:3",
+                "test/e2e/bgp-mrt-export.spec.js:2",
+                "test/e2e/bgp-mrt-import.spec.js:2",
+                "test/e2e/bgp-mvpn.spec.js:3",
+                "test/e2e/bgp-nlri-editor.spec.js:2",
+                "test/e2e/bgp-peer-label-add-path.spec.js:2",
+                "test/e2e/bgp-raw-packet.spec.js:3",
+                "test/e2e/bgp-route-pages.spec.js:9",
+                "test/e2e/bgp-vpn-evpn.spec.js:2",
+                "test/e2e/bgp.spec.js:3",
+                "test/e2e/bmp-huawei-live.spec.js:4",
+                "test/e2e/bmp-huawei-loc-rib-modes-live.spec.js:4",
+                "test/e2e/bmp-incremental-page.spec.js:2",
+                "test/e2e/bmp-loc-rib-instance-detail-modal.spec.js:2",
+                "test/e2e/bmp-offline-page.spec.js:2",
+                "test/e2e/bmp-route-detail-modal.spec.js:2",
+                "test/e2e/bmp-route-detail-tooltip.spec.js:2",
+                "test/e2e/bmp-session-detail-modal.spec.js:2",
+                "test/e2e/bmp-source-instance-config.spec.js:2",
+                "test/e2e/bmp-statistics-page.spec.js:2",
+                "test/e2e/bmp-write-pressure.spec.js:2",
+                "test/e2e/bmp.spec.js:2",
+                "test/e2e/changelog.spec.js:2",
+                "test/e2e/dhcp.spec.js:2",
+                "test/e2e/ftp.spec.js:2",
+                "test/e2e/grpc.spec.js:2",
+                "test/e2e/hwtacacs.spec.js:2",
+                "test/e2e/log-settings.spec.js:2",
+                "test/e2e/notification-lifecycle.spec.js:2",
+                "test/e2e/ntp.spec.js:2",
+                "test/e2e/process-resource-manager.spec.js:2",
+                "test/e2e/rpki.spec.js:7",
+                "test/e2e/snmp.spec.js:2",
+                "test/e2e/string-generator.spec.js:2",
+                "test/e2e/syslog.spec.js:2",
+                "test/e2e/tftp.spec.js:2",
+                "test/e2e/tools.spec.js:2",
+                "test/e2e/ui-components.spec.js:2",
+                "test/e2e/update-release-notes.spec.js:2",
+                "test/e2e/yang-large-rpc.spec.js:2",
+                "test/e2e/yang.spec.js:2"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/native.js",
+            "group": "测试和手工检查",
+            "sha256": "9ca82839fbcff7acb76658a13eb3d0fbcf58cc11953a0328215b8178f5c0cb24",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["handlePageCall", "nativePageApiScript"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:7", "scripts/e2e-support/page-controller.js:8"]
+        },
+        {
+            "path": "scripts/e2e-support/ntp.js",
+            "group": "测试和手工检查",
+            "sha256": "5b65c861bb72ccccadaf3e0b35887e9cfe28a24dc06f9c7268827049c0464a82",
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createNtpPageState", "handlePageCall", "ntpPageApiScript"],
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:8", "scripts/e2e-support/page-controller.js:9"]
+        },
+        {
+            "path": "scripts/e2e-support/packaged-app.js",
+            "group": "测试和手工检查",
+            "sha256": "15b30166c94ffdd7ef4e03e00c530ce11fef376fb4405ef84b3cffa9d85bdf92",
+            "importedBy": [
+                "scripts/e2e-support/bmp.js:140",
+                "scripts/e2e-support/electron-test.js:37",
+                "scripts/installed-bgp-port179-smoke.js:8",
+                "scripts/verify-packaged-sqlite.js:7",
+                "test/ci/packaged_app_detection.js:4"
+            ],
+            "exports": [
+                "findPackagedAppRoot",
+                "findPackagedElectronRoot",
+                "findPackagedElectronExecutable",
+                "isLikelyLinuxAppExecutable",
+                "projectRoot"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/page-browser-mocks.js",
+            "group": "测试和手工检查",
+            "sha256": "0100111fd302935322f83bfdc20ba4204559c98d88055db17ccd42dc470fc3e2",
+            "importedBy": [
+                "scripts/e2e-support/index.js:3",
+                "scripts/e2e-support/page-test-helper.js:3",
+                "test/ci/yang_browser_mock_flow.js:3"
+            ],
+            "localDependencies": [
+                "scripts/e2e-support/common.js",
+                "scripts/e2e-support/bgp.js",
+                "scripts/e2e-support/dhcp.js",
+                "scripts/e2e-support/ftp.js",
+                "scripts/e2e-support/grpc.js",
+                "scripts/e2e-support/hwtacacs.js",
+                "scripts/e2e-support/native.js",
+                "scripts/e2e-support/ntp.js",
+                "scripts/e2e-support/radius.js",
+                "scripts/e2e-support/rpki.js",
+                "scripts/e2e-support/snmp.js",
+                "scripts/e2e-support/syslog.js",
+                "scripts/e2e-support/tftp.js",
+                "scripts/e2e-support/tools.js",
+                "scripts/e2e-support/yang.js"
+            ],
+            "exports": ["featurePageBrowserMockScript"]
+        },
+        {
+            "path": "scripts/e2e-support/page-controller.js",
+            "group": "测试和手工检查",
+            "sha256": "7adce7a3d2694889f2b57fd42dc3fc75fd049b6e339b8785f7302cbe66713e13",
+            "localDependencies": [
+                "scripts/e2e-support/bgp.js",
+                "scripts/e2e-support/dhcp.js",
+                "scripts/e2e-support/ftp.js",
+                "scripts/e2e-support/grpc.js",
+                "scripts/e2e-support/hwtacacs.js",
+                "scripts/e2e-support/native.js",
+                "scripts/e2e-support/ntp.js",
+                "scripts/e2e-support/radius.js",
+                "scripts/e2e-support/rpki.js",
+                "scripts/e2e-support/snmp.js",
+                "scripts/e2e-support/syslog.js",
+                "scripts/e2e-support/tftp.js",
+                "scripts/e2e-support/tools.js",
+                "scripts/e2e-support/yang.js",
+                "scripts/e2e-support/common.js"
+            ],
+            "exports": ["FeaturePageE2eController"],
+            "importedBy": ["scripts/e2e-support/page-test-helper.js:2", "test/ci/yang_browser_mock_flow.js:4"]
+        },
+        {
+            "path": "scripts/e2e-support/page-test-helper.js",
+            "group": "测试和手工检查",
+            "sha256": "f301cf5bc9b7d7902e98dc275dc715f9cbf473b2c66ebac6a3a3cef27c77c0d2",
+            "importedBy": [
+                "scripts/e2e-support/index.js:10",
+                "test/e2e/bgp-family-tree-tcp.spec.js:3",
+                "test/e2e/bgp-mvpn.spec.js:2",
+                "test/e2e/bgp-raw-packet.spec.js:2"
+            ],
+            "localDependencies": [
+                "scripts/e2e-support/page-controller.js",
+                "scripts/e2e-support/page-browser-mocks.js"
+            ],
+            "exports": [
+                "selectTabsItem",
+                "formatEvents",
+                "recordStep",
+                "setupFeaturePagesE2e",
+                "expectAnyTextVisible",
+                "verifyPage"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/radius.js",
+            "group": "测试和手工检查",
+            "sha256": "650aa1167ba390c1f57f04d475914db59504188cd6858c252dea49591668736f",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:9", "scripts/e2e-support/page-controller.js:10"],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createRadiusPageState", "handlePageCall", "radiusPageApiScript"]
+        },
+        {
+            "path": "scripts/e2e-support/rpki.js",
+            "group": "测试和手工检查",
+            "sha256": "5f5f3446a3b5f3221a0779060a85fe97ecab98a06881cc5442b319d0e0432546",
+            "importedBy": [
+                "scripts/e2e-support/index.js:11",
+                "scripts/e2e-support/page-browser-mocks.js:10",
+                "scripts/e2e-support/page-controller.js:11"
+            ],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": [
+                "createRpkiPageState",
+                "handlePageCall",
+                "RpkiE2eController",
+                "rpkiBrowserMockScript",
+                "rpkiPageApiScript"
+            ]
+        },
+        {
+            "path": "scripts/e2e-support/snmp.js",
+            "group": "测试和手工检查",
+            "sha256": "b1ad250d1b5c019b89aafb47307c2ef081a62133a28ba609e5a4f1ab99463e4f",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:11", "scripts/e2e-support/page-controller.js:12"],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createSnmpPageState", "handlePageCall", "snmpPageApiScript"]
+        },
+        {
+            "path": "scripts/e2e-support/string-generator.js",
+            "group": "测试和手工检查",
+            "sha256": "9eee79ea10c27a627c918908ec4e5a7ef8f74f5bd7a13c29343a5afd2df82d7a",
+            "importedBy": ["scripts/e2e-support/index.js:12"],
+            "exports": ["stringGeneratorBrowserMockScript"]
+        },
+        {
+            "path": "scripts/e2e-support/syslog.js",
+            "group": "测试和手工检查",
+            "sha256": "2d28dfc031c6d32fd85d1568882dd95843f0ee24f0eab413f01ff590c4a36030",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:12", "scripts/e2e-support/page-controller.js:13"],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createSyslogPageState", "handlePageCall", "syslogPageApiScript"]
+        },
+        {
+            "path": "scripts/e2e-support/tftp.js",
+            "group": "测试和手工检查",
+            "sha256": "d320e3b06b0340cc9e2b560561f4d293359ef27fec9cda0986f4d67ee0a9ce6d",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:13", "scripts/e2e-support/page-controller.js:14"],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["cleanup", "createTftpPageState", "handlePageCall", "runClient", "tftpPageApiScript"]
+        },
+        {
+            "path": "scripts/e2e-support/tools.js",
+            "group": "测试和手工检查",
+            "sha256": "1db0014380dfd3929e38b22638fd7bb639e65ee511d884adc2679882270cd04f",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:14", "scripts/e2e-support/page-controller.js:15"],
+            "localDependencies": ["scripts/e2e-support/common.js"],
+            "exports": ["createToolsPageState", "handlePageCall", "toolsPageApiScript"]
+        },
+        {
+            "path": "scripts/e2e-support/yang.js",
+            "group": "测试和手工检查",
+            "sha256": "2d6ace9a9e1826bf72d1c1a97e2ee5c85286cd899004b0222f752fa2ca594548",
+            "importedBy": ["scripts/e2e-support/page-browser-mocks.js:15", "scripts/e2e-support/page-controller.js:16"],
+            "localDependencies": [
+                "electron/utils/yang/yangCompiler",
+                "electron/utils/yang/yangRpcInstanceValidation",
+                "electron/utils/netconf",
+                "scripts/libyang-runtime-config.js",
+                "scripts/e2e-support/common.js"
+            ],
+            "exports": ["createYangPageState", "handlePageCall", "yangPageApiScript"]
+        },
+        {
+            "path": "scripts/ensure-libyang-runtime.js",
+            "group": "原生运行库",
+            "sha256": "6dbb1f93e4fb42afbd92fe3a9d22282b17e6b609d423fb97fd6e8fd68d9feb5c",
+            "npm": ["libyang:build", "libyang:ensure", "postinstall"],
+            "localDependencies": ["scripts/libyang-runtime-config.js"],
+            "exports": ["ensureLibyangRuntime", "isTruthyEnv", "optionValue", "resolveBuildCommand"],
+            "importedBy": ["test/ci/yang_libyang_packaging.js:33"]
+        },
+        {
+            "path": "scripts/ensure-tcp-auth-helper.js",
+            "group": "原生运行库",
+            "sha256": "5b6b1ffac031cc16ef666b007a5fe490522781017e5333466600dbaaf9f8b1f9",
+            "npm": ["tcp-auth:ensure"],
+            "localDependencies": ["scripts/libyang-runtime-config.js", "scripts/verify-packaging-runtime.js"],
+            "exports": [
+                "SUPPORTED_ARCHITECTURES",
+                "ensureTcpAuthHelper",
+                "getBuildReason",
+                "requiredFileStats",
+                "resolveHelperPaths"
+            ],
+            "importedBy": ["test/ci/yang_libyang_packaging.js:36"]
+        },
+        {
+            "path": "scripts/fixtures/README.md",
+            "group": "固定资源",
+            "sha256": "7ab8352794c018fc7a537993f4cd2d2e64689924cd3a5273127185166db0ce4a"
+        },
+        {
+            "path": "scripts/fixtures/netconfMockHostKey.pem",
+            "group": "固定资源",
+            "sha256": "2c36ee2225fabdf000e4dea223dc624d31c92044f88743afc418b0281818e6cf"
+        },
+        {
+            "path": "scripts/generate-mac-update-manifest.js",
+            "group": "构建和发布",
+            "sha256": "7a3898b48382a619b85f0dac257b20099a0d50cba48b68e78216db4b5642f018"
+        },
+        {
+            "path": "scripts/generate-release-notes.js",
+            "group": "构建和发布",
+            "sha256": "22aa7f1e7e2068bc6e524e8bcead0df44ced2be41164feafa83a84bd87fd3f8b",
+            "npm": ["release:notes"],
+            "exports": ["generateReleaseNotes", "loadReleaseNotes", "verifyReleaseNotes"],
+            "importedBy": [
+                "scripts/release.js:7",
+                "scripts/verify-packaging-runtime.js:6",
+                "test/ci/release_notes.js:8"
+            ]
+        },
+        {
+            "path": "scripts/gobgp-bmp-lab-cli.js",
+            "group": "独立互通环境",
+            "sha256": "f0200b8717e7ed4664d2ce748c58cb315db17951b96beaddb75a8761ab2af26e",
+            "npm": ["gobgp:bmp:lab"],
+            "localDependencies": ["scripts/e2e-support/gobgp-bmp-lab.js"],
+            "exports": [
+                "DEFAULT_COLLECTOR_HOST",
+                "DEFAULT_COLLECTOR_PORT",
+                "PROJECT_ID",
+                "execute",
+                "formatHelp",
+                "formatStart",
+                "formatStatus",
+                "formatStop",
+                "getManualStatus",
+                "parseArgs",
+                "startManualLab",
+                "stopManualLab"
+            ],
+            "importedBy": ["test/ci/gobgp_bmp_lab_cli.js:9"]
+        },
+        {
+            "path": "scripts/huawei-bmp-baseline.js",
+            "group": "独立互通环境",
+            "sha256": "4f2c3488ffd3c92a224acfccae3d92554b331b008c3508fe83fe2c3edd779c77",
+            "localDependencies": ["scripts/e2e-support/huawei-telnet.js"],
+            "exports": [
+                "captureDeviceBaseline",
+                "latestCommitId",
+                "normalizeConfiguration",
+                "normalizeConfigurationForComparison",
+                "sha256"
+            ],
+            "importedBy": ["scripts/huawei-bmp-restore.js:4"]
+        },
+        {
+            "path": "scripts/huawei-bmp-e2e.js",
+            "group": "独立互通环境",
+            "sha256": "4b39c970379d5220dcc44c2fc11372858e4b13f1a835eacd0ec50b0753b41234",
+            "localDependencies": [
+                "scripts/e2e-support/huawei-bmp-live-suite.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": ["markdownSummary", "runScenario", "selectedScenarios"]
+        },
+        {
+            "path": "scripts/huawei-bmp-full-e2e.js",
+            "group": "独立互通环境",
+            "sha256": "5de5371885005952f3ab30494831cde99526b315c572c66a5cc4403d122519bd",
+            "npm": ["test:e2e:huawei-bmp"],
+            "exports": ["childEnvironment", "runStage", "writeSummary"]
+        },
+        {
+            "path": "scripts/huawei-bmp-lifecycle-e2e.js",
+            "group": "独立互通环境",
+            "sha256": "45feafd3bc8dcc93dae1fe47615dbc4c2c41563678c4abc01b3c07e80391c6bf",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "electron/const/bgpConst",
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/bmp-raw-analyzer.js",
+                "scripts/e2e-support/huawei-bmp-live-suite.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": [
+                "clientTopology",
+                "findPrefix",
+                "onlineTopology",
+                "poll",
+                "queryAllScopes",
+                "queryIpv4Scopes",
+                "run",
+                "summarizeScopeRoutes",
+                "summarizeRoute"
+            ]
+        },
+        {
+            "path": "scripts/huawei-bmp-live-smoke.js",
+            "group": "独立互通环境",
+            "sha256": "20f7ea11d598c0c4c0c134c6d024fd20ff6d8420a15e8329b66e5d0f9ca8a2e4",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/huawei-bmp-lab.js"
+            ],
+            "exports": ["waitForClients", "waitForInstances"]
+        },
+        {
+            "path": "scripts/huawei-bmp-loc-rib-modes-e2e.js",
+            "group": "独立互通环境",
+            "sha256": "11d9f1ee9f9c3631d17d3fa83719d812f6530740de4fd190f991e6016be3dbf9",
+            "localDependencies": [
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/bmp-raw-analyzer.js",
+                "scripts/e2e-support/huawei-bmp-live-suite.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": ["MODES", "buildModeScenario", "runMode", "summarizeModeReport"],
+            "importedBy": ["test/e2e/bmp-huawei-loc-rib-modes-live.spec.js:6"]
+        },
+        {
+            "path": "scripts/huawei-bmp-probe.js",
+            "group": "独立互通环境",
+            "sha256": "ae7dc9cbac80d12fbaea8e52a1e1a351f9f06008e042e998ea468aa020b455e0",
+            "localDependencies": ["scripts/e2e-support/huawei-telnet.js"]
+        },
+        {
+            "path": "scripts/huawei-bmp-restore.js",
+            "group": "独立互通环境",
+            "sha256": "be7b0f196f44b756776931a2db187d91e3daabf44013085396d2d41944a42c10",
+            "importedBy": ["scripts/e2e-support/huawei-bmp-lab.js:4", "scripts/huawei-bmp-wait-trial-restore.js:4"],
+            "localDependencies": ["scripts/e2e-support/huawei-telnet.js", "scripts/huawei-bmp-baseline.js"],
+            "exports": ["currentConfigurationState", "readManifest", "restoreDevice"]
+        },
+        {
+            "path": "scripts/huawei-bmp-vpn-flake-e2e.js",
+            "group": "独立互通环境",
+            "sha256": "1fcf4db4b20dfbf26c294699d96a2c9eb8d15fb561f52ad5cd5764b853f14eaf",
+            "localDependencies": [
+                "electron/const/bmpConst",
+                "scripts/e2e-support/bmp.js",
+                "scripts/e2e-support/bmp-raw-analyzer.js",
+                "scripts/e2e-support/huawei-bmp-live-suite.js",
+                "scripts/e2e-support/huawei-bmp-scenarios.js"
+            ],
+            "exports": ["collectDeviceEvidence", "expectedScopeKeys", "flattenScopes", "runIteration", "scopeKey"]
+        },
+        {
+            "path": "scripts/huawei-bmp-wait-trial-restore.js",
+            "group": "独立互通环境",
+            "sha256": "9190de10d768abe205e855df716826f09c19d0ec13100c8465f89442cfcdaa00",
+            "localDependencies": ["scripts/e2e-support/huawei-telnet.js", "scripts/huawei-bmp-restore.js"],
+            "exports": ["getTrialStatus", "main", "trialActive"]
+        },
+        {
+            "path": "scripts/installed-bgp-port179-smoke.js",
+            "group": "测试和手工检查",
+            "sha256": "79d42bd0f9cbbf7a1fbd28a90dd45b67a5c882fd0b1ca49e1834f8761eb0855c",
+            "localDependencies": ["scripts/e2e-support/packaged-app.js"],
+            "exports": ["connectToBgpPort", "findBgpUtilityMetric", "findProductionMainWindow", "main", "waitFor"],
+            "relatedLocations": [".github/workflows/release.yml:238"]
+        },
+        {
+            "path": "scripts/libyang-metadata-parser.c",
+            "group": "原生运行库",
+            "sha256": "d4a0baa3deb37789f6027dacef4ab3b12b099bebdf8701d6d211f33c3b627568"
+        },
+        {
+            "path": "scripts/libyang-runtime-config.js",
+            "group": "原生运行库",
+            "sha256": "75866d79481787df19ce8aea10eec049dbb63a08fd8f4f411bfaa0620a291af4",
+            "importedBy": [
+                "scripts/e2e-support/yang.js:27",
+                "scripts/ensure-libyang-runtime.js:3",
+                "scripts/ensure-tcp-auth-helper.js:5",
+                "scripts/smoke-libyang-runtime.js:8",
+                "scripts/verify-libyang-iana-modules.js:2",
+                "scripts/verify-libyang-runtime.js:1",
+                "scripts/verify-packaging-runtime.js:5",
+                "scripts/write-libyang-runtime-manifest.js:12",
+                "test/ci/yang_app_integration.js:10",
+                "test/ci/yang_browser_mock_flow.js:5",
+                "test/ci/yang_libyang_packaging.js:27",
+                "test/ci/yang_registry_compile.js:6",
+                "test/ci/yang_registry_worker.js:7",
+                "test/ci/yang_workspace_dependency_versions.js:6",
+                "test/e2e/yang.spec.js:3"
+            ],
+            "exports": [
+                "PROJECT_ROOT",
+                "RUNTIME_ROOT",
+                "RELEASE_MANIFEST_PATH",
+                "IANA_MODULE_DIRECTORY_RELATIVE_PATH",
+                "IANA_MODULE_MANIFEST_RELATIVE_PATH",
+                "IANA_MODULE_REGISTRY_SOURCE",
+                "PINNED_IANA_MODULE_FILES",
+                "REQUIRED_RUNTIME_IETF_MODULES",
+                "normalizePlatform",
+                "normalizeArch",
+                "getReleaseManifest",
+                "getPinnedIanaModuleManifest",
+                "verifyPinnedIanaModules",
+                "collectRequiredRuntimeIetfModules",
+                "getBuildInputPaths",
+                "computeBuildInputHash",
+                "getRuntimeDirectory",
+                "getRuntimeExecutable",
+                "getRuntimeSchemaExecutable",
+                "parseYanglintVersion",
+                "parseSchemaHelperVersion",
+                "verifyRuntime"
+            ]
+        },
+        {
+            "path": "scripts/libyang-schema-exporter/CMakeLists.txt",
+            "group": "原生运行库",
+            "sha256": "888a410e2dfc47aa2dd3cd1e42057445f03bb2f46dbefd2852676e365b996144"
+        },
+        {
+            "path": "scripts/libyang-vcpkg/vcpkg.json",
+            "group": "原生运行库",
+            "sha256": "1cee84133e7185935f5c78e1dfc75224f1cf23124eaece237110df2e9da8ef5c"
+        },
+        {
+            "path": "scripts/local-ui-source.js",
+            "group": "开发入口和文档",
+            "sha256": "34f075e9b597381ffe2e732989f7466ad54235b86eb6d36d32e3bdc49f242413",
+            "exports": [
+                "LOCAL_UI_ENTRY_MAP",
+                "LOCAL_UI_OPTIMIZE_EXCLUDES",
+                "createLocalUiAliases",
+                "resolveLocalUiRoot"
+            ],
+            "importedBy": ["scripts/run-with-local-ui.js:3", "test/ci/ui_local_development.js:10", "vite.config.js:5"]
+        },
+        {
+            "path": "scripts/make-icns.js",
+            "group": "构建和发布",
+            "sha256": "188ae3e26c796438ae615b9a0dfea1bab05163b7702120d211b642875b504735",
+            "npm": ["make-icns"]
+        },
+        {
+            "path": "scripts/manual/external-access/check-bmp.js",
+            "group": "测试和手工检查",
+            "sha256": "5c4549cc5c84d236350f0ad6a703b5733c76bc98dfbe9045b5d2443121b39960",
+            "localDependencies": ["scripts/mockBmpClient.js", "electron/const/bmpConst"]
+        },
+        {
+            "path": "scripts/manual/snmp/mibs/NETNEXUS-DEMO-MIB.mib",
+            "group": "固定资源",
+            "sha256": "3863727ac3fdf4ea8dec6cddd4050e2b47f3124d8bcca6e988297d28aab0c079"
+        },
+        {
+            "path": "scripts/manual/snmp/snmp_mib_browser_agent.js",
+            "group": "其他协议模拟",
+            "sha256": "8039e65b00b7a8e054204e252233f689a3770523700ba8c5594329a8d89940fe",
+            "npm": ["mock:snmp"]
+        },
+        {
+            "path": "scripts/manual/snmp/snmp_test.js",
+            "group": "其他协议模拟",
+            "sha256": "83b2679e901c2a41783bf560e0e386206cd9b59c0f86156f1dc7d53d8f68a85e",
+            "npm": ["test:snmp"]
+        },
+        {
+            "path": "scripts/manual/tools/check-rust.js",
+            "group": "测试和手工检查",
+            "sha256": "fe474f4ea65a96a916f8d37769ac254ae3f58abef65d10ef4cff68e5c521a08e"
+        },
+        {
+            "path": "scripts/minify-electron-js.js",
+            "group": "构建和发布",
+            "sha256": "b7a30fc441b0e176639ad0c390be16300a614a84eb67c2abf8db9e24ec489f1c",
+            "build": ["build.afterPack"],
+            "localDependencies": ["scripts/smoke-better-sqlite3-runtime.js"],
+            "exports": ["default (minifyElectronJs)", "minifyElectronRoot"],
+            "importedBy": ["scripts/run-ci-tests-on-minified-electron.js:5"]
+        },
+        {
+            "path": "scripts/mockBgpClient.js",
+            "group": "路由协议模拟",
+            "sha256": "d1e799f517c1704050c0d52b98f7836409d68df2cca685feccf9c95509ac5819",
+            "npm": ["mock:bgp"],
+            "localDependencies": ["electron/const/bgpConst", "electron/utils/bgp/bgpPacketParser"],
+            "relatedLocations": ["scripts/e2e-support/bgp.js:937", "scripts/captureDocsScreenshots.js:2501"]
+        },
+        {
+            "path": "scripts/mockBmpClient.js",
+            "group": "路由协议模拟",
+            "sha256": "112b6b0097b07b8c04f7dde5646cdcaa3c6c50ab481c97beafacf9acafbcce16",
+            "npm": ["mock:bmp"],
+            "importedBy": [
+                "scripts/benchmarks/bmp_rust_ingest_benchmark.js:45",
+                "scripts/manual/external-access/check-bmp.js:12",
+                "scripts/mockBmpScaleClient.js:17",
+                "test/ci/bgp_bmp_utils_boundary.js:86",
+                "test/ci/bmp_as_path_width_detection.js:6",
+                "test/ci/bmp_bgp_instance_identity.js:15",
+                "test/ci/bmp_duplicate_source.js:5",
+                "test/ci/bmp_ingest_attribute_reuse.js:9",
+                "test/ci/bmp_ingest_compact_reuse.js:18",
+                "test/ci/bmp_ingest_pool_failure.js:7",
+                "test/ci/bmp_ingest_resource_limits.js:5",
+                "test/ci/bmp_ingest_threads.js:12",
+                "test/ci/bmp_mock_loc_rib_lifecycle.js:11",
+                "test/ci/bmp_mock_non_ip_lifecycle.js:11",
+                "test/ci/bmp_non_ip_bulk_refresh.js:13",
+                "test/ci/bmp_peer_up_common_tlvs.js:7",
+                "test/ci/bmp_persistence_storage_regressions.js:15",
+                "test/ci/bmp_persistence_worker_e2e.js:14",
+                "test/ci/bmp_protocol_correctness.js:8",
+                "test/ci/bmp_protocol_review_regressions.js:8",
+                "test/ci/bmp_reconnect_no_eor_timeout.js:11",
+                "test/ci/bmp_restart_page_restore.js:19",
+                "test/ci/bmp_route_detail_identity.js:16",
+                "test/ci/bmp_route_detail_readable.js:9",
+                "test/ci/bmp_route_path_attributes.js:12",
+                "test/ci/bmp_vpnv6_mapped_next_hop.js:8",
+                "test/fixtures/bmpRouteDetail.js:4"
+            ],
+            "localDependencies": ["electron/const/bmpConst", "electron/const/bgpConst"],
+            "exports": [
+                "buildScenario",
+                "parseArgs",
+                "ROUTE_HISTORY_SCENARIO",
+                "builders",
+                "builders.u16",
+                "builders.u32",
+                "builders.ip",
+                "builders.ipBytes",
+                "builders.rd",
+                "builders.bmpMessage",
+                "builders.peerUpPayload",
+                "builders.locRibPeerUpPayload",
+                "builders.initiationMessage",
+                "builders.routeMonitoringMessage",
+                "builders.statisticsReportMessage",
+                "builders.ipv4Update",
+                "builders.multiprotocolUpdate",
+                "builders.endOfRibUpdate"
+            ],
+            "relatedLocations": [
+                "scripts/e2e-support/bmp.js:1642",
+                "scripts/benchmarks/bmp_repeated_ingest_benchmark.js:20",
+                "scripts/benchmarks/bmp_rust_ingest_benchmark.js:378",
+                "scripts/captureDocsScreenshots.js:2236"
+            ]
+        },
+        {
+            "path": "scripts/mockBmpScaleClient.js",
+            "group": "路由协议模拟",
+            "sha256": "4ba446f4bae8e8d2ba18b90967388c1e0f7b836aa9330e916d3cd40f86020a30",
+            "npm": ["mock:bmp:scale"],
+            "localDependencies": ["electron/const/bmpConst", "electron/const/bgpConst", "scripts/mockBmpClient.js"],
+            "exports": ["parseArgs", "scenarioMessages", "summarize", "FAMILIES", "DEFAULT_OPTIONS"]
+        },
+        {
+            "path": "scripts/mockFtpClient.js",
+            "group": "传输和日志模拟",
+            "sha256": "1948f5b786f13cda60c5bd6b4c3ae2e08eb11af695a4044a8594d95796d82c5b",
+            "npm": ["mock:ftp"],
+            "relatedLocations": ["scripts/e2e-support/ftp.js:116"]
+        },
+        {
+            "path": "scripts/mockGrpcDialout.js",
+            "group": "其他协议模拟",
+            "sha256": "e7830bf77e6a567d765d0261c1431bf21a905fb0b8b77e5a4ff7bf7739b81570",
+            "npm": ["mock:grpc"],
+            "localDependencies": ["electron/worker/grpc/protoRegistry"]
+        },
+        {
+            "path": "scripts/mockHwtacacsClient.js",
+            "group": "其他协议模拟",
+            "sha256": "a3e85465265e2c5a8734bb2241097e72ac31d78fdb8c53a15433687fcb0d6b55",
+            "npm": ["mock:hwtacacs"],
+            "localDependencies": ["electron/utils/hwtacacsUtils", "electron/const/hwtacacsConst"]
+        },
+        {
+            "path": "scripts/mockNetconfServer.js",
+            "group": "其他协议模拟",
+            "sha256": "019a858638f98d674c53ac64d3952ba53a3d1587e26415c99d222c1e622a8da3",
+            "npm": ["mock:netconf"],
+            "importedBy": [
+                "scripts/captureDocsScreenshots.js:9",
+                "test/ci/yang_netconf_host_key_change.js:11",
+                "test/ci/yang_netconf_mock_modern_ssh.js:14",
+                "test/ci/yang_netconf_mock_server.js:18",
+                "test/ci/yang_process_lifecycle.js:15",
+                "test/ci/yang_rpc_instance_validation.js:7"
+            ],
+            "localDependencies": ["electron/utils/netconf"],
+            "exports": [
+                "DEFAULT_OPTIONS",
+                "MOCK_DEVICE_YANG",
+                "MOCK_INVALID_YANG",
+                "MOCK_TYPES_YANG",
+                "MOCK_MODULES",
+                "STANDARD_MOCK_MODULES",
+                "STANDARD_SUBSCRIPTION_MODELS_AVAILABLE",
+                "SERVER_CAPABILITIES",
+                "SUBSCRIBED_NOTIFICATIONS_NAMESPACE",
+                "YANG_PUSH_NAMESPACE",
+                "YANG_PATCH_NAMESPACE",
+                "MockRpcError",
+                "MockNetconfServer",
+                "createInitialConfig",
+                "applyConfigFragment",
+                "parseArgs",
+                "runCli"
+            ]
+        },
+        {
+            "path": "scripts/mockRadiusClient.js",
+            "group": "其他协议模拟",
+            "sha256": "c1c6e16af1c1bb99daa7ae40ca6d1f19fcc2eb7617db3e126872c124aea37e9a",
+            "npm": ["mock:radius"],
+            "localDependencies": ["electron/utils/radiusUtils", "electron/const/radiusConst"],
+            "exports": ["buildScenario", "parseOptions"]
+        },
+        {
+            "path": "scripts/mockTcpServer.js",
+            "group": "传输和日志模拟",
+            "sha256": "717e691a71946c52e88cc623fdaf7748e853de231f11ba019c3e2a692c613e69",
+            "npm": ["mock:tcp"],
+            "relatedLocations": ["scripts/captureDocsScreenshots.js:3370"]
+        },
+        {
+            "path": "scripts/mockTftpClient.js",
+            "group": "传输和日志模拟",
+            "sha256": "49306b711af88596d064f22b43d53508cd2d921625a723414c2a8fb7c5540c09",
+            "npm": ["mock:tftp"],
+            "relatedLocations": ["scripts/e2e-support/tftp.js:128"]
+        },
+        {
+            "path": "scripts/mockUdpServer.js",
+            "group": "传输和日志模拟",
+            "sha256": "9df4b79e9c2c4edaf2edbf06570543bfa5c686f08a96b59ff37de16d26bf66c0",
+            "npm": ["mock:udp"],
+            "relatedLocations": ["scripts/captureDocsScreenshots.js:3378"]
+        },
+        {
+            "path": "scripts/netnexus-libyang-schema.c",
+            "group": "原生运行库",
+            "sha256": "8859e6859899fd94814b119b5b2bb15449625a8b242bef0033c6a2dfeaf601fa"
+        },
+        {
+            "path": "scripts/netnexus-libyang-windows.manifest.in",
+            "group": "原生运行库",
+            "sha256": "3a29c50ade9263bc7acb8e6c97dcff6e44885348d52e3ffb2e435652e8314cf0"
+        },
+        {
+            "path": "scripts/patch-electron-builder.js",
+            "group": "构建和发布",
+            "sha256": "ec02869e5ae34d2bd064b4f90f774fdbaa5e64a733dda9b81db7748754300b58",
+            "npm": ["postinstall"]
+        },
+        {
+            "path": "scripts/prepare-e2e-release.js",
+            "group": "测试和手工检查",
+            "sha256": "1c41169eff9da6eea85fef2446d6bf68053ac228f0121533dc6c94968b16a638",
+            "exports": ["default (prepareE2eRelease)"]
+        },
+        {
+            "path": "scripts/prepare-libyang-metadata.js",
+            "group": "原生运行库",
+            "sha256": "2c0d9088a0910b0c497c7fc92c8b2bf61a2f0ce6546b0cbfbe87632fd5a2c952",
+            "exports": ["prepareLibyangMetadata"]
+        },
+        {
+            "path": "scripts/prepare-linux-package.js",
+            "group": "构建和发布",
+            "sha256": "9711041d362d95e7f383966c30aa4b377a7df7c8b14ed33f75e4ab8d9a58398d",
+            "npm": [
+                "prepack:linux",
+                "prepack:linux:x64",
+                "prepack:linux:arm64",
+                "predist:linux",
+                "predist:linux:x64",
+                "predist:linux:arm64",
+                "prerelease:linux",
+                "prerelease:linux:x64",
+                "prerelease:linux:arm64"
+            ],
+            "importedBy": [
+                "scripts/build-linux-deb.js:6",
+                "scripts/build-linux-distribution.js:4",
+                "test/ci/yang_libyang_packaging.js:41"
+            ],
+            "exports": [
+                "SUPPORTED_ARCHITECTURES",
+                "assertNativeLinuxBuild",
+                "normalizeArchitecture",
+                "optionValue",
+                "prepareLinuxPackage",
+                "runNpmScript"
+            ]
+        },
+        {
+            "path": "scripts/rebuild-better-sqlite3.js",
+            "group": "原生运行库",
+            "sha256": "10013eedf674706c15b97a714eb2a6e4cc5201cc14d639b551642e0bfa08fe7d",
+            "npm": ["better-sqlite3:rebuild"],
+            "localDependencies": ["scripts/better-sqlite3-rebuild-lock.js", "scripts/smoke-better-sqlite3-runtime.js"],
+            "exports": [
+                "PROJECT_ROOT",
+                "SOURCE_BUILD_PACKAGE",
+                "normalizeArchitecture",
+                "restoreRuntimeFiles",
+                "rebuildBetterSqlite3",
+                "resolveElectronRebuildCli",
+                "runtimeFilePaths",
+                "snapshotRuntimeFiles",
+                "sourceBuildEnvironment",
+                "validateRebuildOutput"
+            ],
+            "importedBy": ["test/ci/better_sqlite3_runtime.js:6"]
+        },
+        {
+            "path": "scripts/release.js",
+            "group": "构建和发布",
+            "sha256": "ad9123aac3f665488ecf7ab0de19da70513b16942d09c0020419b4384fcc4cb4",
+            "npm": ["release", "release:linux", "release:linux:x64", "release:linux:arm64"],
+            "localDependencies": ["scripts/generate-release-notes.js"],
+            "exports": [
+                "createGiteeRelease",
+                "getBuildCommand",
+                "isCurrentInstallationAsset",
+                "publishGitHubRelease",
+                "rebuildRenderer",
+                "verifyGithubPrerequisites"
+            ],
+            "importedBy": ["test/ci/release_notes.js:17"]
+        },
+        {
+            "path": "scripts/run-ci-tests-on-minified-electron.js",
+            "group": "测试和手工检查",
+            "sha256": "ec99673081ea13c5e2c871d0629f69aa92728e3185c19fa6404d56dc5721b9a3",
+            "npm": ["test:ci:minified"],
+            "localDependencies": ["scripts/minify-electron-js.js"],
+            "exports": ["prepareWorkspace"],
+            "importedBy": ["test/ci/minified_ci_workspace.js:5"]
+        },
+        {
+            "path": "scripts/run-docs-site.js",
+            "group": "开发入口和文档",
+            "sha256": "ab612fa72f258b82ea596a83227118cea4d3107e7edd2475fa84fb1aebb86e5a",
+            "npm": ["docs:install", "docs:dev", "docs:build", "docs:preview"]
+        },
+        {
+            "path": "scripts/run-rust.js",
+            "group": "开发入口和文档",
+            "sha256": "9e996a49b9348dcfdcd35fb6acc4ae4b3cd5ac0db65d3a5fed58b3bc3a3e0c09",
+            "npm": ["dev:desktop", "dev:server", "build:desktop", "build:server", "test:rust", "test:rust-ui"],
+            "relatedLocations": [".github/workflows/rust-m1.yml:26"]
+        },
+        {
+            "path": "scripts/run-with-local-ui.js",
+            "group": "开发入口和文档",
+            "sha256": "1147f384e40fdd8b01960d3ee7c495c10977857fa38bbe8b261b9f0d7d240308",
+            "npm": ["dev:ui", "build:ui"],
+            "localDependencies": ["scripts/local-ui-source.js"]
+        },
+        {
+            "path": "scripts/smoke-better-sqlite3-runtime.js",
+            "group": "原生运行库",
+            "sha256": "958962dc7d083fde48517eca1c7d77c85300acbe22609d34d8de356df365db1f",
+            "npm": ["better-sqlite3:smoke"],
+            "importedBy": [
+                "scripts/minify-electron-js.js:4",
+                "scripts/rebuild-better-sqlite3.js:127",
+                "test/ci/better_sqlite3_runtime.js:8"
+            ],
+            "localDependencies": ["scripts/better-sqlite3-rebuild-lock.js"],
+            "exports": [
+                "CHILD_ARGUMENT",
+                "PROJECT_ROOT",
+                "environmentWithOverrides",
+                "packagedLinuxRuntimePaths",
+                "runSmokeChild",
+                "sourceRuntimePaths",
+                "verifyBetterSqliteRuntime",
+                "verifyPackagedBetterSqliteRuntime"
+            ]
+        },
+        {
+            "path": "scripts/smoke-libyang-runtime.js",
+            "group": "原生运行库",
+            "sha256": "f061841dcb0da76cfcb1522aa0c7cecb3ea6b898c61948483ed2e5ca625bc198",
+            "npm": ["libyang:smoke"],
+            "localDependencies": [
+                "electron/utils/yang",
+                "electron/utils/yang/yangCompiler",
+                "scripts/libyang-runtime-config.js"
+            ]
+        },
+        {
+            "path": "scripts/tcp-auth-helper.c",
+            "group": "原生运行库",
+            "sha256": "ebbd1e660a335ee8dbaa25e5cd0b4c9375d0f5c526abc49f9c15ff62795f886c"
+        },
+        {
+            "path": "scripts/test-data/generateTestMrt.js",
+            "group": "固定资源",
+            "sha256": "c92caa1edd5cbf456bc333a194be96d9eb456eff56a51deffa0f3a90e405b37e"
+        },
+        {
+            "path": "scripts/test-data/test_routes_100.mrt",
+            "group": "固定资源",
+            "sha256": "f7abc937d9bff5c200074d41a95339fb7d22cb28e23535b95a36c0263888433b",
+            "build": ["build.files"],
+            "relatedLocations": [
+                "rust/sub-process/bgp/src/mrt.rs:23",
+                "electron/app/bgpApp.js:1389",
+                "test/ci/bgp_route_storage.js:170"
+            ]
+        },
+        {
+            "path": "scripts/test-rust-ui.js",
+            "group": "测试和手工检查",
+            "sha256": "39dd6092621c060c4de3ac446ad85ceecba9ecbce7eedcd002898311a9770643",
+            "npm": ["test:rust-ui"]
+        },
+        {
+            "path": "scripts/test-tcp-auth-helper-native.c",
+            "group": "测试和手工检查",
+            "sha256": "602522aebe3c2cd2d7520f58b91e89b51e9e6f5cdc0feb84bd6d844ded155a22"
+        },
+        {
+            "path": "scripts/test-tcp-auth-helper.sh",
+            "group": "测试和手工检查",
+            "sha256": "9278c5cbb67b7c264f9c57c5a0ae46d13e123b098be4a9c770013db763478f72",
+            "npm": ["tcp-auth:test:native"]
+        },
+        {
+            "path": "scripts/testDhcpClient.js",
+            "group": "其他协议模拟",
+            "sha256": "f4df6110681a8974de70a8a7b5fdb947b8205b4e946eec771e9a65b75d38180d"
+        },
+        {
+            "path": "scripts/testNtpClient.js",
+            "group": "其他协议模拟",
+            "sha256": "fe2b26552278c6a78771a39b9580da87a59cd895fd01d0cd076722b73c5ad394"
+        },
+        {
+            "path": "scripts/testSyslogClient.js",
+            "group": "传输和日志模拟",
+            "sha256": "fc169cb1ece0a55196b98b5d3600209b9787b74313e77c854daa6d42c34c5b86"
+        },
+        {
+            "path": "scripts/verify-libyang-iana-modules.js",
+            "group": "原生运行库",
+            "sha256": "f4d935817730e8493744b889b0a9cadee751daec165aeec6a5194dd77f2d6e3e",
+            "localDependencies": ["scripts/libyang-runtime-config.js"]
+        },
+        {
+            "path": "scripts/verify-libyang-runtime.js",
+            "group": "原生运行库",
+            "sha256": "104b38cfd9a57bde4d9e007e2423f6d1903526c7051700fc6b96321bf2b0d022",
+            "npm": ["libyang:verify"],
+            "localDependencies": ["scripts/libyang-runtime-config.js"],
+            "exports": [
+                "default (beforePack)",
+                "platformFromContext",
+                "archFromContext",
+                "targetArchitecturesFromContext"
+            ],
+            "importedBy": ["scripts/verify-packaging-runtime.js:4", "test/ci/yang_libyang_packaging.js:34"]
+        },
+        {
+            "path": "scripts/verify-packaged-sqlite.js",
+            "group": "测试和手工检查",
+            "sha256": "97db477ad9170377ff8cc28a49d2825c4181ade6a543228e753a80dc250d47cc",
+            "npm": ["test:packaged:sqlite"],
+            "localDependencies": ["scripts/e2e-support/packaged-app.js"]
+        },
+        {
+            "path": "scripts/verify-packaging-runtime.js",
+            "group": "构建和发布",
+            "sha256": "78d1389643295c96ef1a5b647fab89cb46e9c7c34ab927124a5b873071aef4a5",
+            "build": ["build.beforePack"],
+            "importedBy": [
+                "scripts/build-linux-deb.js:7",
+                "scripts/ensure-tcp-auth-helper.js:6",
+                "test/ci/release_notes.js:9",
+                "test/ci/yang_libyang_packaging.js:35"
+            ],
+            "localDependencies": [
+                "scripts/verify-libyang-runtime.js",
+                "scripts/libyang-runtime-config.js",
+                "scripts/generate-release-notes.js"
+            ],
+            "exports": [
+                "default (beforePack)",
+                "ELF_MACHINE_BY_ARCH",
+                "readElfHeader",
+                "verifyTcpAuthHelper",
+                "configureReleaseNotes"
+            ]
+        },
+        {
+            "path": "scripts/write-libyang-runtime-manifest.js",
+            "group": "原生运行库",
+            "sha256": "7c46b45383583fcad8c4e8dd9162229d14b643c3836fbc8c510941c1c9c194f3",
+            "localDependencies": ["scripts/libyang-runtime-config.js"]
+        }
+    ]
+}

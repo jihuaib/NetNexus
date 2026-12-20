@@ -1,0 +1,15 @@
+module netnexus-mock-invalid {
+  yang-version 1.1;
+  namespace "urn:netnexus:params:xml:ns:yang:mock-invalid";
+  prefix nnmi;
+
+  revision 2026-07-18 {
+    description "Intentionally invalid model for testing compilation diagnostics.";
+  }
+
+  container broken {
+    leaf invalid-value {
+      type intentionally-undefined-type;
+    }
+  }
+}

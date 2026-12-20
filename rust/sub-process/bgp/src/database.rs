@@ -85,6 +85,11 @@ fn manage(directory: Option<&Dir>, running: bool, delete: bool) -> Result<Value>
         result["deleted"] = json!(!artifacts.is_empty());
         result["deletedFileCount"] = json!(artifacts.len());
         result["reclaimedBytes"] = json!(total);
+        tracing::info!(
+            files = artifacts.len(),
+            bytes = total,
+            "BGP 路由数据库清理完成"
+        );
         return Ok(result);
     }
     Ok(json!({

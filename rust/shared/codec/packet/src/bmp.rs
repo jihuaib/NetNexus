@@ -2,10 +2,14 @@
 use crate::{bgp, Node};
 use anyhow::Result;
 use netnexus_bgp_codec::{self as bgp_wire, Context, Negotiated, Open};
-use netnexus_bmp_codec::{self as wire, Body, Peer, Tlv};
+use netnexus_bmp_codec::{
+    self as wire, message, peer_down, peer_field as field, peer_flags, peer_type,
+    peer_up_field as up, tlv_type, Body, Peer, Tlv, PATH_REASON_LEN, PATH_STATUS_LEN,
+    PEER_BODY_OFFSET, TLV_HEADER_LEN,
+};
 use std::{collections::HashMap, net::IpAddr};
 
-type PeerKey = (u8, [u8; 8], IpAddr, u32);
+type PeerKey = (u8, [u8; wire::PEER_DISTINGUISHER_LEN], IpAddr, u32);
 pub(super) type Peers = HashMap<PeerKey, Negotiated>;
 
 fn peer_header(parent: &mut Node, peer: Peer, frame: &[u8]) -> Result<()> {
@@ -15,23 +19,45 @@ fn peer_header(parent: &mut Node, peer: Peer, frame: &[u8]) -> Result<()> {
     let rd = bgp_wire::distinguisher(&mut peer.distinguisher.as_slice())?.0;
     let header = parent.add(
         "Per-Peer Header",
-        6,
-        42,
+        wire::HEADER_LEN,
+        wire::PEER_HEADER_LEN,
         format!("{name} {} AS{} RD={rd}", peer.address, peer.asn),
     )?;
-    header.add("Peer Type", 0, 1, format!("{} ({name})", peer.peer_type))?;
-    header.add("Peer Flags", 1, 1, format!("0x{:02x}", peer.raw_flags))?;
-    header.add("Peer Distinguisher", 2, 8, rd)?;
-    if peer.peer_type != 3 && peer.address.is_ipv4() {
-        header.raw("IPv4 Address Padding", 10, &frame[16..28])?;
-        header.add("Peer Address", 22, 4, peer.address.to_string())?;
+    header.field(
+        "Peer Type",
+        field::TYPE,
+        format!("{} ({name})", peer.peer_type),
+    )?;
+    header.field(
+        "Peer Flags",
+        field::FLAGS,
+        format!("0x{:02x}", peer.raw_flags),
+    )?;
+    header.field("Peer Distinguisher", field::DISTINGUISHER, rd)?;
+    let address = if peer.peer_type != peer_type::LOC_RIB && peer.address.is_ipv4() {
+        let padding = field::ADDRESS.start..field::IPV4.start;
+        header.raw(
+            "IPv4 Address Padding",
+            padding.start,
+            &frame[wire::HEADER_LEN..][padding],
+        )?;
+        field::IPV4
     } else {
-        header.add("Peer Address", 10, 16, peer.address.to_string())?;
-    }
-    header.add("Peer AS", 26, 4, peer.asn)?;
-    header.add("Peer BGP ID", 30, 4, peer.bgp_identifier.to_string())?;
-    header.add("Timestamp Seconds", 34, 4, peer.timestamp_seconds)?;
-    header.add("Timestamp Microseconds", 38, 4, peer.timestamp_microseconds)?;
+        field::ADDRESS
+    };
+    header.field("Peer Address", address, peer.address.to_string())?;
+    header.field("Peer AS", field::ASN, peer.asn)?;
+    header.field(
+        "Peer BGP ID",
+        field::BGP_ID,
+        peer.bgp_identifier.to_string(),
+    )?;
+    header.field("Timestamp Seconds", field::SECONDS, peer.timestamp_seconds)?;
+    header.field(
+        "Timestamp Microseconds",
+        field::MICROSECONDS,
+        peer.timestamp_microseconds,
+    )?;
     Ok(())
 }
 
@@ -43,7 +69,7 @@ pub(super) fn message(
 ) -> Result<()> {
     let message = wire::inspect_message(frame)?;
     let version = message.version;
-    let kind = frame[5];
+    let kind = frame[wire::TYPE_OFFSET];
     let name = [
         "ROUTE_MONITORING",
         "STATISTICS_REPORT",
@@ -61,10 +87,15 @@ pub(super) fn message(
         frame.len(),
         format!("BMPv{version} {name}"),
     )?;
-    let common = node.add("Common Header", 0, 6, "")?;
+    let common = node.add("Common Header", 0, wire::HEADER_LEN, "")?;
     common.add("Version", 0, 1, version)?;
-    common.add("Length", 1, 4, frame.len())?;
-    common.add("Message Type", 5, 1, format!("{kind} ({name})"))?;
+    common.add("Length", 1, size_of::<u32>(), frame.len())?;
+    common.add(
+        "Message Type",
+        wire::TYPE_OFFSET,
+        1,
+        format!("{kind} ({name})"),
+    )?;
     let mut ctx = Context::default();
     let key = message
         .peer
@@ -72,14 +103,14 @@ pub(super) fn message(
     if let (Some(peer), Some(id)) = (message.peer, key) {
         peer_header(node, peer, frame)?;
         if let Some(negotiated) = peers.get(&id) {
-            ctx = if peer.flags & 0x10 != 0 {
+            ctx = if peer.flags & peer_flags::ADJ_RIB_OUT != 0 {
                 &negotiated.send
             } else {
                 &negotiated.receive
             }
             .clone();
         }
-        if peer.peer_type != 3 && peer.flags & 0x20 != 0 {
+        if peer.peer_type != peer_type::LOC_RIB && peer.flags & peer_flags::TWO_OCTET_ASN != 0 {
             ctx.four_octet_asns = false;
         }
     }
@@ -92,12 +123,16 @@ pub(super) fn message(
             received,
             tlvs,
         } => {
-            node.add("Local Address", 48, 16, local_address.to_string())?;
-            node.add("Local Port", 64, 2, local_port)?;
-            node.add("Remote Port", 66, 2, remote_port)?;
-            let mut pos = 68;
+            node.field(
+                "Local Address",
+                up::LOCAL_ADDRESS,
+                local_address.to_string(),
+            )?;
+            node.field("Local Port", up::LOCAL_PORT, local_port)?;
+            node.field("Remote Port", up::REMOTE_PORT, remote_port)?;
+            let mut pos = up::REMOTE_PORT.end;
             for label in ["Sent BGP OPEN", "Received BGP OPEN"] {
-                if !frame[pos..].starts_with(&[255; 16]) {
+                if !frame[pos..].starts_with(&bgp_wire::MARKER) {
                     break;
                 }
                 let size = bgp_wire::frame_length(&frame[pos..])?;
@@ -124,44 +159,57 @@ pub(super) fn message(
             ]
             .get(usize::from(reason))
             .unwrap_or(&"Unknown");
-            node.add("Reason", 48, 1, format!("{reason} ({text})"))?;
-            let mut pos = 49;
-            if matches!(reason, 1 | 3) {
+            node.add("Reason", PEER_BODY_OFFSET, 1, format!("{reason} ({text})"))?;
+            let mut pos = PEER_BODY_OFFSET + 1;
+            if matches!(
+                reason,
+                peer_down::LOCAL_NOTIFICATION | peer_down::REMOTE_NOTIFICATION
+            ) {
                 let size = bgp_wire::frame_length(&data)?;
                 embedded(node, pos, "BGP Notification", &data[..size], &ctx, false)?;
                 pos += size;
-            } else if reason == 2 {
+            } else if reason == peer_down::LOCAL_FSM {
                 node.add(
                     "FSM Event Code",
                     pos,
-                    2,
+                    wire::FSM_EVENT_LEN,
                     u16::from_be_bytes([data[0], data[1]]),
                 )?;
-                pos += 2;
+                pos += wire::FSM_EVENT_LEN;
             }
             records(node, pos, kind, &message.tlvs, &mut ctx, &[])?;
         }
         Body::Initiation(tlvs) | Body::Termination(tlvs) => {
             peers.clear();
-            records(node, 6, kind, &tlvs, &mut ctx, &[])?;
+            records(node, wire::HEADER_LEN, kind, &tlvs, &mut ctx, &[])?;
         }
         Body::RouteMonitoring { messages, tlvs } => {
-            if version == 3 {
-                let mut pos = 48;
+            if version == wire::V3 {
+                let mut pos = PEER_BODY_OFFSET;
                 for packet in messages {
                     embedded(node, pos, "BGP Message", &packet, &ctx, false)?;
                     pos += packet.len();
                 }
             } else {
-                records(node, 48, kind, &tlvs, &mut ctx, &[])?;
+                records(node, PEER_BODY_OFFSET, kind, &tlvs, &mut ctx, &[])?;
             }
         }
-        Body::RouteMirroring(tlvs) => records(node, 48, kind, &tlvs, &mut ctx, &[])?,
-        Body::Statistics(stats) if message.tlvs.is_empty() => {
-            statistics(node, 48, node.length - 48, &stats)?
-        }
-        Body::Statistics(stats) => records(node, 48, kind, &message.tlvs, &mut ctx, &stats)?,
-        Body::Unknown { data, .. } => node.raw("Payload", 6, &data)?,
+        Body::RouteMirroring(tlvs) => records(node, PEER_BODY_OFFSET, kind, &tlvs, &mut ctx, &[])?,
+        Body::Statistics(stats) if message.tlvs.is_empty() => statistics(
+            node,
+            PEER_BODY_OFFSET,
+            node.length - PEER_BODY_OFFSET,
+            &stats,
+        )?,
+        Body::Statistics(stats) => records(
+            node,
+            PEER_BODY_OFFSET,
+            kind,
+            &message.tlvs,
+            &mut ctx,
+            &stats,
+        )?,
+        Body::Unknown { data, .. } => node.raw("Payload", wire::HEADER_LEN, &data)?,
     }
     Ok(())
 }
@@ -203,32 +251,6 @@ fn embedded(
     Ok(())
 }
 
-fn tlv_name(kind: u8, code: u16, indexed: bool, legacy: bool) -> &'static str {
-    match (kind, code) {
-        (4, 0) => "String",
-        (4, 1) => "sysDescr",
-        (4, 2) => "sysName",
-        (4, 3) => "VRF/Table Name",
-        (5, 0) => "String",
-        (5, 1) => "Reason",
-        (1, 1) => "Stats",
-        (2 | 3, 3) if !indexed => "VRF/Table Name",
-        (6, 0) => "BGP Message",
-        (0 | 6, 1) if legacy => "Stateless Parsing",
-        (0 | 6, 4) if legacy => "BGP Message",
-        (0 | 6, 5) if legacy => "Path Marking",
-        (0 | 6, 4) => "Group",
-        (0 | 2 | 3 | 6, 5) => "VRF/Table Name",
-        (0 | 6, 6) => "Stateless Parsing",
-        (0 | 6, 7) => "BGP Message",
-        (0 | 6, 8) => "Path Marking",
-        (_, 1) => "Sequence Number",
-        (_, 2) => "Extended Flags",
-        (_, 3) => "Timestamp",
-        _ => "Unknown",
-    }
-}
-
 fn records(
     parent: &mut Node,
     start: usize,
@@ -238,18 +260,30 @@ fn records(
     stats: &[Tlv],
 ) -> Result<()> {
     let list = parent.add("TLVs", start, parent.length - start, "")?;
-    let legacy = matches!(kind, 0 | 6)
-        && !tlvs.iter().any(|t| t.kind == 7)
-        && tlvs
-            .iter()
-            .any(|t| t.kind == 4 && t.value.starts_with(&[255; 16]));
+    let legacy = matches!(kind, message::ROUTE_MONITORING | message::ROUTE_MIRRORING)
+        && !tlvs.iter().any(|t| t.kind == tlv_type::BGP_MESSAGE)
+        && tlvs.iter().any(|t| {
+            t.kind == tlv_type::LEGACY_BGP_MESSAGE && t.value.starts_with(&bgp_wire::MARKER)
+        });
     let indexed = tlvs.iter().any(|t| t.index.is_some());
-    let marked = wire::marked_add_path(tlvs, if legacy { 5 } else { 8 });
-    if matches!(kind, 0 | 6) {
-        for tlv in tlvs
-            .iter()
-            .filter(|t| t.enterprise.is_none() && t.kind == if legacy { 1 } else { 6 })
-        {
+    let marked = wire::marked_add_path(
+        tlvs,
+        if legacy {
+            tlv_type::LEGACY_PATH_MARKING
+        } else {
+            tlv_type::PATH_MARKING
+        },
+    );
+    if matches!(kind, message::ROUTE_MONITORING | message::ROUTE_MIRRORING) {
+        for tlv in tlvs.iter().filter(|t| {
+            t.enterprise.is_none()
+                && t.kind
+                    == if legacy {
+                        tlv_type::LEGACY_STATELESS_PARSING
+                    } else {
+                        tlv_type::STATELESS_PARSING
+                    }
+        }) {
             if let Ok(open) = Open::decode_capabilities(&tlv.value) {
                 ctx.add_path
                     .extend(open.add_path.into_iter().map(|(family, _)| family));
@@ -261,29 +295,44 @@ fn records(
     let mut pos = 0;
     for (i, t) in tlvs.iter().enumerate() {
         let value = &t.value;
-        let len = value.len() + if t.enterprise.is_some() { 4 } else { 0 };
-        let header = if t.index.is_some() { 6 } else { 4 };
+        let len = value.len() + usize::from(t.enterprise.is_some()) * wire::ENTERPRISE_NUMBER_LEN;
+        let header = TLV_HEADER_LEN + usize::from(t.index.is_some()) * wire::TLV_INDEX_LEN;
         let size = header + len;
         let name = if t.enterprise.is_some() {
             "Enterprise"
         } else {
-            tlv_name(kind, t.kind, indexed, legacy)
+            wire::tlv_name(kind, t.kind, indexed, legacy)
         };
         let item = list.add(format!("TLV {}: {name}", i + 1), pos, size, "")?;
-        let raw = t.kind | if t.enterprise.is_some() { 0x8000 } else { 0 };
-        item.add("Raw Type", 0, 2, format!("0x{raw:04x}"))?;
-        item.add("Type", 0, 2, format!("{} ({name})", t.kind))?;
-        item.add("Length", 2, 2, len)?;
+        let raw = t.kind
+            | if t.enterprise.is_some() {
+                wire::ENTERPRISE_FLAG
+            } else {
+                0
+            };
+        item.add("Raw Type", 0, wire::TLV_TYPE_LEN, format!("0x{raw:04x}"))?;
+        item.add(
+            "Type",
+            0,
+            wire::TLV_TYPE_LEN,
+            format!("{} ({name})", t.kind),
+        )?;
+        item.add("Length", wire::TLV_TYPE_LEN, wire::TLV_LENGTH_WIDTH, len)?;
         if let Some(index) = t.index {
             item.add(
                 "Index",
-                4,
-                2,
+                TLV_HEADER_LEN,
+                wire::TLV_INDEX_LEN,
                 format!("{index}{}", if t.group { " (group)" } else { "" }),
             )?;
         }
         if let Some(enterprise) = t.enterprise {
-            item.add("Enterprise Number", header, 4, enterprise)?;
+            item.add(
+                "Enterprise Number",
+                header,
+                wire::ENTERPRISE_NUMBER_LEN,
+                enterprise,
+            )?;
         }
         let off = size - value.len();
         match name {
@@ -292,19 +341,19 @@ fn records(
                 let caps = item.add("Capabilities", off, value.len(), "")?;
                 bgp::capabilities(caps, value)?;
             }
-            "Path Marking" if value.len() >= 4 => {
+            "Path Marking" if value.len() >= PATH_STATUS_LEN => {
                 item.add(
                     "Path Status",
                     off,
-                    4,
-                    format!("0x{}", hex::encode(&value[..4])),
+                    PATH_STATUS_LEN,
+                    format!("0x{}", hex::encode(&value[..PATH_STATUS_LEN])),
                 )?;
-                if value.len() >= 6 {
+                if let Some(reason) = value[PATH_STATUS_LEN..].first_chunk::<PATH_REASON_LEN>() {
                     item.add(
                         "Path Status Reason",
-                        off + 4,
-                        2,
-                        u16::from_be_bytes([value[4], value[5]]),
+                        off + PATH_STATUS_LEN,
+                        PATH_REASON_LEN,
+                        u16::from_be_bytes(*reason),
                     )?;
                 }
             }
@@ -323,14 +372,19 @@ fn records(
 
 fn statistics(parent: &mut Node, start: usize, length: usize, stats: &[Tlv]) -> Result<()> {
     let group = parent.add("Stats", start, length, "")?;
-    group.add("Count", 0, 4, stats.len())?;
-    let mut pos = 4;
+    group.add("Count", 0, size_of::<u32>(), stats.len())?;
+    let mut pos = size_of::<u32>();
     for (i, stat) in stats.iter().enumerate() {
-        let size = 4 + stat.value.len();
+        let size = TLV_HEADER_LEN + stat.value.len();
         let item = group.add(format!("Statistic {}", i + 1), pos, size, "")?;
-        item.add("Type", 0, 2, stat.kind)?;
-        item.add("Length", 2, 2, stat.value.len())?;
-        item.raw("Value", 4, &stat.value)?;
+        item.add("Type", 0, wire::TLV_TYPE_LEN, stat.kind)?;
+        item.add(
+            "Length",
+            wire::TLV_TYPE_LEN,
+            wire::TLV_LENGTH_WIDTH,
+            stat.value.len(),
+        )?;
+        item.raw("Value", TLV_HEADER_LEN, &stat.value)?;
         pos += size;
     }
     Ok(())

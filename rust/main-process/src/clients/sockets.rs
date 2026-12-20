@@ -7,7 +7,6 @@ use netnexus_contracts::{
 };
 use netnexus_socket_tools::GENERATION_SPAN;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 pub(crate) async fn request(
     workers: &Workers,
@@ -70,7 +69,7 @@ pub(crate) async fn snapshot(workers: &Workers, owner: u128) -> anyhow::Result<V
 /// session renews its lease in each child without creating workers or sockets.
 pub(crate) async fn keep_alive(workers: &Workers, owner: u128) {
     loop {
-        tokio::time::sleep(Duration::from_secs(20)).await;
+        tokio::time::sleep(netnexus_socket_tools::KEEP_ALIVE_INTERVAL).await;
         let _ = tokio::join!(
             state(workers, Kind::Tcp, owner),
             state(workers, Kind::Udp, owner)

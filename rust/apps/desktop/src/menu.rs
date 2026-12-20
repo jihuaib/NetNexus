@@ -5,7 +5,7 @@ use tauri::{
 };
 use tauri_plugin_dialog::DialogExt;
 
-use crate::{files, request_exit, updates, windows};
+use crate::{actions, files, request_exit, updates, windows};
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "exit", "退出 NetNexus", true, Some("CmdOrCtrl+Q"))?;
@@ -14,6 +14,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .text("updates", "检查更新…")
         .separator()
         .text("settings", "设置…")
+        .text("developer", "开发人员选项")
         .separator()
         .item(&quit)
         .build()?;
@@ -90,20 +91,24 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
         }
         "monitor" => windows::show_monitor(app),
         "processes" => windows::show_process_monitor(app),
-        "settings" => {
+        "settings" | "about" => {
             windows::focus_main(app);
             if let Some(main) = app.get_webview_window("main") {
-                let _ = main.eval("window.dispatchEvent(new Event('netnexus:open-settings'))");
+                let script = match event.id().as_ref() {
+                    "about" => "window.dispatchEvent(new Event('netnexus:open-about'))",
+                    _ => "window.dispatchEvent(new Event('netnexus:open-settings'))",
+                };
+                let _ = main.eval(script);
             }
         }
-        "about" => app
-            .dialog()
-            .message(format!(
-                "NetNexus {}\n网络协议工具集\n\nMIT License · jihuaibin",
-                app.package_info().version
-            ))
-            .title("关于 NetNexus")
-            .show(|_| {}),
+        "developer" => {
+            if let Err(error) = actions::open_developer_tools(app) {
+                app.dialog()
+                    .message(error.to_string())
+                    .title("开发人员选项")
+                    .show(|_| {});
+            }
+        }
         "import" => files::choose(app.clone(), true),
         "export" => files::choose(app.clone(), false),
         "updates" => updates::check(app),

@@ -1,4 +1,4 @@
-use crate::{
+use super::{
     command::run,
     network::{Interface, Route},
     vlan::{Inventory, Request, Vlan},
@@ -210,6 +210,10 @@ if ($config.add) {
 }
 
 const VLAN: &str = include_str!("windows_vlan.ps1");
+const MODIFY_VLAN: &str = concat!(
+    include_str!("windows_vlan.ps1"),
+    include_str!("windows_vlan_write.ps1"),
+);
 
 pub async fn vlans() -> Result<Inventory, String> {
     query(VLAN).await
@@ -218,12 +222,12 @@ pub async fn vlans() -> Result<Inventory, String> {
 pub async fn create_vlan(request: &Request<'_>, _: &Inventory) -> Result<String, String> {
     let mut config = json!(request);
     config["action"] = "create".into();
-    Ok(powershell(VLAN, config).await?.trim().to_owned())
+    Ok(powershell(MODIFY_VLAN, config).await?.trim().to_owned())
 }
 
 pub async fn delete_vlan(vlan: &Vlan) -> Result<(), String> {
     powershell(
-        VLAN,
+        MODIFY_VLAN,
         json!({
             "action": "delete", "name": vlan.name, "parent": vlan.parent, "vlanId": vlan.vlan_id
         }),

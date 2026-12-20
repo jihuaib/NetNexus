@@ -1,3 +1,5 @@
+import { yangBridge } from '../../platform/yang';
+
 export const clonePlain = value => JSON.parse(JSON.stringify(value));
 
 export const responseData = response => {
@@ -18,15 +20,14 @@ export const unwrapArray = (data, keys = []) => {
     return [];
 };
 
-export const apiAvailable = (namespace, method) =>
-    typeof window !== 'undefined' && typeof window[namespace]?.[method] === 'function';
+export const apiAvailable = (namespace, method) => typeof yangBridge(namespace)?.[method] === 'function';
 
 export const invokeBridge = async (namespace, method, payload) => {
     if (!apiAvailable(namespace, method)) {
         throw new Error(`${namespace}.${method} 尚未注册`);
     }
-    const response =
-        payload === undefined ? await window[namespace][method]() : await window[namespace][method](payload);
+    const client = yangBridge(namespace);
+    const response = payload === undefined ? await client[method]() : await client[method](payload);
     return {
         response,
         data: responseData(response)

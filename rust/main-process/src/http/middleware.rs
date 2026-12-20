@@ -1,7 +1,7 @@
 use super::App;
 use axum::{
-    extract::{Request, State},
-    http::{header, Method},
+    extract::{MatchedPath, Request, State},
+    http::{header, Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -74,6 +74,47 @@ pub(super) async fn authorize(
             Method::DELETE => path == "/syslog/messages",
             _ => false,
         },
+        Role::YangNotifications => match *req.method() {
+            Method::GET => matches!(
+                path,
+                "/status" | "/preferences" | "/netconf/notifications/summary"
+            ),
+            Method::POST => path.starts_with("/netconf/notifications/"),
+            _ => false,
+        },
+        Role::YangEdit(_) => match *req.method() {
+            Method::GET => matches!(
+                path,
+                "/status" | "/preferences" | "/netconf/profiles" | "/yang/runtime"
+            ),
+            Method::POST => matches!(
+                path,
+                "/netconf/session"
+                    | "/netconf/operations"
+                    | "/netconf/operations/cancel"
+                    | "/netconf/rpc"
+                    | "/netconf/replies/download"
+                    | "/yang/workspace"
+                    | "/yang/rpc/validate"
+                    | "/yang/schema/node"
+                    | "/yang/schema/children"
+            ),
+            _ => false,
+        },
+        Role::GrpcMonitor => match *req.method() {
+            Method::GET => matches!(path, "/status" | "/preferences" | "/grpc/runtime"),
+            Method::POST => matches!(
+                path,
+                "/grpc/messages/list" | "/grpc/messages/detail" | "/grpc/messages/clear"
+            ),
+            _ => false,
+        },
+        Role::SnmpMonitor => match *req.method() {
+            Method::GET => matches!(path, "/status" | "/preferences" | "/snmp/runtime"),
+            Method::POST => matches!(path, "/snmp/traps/search" | "/snmp/traps/detail"),
+            Method::DELETE => path == "/snmp/traps",
+            _ => false,
+        },
         Role::BmpMonitor(_) => match *req.method() {
             Method::GET => matches!(path, "/status" | "/preferences"),
             Method::POST => path.starts_with("/bmp/monitor/"),
@@ -86,6 +127,31 @@ pub(super) async fn authorize(
     if role == Role::Operator {
         req.extensions_mut().insert(SocketOwner(id.as_u128()));
     }
+    req.extensions_mut().insert(id);
     req.extensions_mut().insert(role);
-    Ok(next.run(req).await)
+    // Record only the registered template. Raw URLs, tokens, request bodies
+    // and responses may contain credentials or user-supplied packet data.
+    if !tracing::event_enabled!(tracing::Level::ERROR) {
+        return Ok(next.run(req).await);
+    }
+    let method = req.method().clone();
+    let route = req.extensions().get::<MatchedPath>().cloned();
+    let start = std::time::Instant::now();
+    let response = next.run(req).await;
+    let route = route.as_ref().map_or("?", MatchedPath::as_str);
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let status = response.status().as_u16();
+    match response.status() {
+        code if code >= StatusCode::INTERNAL_SERVER_ERROR => {
+            tracing::error!(%method, route, status, elapsed_ms, "管理操作失败")
+        }
+        code if code >= StatusCode::BAD_REQUEST => {
+            tracing::warn!(%method, route, status, elapsed_ms, "管理请求被拒绝")
+        }
+        _ if matches!(method, Method::PUT | Method::DELETE) => {
+            tracing::info!(%method, route, status, elapsed_ms, "管理操作完成");
+        }
+        _ => tracing::debug!(%method, route, status, elapsed_ms, "管理请求完成"),
+    }
+    Ok(response)
 }

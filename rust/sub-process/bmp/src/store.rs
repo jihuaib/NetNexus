@@ -42,13 +42,22 @@ pub(crate) struct Database {
     initialized: Arc<AtomicBool>,
 }
 
+pub(crate) const MAX_RECENT_DIAGNOSTICS: usize = 32;
+
 impl Database {
     pub fn new(root: &Path) -> Result<Self> {
         let settings = BmpSettings::new(root)?;
         let catalog = Catalog::discover(&settings.directory)?;
+        let count = catalog.count()?;
+        tracing::info!(
+            directory = crate::files::CLIENTS,
+            sources = count,
+            journal = "wal",
+            "BMP 持久化目录已就绪"
+        );
         Ok(Self {
             settings,
-            initialized: Arc::new(AtomicBool::new(catalog.count()? > 0)),
+            initialized: Arc::new(AtomicBool::new(count > 0)),
             assurance: Arc::default(),
             catalog: Arc::new(catalog),
             counters: Arc::default(),
@@ -73,7 +82,10 @@ impl Database {
         stats.invalid_frames += batch.invalid_frames;
         stats.dropped_updates += batch.dropped_updates;
         stats.diagnostics.append(&mut batch.diagnostics);
-        let excess = stats.diagnostics.len().saturating_sub(32);
+        let excess = stats
+            .diagnostics
+            .len()
+            .saturating_sub(MAX_RECENT_DIAGNOSTICS);
         stats.diagnostics.drain(..excess);
     }
 
@@ -117,23 +129,23 @@ impl Database {
                 )
             });
             return self.catalog.snapshots(None, |dbs| {
-                let mut totals = [0u64; 3];
+                let (mut sources, mut scopes, mut routes) = (0u64, 0u64, 0u64);
                 for file in dbs {
                     let db = file.snapshot()?;
-                    let row: [u64; 3] = db.query_row(
+                    let (source_count, scope_count, route_count): (u64, u64, u64) = db.query_row(
                         "SELECT (SELECT count(*) FROM clients),count(*),
                          coalesce(sum(active+stale),0) FROM scopes",
                         [],
-                        |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+                        |r| r.try_into(),
                     )?;
-                    for (total, n) in totals.iter_mut().zip(row) {
-                        *total += n;
-                    }
+                    sources += source_count;
+                    scopes += scope_count;
+                    routes += route_count;
                 }
                 status["countsExact"] = true.into();
-                status["sources"] = totals[0].into();
-                status["scopes"] = totals[1].into();
-                status["currentRoutes"] = totals[2].into();
+                status["sources"] = sources.into();
+                status["scopes"] = scopes.into();
+                status["currentRoutes"] = routes.into();
                 Ok(status)
             });
         }
@@ -161,6 +173,7 @@ impl Database {
             "setRouteAssuranceEnabled" => {
                 let flag = first.as_bool().context("无效的路由保障状态")?;
                 self.assurance.store(flag, Relaxed);
+                tracing::info!(enabled = flag, "BMP 路由保障状态已更新");
                 return Ok(json!({"enabled":flag}));
             }
             "getClientList" => {
@@ -182,9 +195,13 @@ impl Database {
                 )
             }
             "getRouteLens" => {
+                let state = match args {
+                    [_, state, ..] => Some(state),
+                    _ => None,
+                };
                 return self
                     .catalog
-                    .snapshots(None, |dbs| analysis::lens(dbs, first, args.get(1)))
+                    .snapshots(None, |dbs| analysis::lens(dbs, first, state));
             }
             "getRouteAssurance" => {
                 return self.catalog.snapshots(None, |dbs| {
@@ -326,6 +343,11 @@ pub(crate) fn statistics(db: &Connection, client: &Value, instance: bool) -> Res
         params![src, instance],
     )?;
     for report in reports.as_array_mut().unwrap() {
+        let owner = if instance { "instance" } else { "session" };
+        let current = client["isOnline"] == true
+            && report["client"]["connectionId"].is_string()
+            && report["client"]["connectionId"] == client["connectionId"];
+        report[owner]["isOnline"] = json!(current);
         report["client"] = client.clone();
     }
     Ok(reports)

@@ -4,15 +4,15 @@
             title="TCP-AO Profiles"
             :description="
                 rustSession
-                    ? '管理 BMP 的 Linux TCP-AO 对端和密钥。密钥在服务端加密保存，加载时不会返回明文。'
+                    ? '管理 BMP 与 RPKI-RTR 共用的 Linux TCP-AO 对端和轮换密钥。密钥在服务端加密保存，加载时不会返回明文。'
                     : '集中管理 BMP 与 RPKI-RTR 共用的 Linux TCP-AO 对端和轮换密钥。密钥在本机加密保存，加载时不会返回明文。'
             "
         >
             <nn-alert
-                v-if="rustSession"
+                v-if="editOnly"
                 type="info"
-                message="修改密钥前请先停止 BMP，重新启动后生效。"
-                description="同一对端只支持一把不设有效期的静态密钥。可以保存轮换计划，当前版本无法启用定时轮换。需要 Linux 内核支持 TCP-AO。无法启用认证时，BMP 会拒绝启动。"
+                message="当前系统仅支持编辑和加密保存 TCP-AO 配置。"
+                description="BMP 和 RPKI-RTR 需要支持 TCP-AO 的 Linux 内核才能启用此认证。每个 Profile 仍需包含一把当前处于发送有效期内的密钥。"
                 show-icon
                 variant="subtle"
                 class="tcp-ao-guidance"
@@ -29,7 +29,8 @@
 
             <div v-if="loading" class="tcp-ao-empty">正在加载 TCP-AO 配置…</div>
             <div v-else-if="profiles.length === 0" class="tcp-ao-empty" data-testid="tcp-ao-empty-state">
-                尚未配置 TCP-AO Profile。添加并保存后，可在 {{ rustSession ? 'BMP' : 'BMP 或 RPKI' }} 服务器配置中选择。
+                尚未配置 TCP-AO Profile。
+                <template v-if="!editOnly">添加并保存后，可在 BMP 或 RPKI 服务器配置中选择。</template>
             </div>
 
             <div v-else class="tcp-ao-profile-list">
@@ -44,7 +45,13 @@
                         <div>
                             <strong>Profile {{ profileIndex + 1 }}</strong>
                             <nn-tag :color="hasCurrentlySendableKey(profile) ? 'green' : 'orange'">
-                                {{ hasCurrentlySendableKey(profile) ? '当前可发送' : '需要有效发送密钥' }}
+                                {{
+                                    hasCurrentlySendableKey(profile)
+                                        ? editOnly
+                                            ? '发送时间有效'
+                                            : '当前可发送'
+                                        : '需要有效发送密钥'
+                                }}
                             </nn-tag>
                             <nn-tag v-for="consumer in profile.usedBy" :key="consumer" color="blue">
                                 {{ consumer }} 使用中
@@ -119,7 +126,9 @@
                                     <nn-tag :color="savedKeyStatusColor(keyItem)">
                                         {{ savedKeyStatusLabel(keyItem) }}
                                     </nn-tag>
-                                    <nn-tag v-if="isKeyCurrentlySendable(keyItem)" color="blue">当前发送</nn-tag>
+                                    <nn-tag v-if="isKeyCurrentlySendable(keyItem)" color="blue">
+                                        {{ editOnly ? '在发送有效期内' : '当前发送' }}
+                                    </nn-tag>
                                 </div>
                                 <nn-button
                                     danger
@@ -357,6 +366,7 @@
     import EventBus from '../../utils/eventBus';
 
     const rustSession = inject('rustSession', null);
+    const editOnly = rustSession?.status.value.tcpAuthentication === false;
     const TCP_AO_SETTINGS_CHANGED_EVENT = 'rpki:tcpAoSettingsChanged';
     const MAX_PROFILE_COUNT = 32;
     const MAX_KEYS_PER_PROFILE = 16;
@@ -796,11 +806,14 @@
         clockTimer = null;
     };
 
-    const requestStoredSettings = async () => {
+    const requestStoredSettings = async (readOnly = false) => {
         if (typeof window.rpkiApi?.loadTcpAoSettings !== 'function') {
             throw new Error('当前后端未提供 TCP-AO 设置接口');
         }
-        const result = await window.rpkiApi.loadTcpAoSettings();
+        const result =
+            rustSession && readOnly
+                ? await window.rpkiApi.loadTcpAoSettings({ readOnly })
+                : await window.rpkiApi.loadTcpAoSettings();
         if (result?.status !== 'success') {
             throw new Error(result?.msg || '加载 TCP-AO 设置失败');
         }
@@ -830,7 +843,7 @@
         if (!settingsLoaded || loading.value) return false;
         const requestId = ++profileUsageRequestId;
         try {
-            const data = await requestStoredSettings();
+            const data = await requestStoredSettings(true);
             if (requestId !== profileUsageRequestId) return false;
             reconcileProfileUsage(data.profiles, { restoreReferencedProfiles });
             return true;
@@ -933,6 +946,10 @@
             }
             profileErrors.value = {};
             emitProfilesChanged();
+            if (editOnly) {
+                notify.success('TCP-AO 设置已加密保存，当前系统不支持启用此认证');
+                return;
+            }
             const runtimeServices = Array.isArray(result.data?.runtimeReload?.services)
                 ? result.data.runtimeReload.services
                 : [];
@@ -950,15 +967,14 @@
                         : SAVE_SUCCESS_MESSAGE
                 );
             } else {
-                notify.success(
-                    rustSession ? 'TCP-AO 设置已保存，下次启动 BMP 时生效' : SAVE_WITHOUT_RUNTIME_CHANGE_MESSAGE
-                );
+                notify.success(SAVE_WITHOUT_RUNTIME_CHANGE_MESSAGE);
             }
         } catch (error) {
             console.error('保存 TCP-AO 设置失败', error);
             const message = String(error?.message || '保存 TCP-AO 设置失败').trim();
             notify.error(
-                isRuntimeApplyFailure(message) &&
+                !editOnly &&
+                    isRuntimeApplyFailure(message) &&
                     !message.includes(OLD_RUNTIME_PLAN_MESSAGE) &&
                     !mentionsRuntimeFailureOutcome(message)
                     ? `${message}；${OLD_RUNTIME_PLAN_MESSAGE}`

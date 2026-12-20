@@ -11,6 +11,7 @@ cap-fs-ext = "4"
 cap-std = "4"
 fastrand = "2"
 flate2 = "1"
+indexmap = "2"
 netnexus-route-storage.workspace = true
 netnexus-bgp-codec.workspace = true
 netnexus-storage.workspace = true
@@ -20,3 +21,9 @@ serde_json = "1"
 socket2 = "0.6"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+hex = "0.4"
+netnexus-codec-packet.workspace = true
+netnexus-bmp-codec.workspace = true

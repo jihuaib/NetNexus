@@ -21,6 +21,12 @@ use tokio::{
 use tracing::warn;
 
 const MAX_SESSIONS_PER_LISTENER: usize = 128;
+const DUAL_STACK_LISTENERS: usize = 2;
+// Reserve half of the session budget for new requests.
+const DALLY_SLOTS: usize = MAX_SESSIONS_PER_LISTENER / 2;
+const RECEIVE_RETRY_DELAY: Duration = Duration::from_millis(100);
+pub(super) const DATAGRAM_BUFFER_BYTES: usize = u16::MAX as usize;
+const EPHEMERAL_PORT: u16 = 0;
 
 fn socket(address: SocketAddr) -> io::Result<UdpSocket> {
     let udp = Socket::new(Domain::for_address(address), Type::DGRAM, None)?;
@@ -28,11 +34,11 @@ fn socket(address: SocketAddr) -> io::Result<UdpSocket> {
         udp.set_only_v6(true)?;
     }
     // macOS can reject a valid RFC 2348 DATA packet at the default UDP send limit.
-    if udp.send_buffer_size()? < 65535 {
-        udp.set_send_buffer_size(65535)?;
+    if udp.send_buffer_size()? < DATAGRAM_BUFFER_BYTES {
+        udp.set_send_buffer_size(DATAGRAM_BUFFER_BYTES)?;
     }
-    if udp.recv_buffer_size()? < 65535 {
-        udp.set_recv_buffer_size(65535)?;
+    if udp.recv_buffer_size()? < DATAGRAM_BUFFER_BYTES {
+        udp.set_recv_buffer_size(DATAGRAM_BUFFER_BYTES)?;
     }
     udp.set_nonblocking(true)?;
     udp.bind(&address.into())?;
@@ -83,11 +89,11 @@ impl Runtime {
             root,
             history,
             // Keep capacity for new clients while completed WRQs await a possible retry.
-            dally_slots: Semaphore::new(MAX_SESSIONS_PER_LISTENER / 2),
+            dally_slots: Semaphore::new(DALLY_SLOTS),
         });
         let mut runtime = Self {
             server,
-            ipv6: sockets.len() == 2,
+            ipv6: sockets.len() == DUAL_STACK_LISTENERS,
             tasks: JoinSet::new(),
             shutdown: watch::channel(()).0,
         };
@@ -113,7 +119,7 @@ impl Runtime {
 
 async fn listen(listener: UdpSocket, server: Arc<Server>, mut shutdown: watch::Receiver<()>) {
     let mut sessions = JoinSet::new();
-    let mut buffer = vec![0; 65535];
+    let mut buffer = vec![0; DATAGRAM_BUFFER_BYTES];
     loop {
         let result = tokio::select! {
             biased;
@@ -130,12 +136,12 @@ async fn listen(listener: UdpSocket, server: Arc<Server>, mut shutdown: watch::R
             Ok(received) => received,
             Err(error) => {
                 warn!(%error, "TFTP UDP receive failed");
-                sleep(Duration::from_millis(100)).await;
+                sleep(RECEIVE_RETRY_DELAY).await;
                 continue;
             }
         };
         let packet = &buffer[..len];
-        if !matches!(packet, [0, 1 | 2, ..]) {
+        if Request::direction(packet).is_none() {
             continue;
         }
         let request = match Request::parse(packet, server.config.block_size) {
@@ -149,7 +155,7 @@ async fn listen(listener: UdpSocket, server: Arc<Server>, mut shutdown: watch::R
         let transfer = if sessions.len() < MAX_SESSIONS_PER_LISTENER {
             listener
                 .local_addr()
-                .and_then(|addr| socket((addr.ip(), 0).into()))
+                .and_then(|addr| socket((addr.ip(), EPHEMERAL_PORT).into()))
                 .ok()
         } else {
             None

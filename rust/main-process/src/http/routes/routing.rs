@@ -21,6 +21,8 @@ use netnexus_security::Role;
 use serde_json::Value;
 use std::sync::Arc;
 
+const MRT_EXPORT_RESPONSE_BYTES: usize = 86 * 1024 * 1024;
+
 const MRT_EXPORT: &str = "/api/v2/bgp/mrt/export";
 
 pub(super) fn resources(app: &App) -> Router<App> {
@@ -36,7 +38,57 @@ pub(super) fn resources(app: &App) -> Router<App> {
     if let Some(writer) = &app.endpoint.mrt_writer {
         router = router.layer(Extension(writer.clone()));
     }
+    // Profile updates must run on the host, which owns the RPKI lifecycle
+    // even while a different child owns BMP.
+    for (name, ao) in [("TcpAoSettings", true), ("TcpMd5Settings", false)] {
+        router = router.route(
+            &format!("/bmp/config/{name}"),
+            axum::routing::get(move |State(app): State<App>| profiles(app, ao, None))
+                .put(
+                    move |State(app): State<App>,
+                          headers: axum::http::HeaderMap,
+                          Json(input): Json<Value>| async move {
+                        profiles(app, ao, Some((super::revision(&headers)?, input))).await
+                    },
+                )
+                .layer(axum::extract::DefaultBodyLimit::max(PROFILE_BYTES)),
+        );
+    }
     router
+}
+
+const PROFILE_BYTES: usize = 2 * 1024 * 1024;
+
+async fn profiles(app: App, ao: bool, update: Option<(u64, Value)>) -> super::Reply {
+    // Desktop users may prepare profiles offline. A non-Linux server keeps
+    // exposing an empty, read-only document without accessing stored secrets.
+    if !app.endpoint.desktop && !cfg!(target_os = "linux") {
+        if update.is_some() {
+            return Err(bad("此系统不支持 TCP 认证".into()));
+        }
+        let revision = app.runtime.routing.tcp_profile_revision(ao).await?;
+        return super::ok(serde_json::json!({
+            "revision": revision,
+            "config": {"profiles": [], "version": 1}
+        }));
+    }
+    tokio::spawn(async move {
+        let lease = if let Some(workers) = &app.endpoint.workers {
+            let live = workers
+                .routing_owner(Protocol::Bmp, &app.runtime.routing)
+                .await?;
+            Some(live)
+        } else {
+            None
+        };
+        super::ok(
+            app.runtime
+                .tcp_profiles(ao, update, lease.as_deref().copied())
+                .await?,
+        )
+    })
+    .await
+    .map_err(failure)?
 }
 
 async fn forward(
@@ -115,7 +167,7 @@ async fn forward(
     if uri.path() == MRT_EXPORT && response.status().is_success() {
         if let Some(Extension(writer)) = writer {
             // A 64 MiB MRT file expands to just over 85 MiB in the JSON envelope.
-            let bytes = to_bytes(response.into_body(), 86 * 1024 * 1024)
+            let bytes = to_bytes(response.into_body(), MRT_EXPORT_RESPONSE_BYTES)
                 .await
                 .map_err(failure)?;
             drop(live);

@@ -111,12 +111,17 @@
                                 <nn-button
                                     type="primary"
                                     :loading="serverLoading"
-                                    :disabled="isServerRunning"
+                                    :disabled="disconnected || isServerRunning"
                                     @click="startNtp"
                                 >
                                     启动服务器
                                 </nn-button>
-                                <nn-button type="primary" danger :disabled="!isServerRunning" @click="stopNtp">
+                                <nn-button
+                                    type="primary"
+                                    danger
+                                    :disabled="disconnected || !isServerRunning"
+                                    @click="stopNtp"
+                                >
                                     停止服务器
                                 </nn-button>
                             </nn-space>
@@ -174,12 +179,14 @@
 </template>
 
 <script setup>
+    import { useService } from '../../platform/services';
     import { ref, onMounted, onActivated, onDeactivated } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_VALUES, NTP_SUB_EVT_TYPES, NTP_EVENT_PAGE_ID } from '../../const/ntpConst';
     import EventBus from '../../utils/eventBus';
 
     defineOptions({ name: 'NtpConfig' });
+    const { api, observe, disconnected } = useService('ntp');
 
     const labelCol = { style: { width: '120px' } };
     const wrapperCol = { span: 40 };
@@ -268,14 +275,14 @@
 
     const loadConfig = async () => {
         try {
-            const result = await window.ntpApi.getNtpConfig();
+            const result = await api.getNtpConfig();
             if (result.status === 'success' && result.data) {
                 formData.value = {
                     ...formData.value,
                     ...result.data
                 };
                 refreshDisplayedTimes();
-            }
+            } else if (result.status !== 'success') notify.error(result.msg || '加载配置失败');
         } catch (error) {
             notify.error('加载配置失败: ' + error.message);
         }
@@ -287,16 +294,17 @@
             return;
         }
 
+        if (serverLoading.value) return;
+        serverLoading.value = true;
         try {
             const payload = JSON.parse(JSON.stringify(formData.value));
-            const saveResult = await window.ntpApi.saveNtpConfig(payload);
+            const saveResult = await api.saveNtpConfig(payload);
             if (saveResult.status !== 'success') {
                 notify.error(saveResult.msg || '配置文件保存失败');
                 return;
             }
 
-            serverLoading.value = true;
-            const startResult = await window.ntpApi.startNtp(payload);
+            const startResult = await api.startNtp(payload);
             if (startResult.status === 'success') {
                 isServerRunning.value = true;
                 notify.success(startResult.msg || 'NTP服务启动成功');
@@ -312,7 +320,7 @@
 
     const stopNtp = async () => {
         try {
-            const result = await window.ntpApi.stopNtp();
+            const result = await api.stopNtp();
             if (result.status === 'success') {
                 notify.success(result.msg || 'NTP服务已停止');
                 isServerRunning.value = false;
@@ -364,6 +372,12 @@
         }
     });
 
+    observe(loadConfig, state => {
+        isServerRunning.value = state.running;
+        requestCount.value = state.requestCount || 0;
+        lastRequestAt.value = state.lastRequestAt || '-';
+        lastClient.value = state.lastClient || '-';
+    });
     onMounted(() => {
         loadConfig();
         refreshDisplayedTimes();

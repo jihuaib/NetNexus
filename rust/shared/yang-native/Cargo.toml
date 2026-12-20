@@ -1,0 +1,15 @@
+[package]
+name = "netnexus-yang-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+links = "netnexus_yang"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+tempfile = "3"
+
+[build-dependencies]
+serde_json = "1"
+sha2 = "0.10"

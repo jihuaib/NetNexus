@@ -1,4 +1,5 @@
 const { formatBgpRoutePrefix, getAddrFamilyType } = require('../../utils/bgp/bgpUtils');
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = require('../../../shared/bgpAddressFamilies.json');
 const BmpConst = require('../../const/bmpConst');
 const { DEFAULT_BMP_ROUTE_ATTR } = require('./bmpRouteAttrStore');
 const { cloneAttributeValue } = require('./bmpRoutePathAttributes');
@@ -9,6 +10,8 @@ const {
     normalizeRouteDistinguisher
 } = require('../../utils/bmp/bmpPersistentRouteKey');
 
+const PATH_STATUS_HEX_DIGITS = 8;
+const REASON_CODE_HEX_DIGITS = 4;
 const DEFAULT_PATH_ID = 0;
 const DEFAULT_RD = '0:0';
 const EMPTY_ARRAY = Object.freeze([]);
@@ -401,7 +404,7 @@ class BmpBgpRoute {
                 : Number(unknownBits) >>> 0;
         const labels = [...statusNames];
         if (unrecognizedBits !== 0) {
-            labels.push(`Unknown(0x${unrecognizedBits.toString(16).padStart(8, '0')})`);
+            labels.push(`Unknown(0x${unrecognizedBits.toString(16).padStart(PATH_STATUS_HEX_DIGITS, '0')})`);
         }
 
         return labels.length > 0 ? labels.join(', ') : 'None';
@@ -413,14 +416,19 @@ class BmpBgpRoute {
             return BmpBgpRoute.makeKey(this.pathId, this.rd, this.ip, this.mask, this.rdRaw);
         }
         if (
-            (this.afi === 1 || this.afi === 2) &&
-            (this.safi === 1 || this.safi === 2 || this.safi === 4 || this.safi === 128)
+            (this.afi === AFI.AFI_IPV4 || this.afi === AFI.AFI_IPV6) &&
+            (this.safi === SAFI.SAFI_UNICAST ||
+                this.safi === SAFI.SAFI_MULTICAST ||
+                this.safi === SAFI.SAFI_LABEL_UNICAST ||
+                this.safi === SAFI.SAFI_VPN)
         ) {
             // This API/in-memory path uses the prefix cache, never a hash or
             // JSON. Persistence formats its already canonical identity instead.
             const prefix = normalizeIpPrefix(this.ip, this.mask, this.afi);
             const rdIdentity =
-                this.safi === 128 ? normalizeRouteDistinguisher(this.rdRaw || this.rd) : this.rdRaw || this.rd;
+                this.safi === SAFI.SAFI_VPN
+                    ? normalizeRouteDistinguisher(this.rdRaw || this.rd)
+                    : this.rdRaw || this.rd;
             return BmpBgpRoute.makeKey(this.pathId, rdIdentity, prefix.networkText, prefix.prefixLength);
         }
         return formatRouteLookupKey(canonicalizeRouteIdentity(this), { rd: this.rd, rdRaw: this.rdRaw });
@@ -607,7 +615,9 @@ class BmpBgpRoute {
                 const reasonName =
                     reasonCode === null ? null : BmpConst.BMP_PATH_STATUS_REASON_NAME?.[reasonCode] || null;
                 const reasonText =
-                    reasonCode === null ? null : reasonName || `Unknown(0x${reasonCode.toString(16).padStart(4, '0')})`;
+                    reasonCode === null
+                        ? null
+                        : reasonName || `Unknown(0x${reasonCode.toString(16).padStart(REASON_CODE_HEX_DIGITS, '0')})`;
 
                 return {
                     type: marking.type,

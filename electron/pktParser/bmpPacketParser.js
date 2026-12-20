@@ -10,7 +10,24 @@ const {
 } = require('../utils/bmp/bmpPacketParser');
 const { getBgpAfiName, getBgpSafiName, getBgpAddPathTypeName } = require('../utils/bgp/bgpUtils');
 const { parseBgpPacket } = require('./bgpPacketParser');
-const { parseBmpPeerUpTlvs, isBmpTlvIndexed } = require('../utils/bmp/bmpUtils');
+const { U16_BYTES, U32_BYTES } = require('./wireFields');
+const { CAPABILITY_HEADER_BYTES, ADD_PATH_TUPLE_BYTES } = require('../utils/bgp/bgpWire');
+const {
+    COMMON_HEADER,
+    PEER_ADDRESS_BYTES,
+    PEER_HEADER_BYTES,
+    TLV_HEADER_BYTES,
+    TLV_ENTERPRISE_FLAG,
+    TLV_GROUP_FLAG,
+    TLV_TYPE_MASK,
+    TLV_INDEX_MASK,
+    parseBmpPeerUpTlvs,
+    isBmpTlvIndexed
+} = require('../utils/bmp/bmpUtils');
+
+const IPV4_PADDING_BYTES = PEER_ADDRESS_BYTES - BgpConst.IP_HOST_BYTE_LEN;
+const PEER_UP_FIXED_BYTES = PEER_ADDRESS_BYTES + U16_BYTES + U16_BYTES;
+const AFI_SAFI_BYTES = U16_BYTES + 1;
 
 function createTreeNode(name, offset, length, value = '', children = []) {
     return {
@@ -44,7 +61,7 @@ function getBmpFrameLength(buffer, offset = 0, endOffset = buffer.length) {
         };
     }
 
-    const length = buffer.readUInt32BE(offset + 1);
+    const length = buffer.readUInt32BE(offset + COMMON_HEADER.LENGTH);
     if (length < BmpConst.BMP_HEADER_LENGTH) {
         return {
             validStart: true,
@@ -71,12 +88,12 @@ function formatHex(buffer, start, end) {
 }
 
 function addPeerHeaderNode(buffer, parent, offset, endOffset) {
-    if (offset + 42 > endOffset) {
+    if (offset + PEER_HEADER_BYTES > endOffset) {
         parent.children.push(createTreeNode('Malformed Per-Peer Header', offset, endOffset - offset, 'Truncated'));
         return { offset: endOffset, peer: null };
     }
 
-    const peerNode = createTreeNode('Per-Peer Header', offset, 42, '', []);
+    const peerNode = createTreeNode('Per-Peer Header', offset, PEER_HEADER_BYTES, '', []);
     parent.children.push(peerNode);
 
     let position = offset;
@@ -95,35 +112,47 @@ function addPeerHeaderNode(buffer, parent, offset, endOffset) {
     let peerAddress;
     if (peerType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB) {
         peerAddress = '0.0.0.0';
-        addLeafNode(peerNode, 'Peer Address', position, 16, peerAddress);
-        position += 16;
+        addLeafNode(peerNode, 'Peer Address', position, PEER_ADDRESS_BYTES, peerAddress);
+        position += PEER_ADDRESS_BYTES;
     } else if ((peerFlags & BmpConst.BMP_SESSION_FLAGS.IPV6) !== 0) {
-        peerAddress = ipv6BufferToString(buffer.subarray(position, position + 16), 128);
-        addLeafNode(peerNode, 'Peer Address', position, 16, peerAddress);
-        position += 16;
+        peerAddress = ipv6BufferToString(
+            buffer.subarray(position, position + PEER_ADDRESS_BYTES),
+            BgpConst.IPV6_HOST_LEN
+        );
+        addLeafNode(peerNode, 'Peer Address', position, PEER_ADDRESS_BYTES, peerAddress);
+        position += PEER_ADDRESS_BYTES;
     } else {
-        addLeafNode(peerNode, 'IPv4 Address Padding', position, 12, formatHex(buffer, position, position + 12));
-        position += 12;
-        peerAddress = ipv4BufferToString(buffer.subarray(position, position + 4), 32);
-        addLeafNode(peerNode, 'Peer Address', position, 4, peerAddress);
-        position += 4;
+        addLeafNode(
+            peerNode,
+            'IPv4 Address Padding',
+            position,
+            IPV4_PADDING_BYTES,
+            formatHex(buffer, position, position + IPV4_PADDING_BYTES)
+        );
+        position += IPV4_PADDING_BYTES;
+        peerAddress = ipv4BufferToString(
+            buffer.subarray(position, position + BgpConst.IP_HOST_BYTE_LEN),
+            BgpConst.IP_HOST_LEN
+        );
+        addLeafNode(peerNode, 'Peer Address', position, BgpConst.IP_HOST_BYTE_LEN, peerAddress);
+        position += BgpConst.IP_HOST_BYTE_LEN;
     }
 
     const peerAs = buffer.readUInt32BE(position);
-    addLeafNode(peerNode, 'Peer AS', position, 4, peerAs);
-    position += 4;
+    addLeafNode(peerNode, 'Peer AS', position, U32_BYTES, peerAs);
+    position += U32_BYTES;
 
-    const peerRouterId = ipv4BufferToString(buffer.subarray(position, position + 4), 32);
-    addLeafNode(peerNode, 'Peer BGP ID', position, 4, peerRouterId);
-    position += 4;
+    const peerRouterId = ipv4BufferToString(buffer.subarray(position, position + U32_BYTES), BgpConst.IP_HOST_LEN);
+    addLeafNode(peerNode, 'Peer BGP ID', position, U32_BYTES, peerRouterId);
+    position += U32_BYTES;
 
     const timestamp = buffer.readUInt32BE(position);
-    addLeafNode(peerNode, 'Timestamp Seconds', position, 4, timestamp);
-    position += 4;
+    addLeafNode(peerNode, 'Timestamp Seconds', position, U32_BYTES, timestamp);
+    position += U32_BYTES;
 
     const timestampMs = buffer.readUInt32BE(position);
-    addLeafNode(peerNode, 'Timestamp Microseconds', position, 4, timestampMs);
-    position += 4;
+    addLeafNode(peerNode, 'Timestamp Microseconds', position, U32_BYTES, timestampMs);
+    position += U32_BYTES;
 
     peerNode.value = `${getBmpPeerTypeName(peerType)} ${peerAddress} AS${peerAs} RD=${peerRd}`;
     return {
@@ -163,7 +192,7 @@ function addBgpPacketNode(buffer, parent, offset, endOffset, name) {
 }
 
 function addStatsNodes(buffer, parent, valueOffset, valueEnd) {
-    if (valueOffset + 4 > valueEnd) {
+    if (valueOffset + U32_BYTES > valueEnd) {
         parent.children.push(createTreeNode('Stats', valueOffset, valueEnd - valueOffset, 'Truncated stats count'));
         return;
     }
@@ -172,23 +201,23 @@ function addStatsNodes(buffer, parent, valueOffset, valueEnd) {
     parent.children.push(statsNode);
     let position = valueOffset;
     const count = buffer.readUInt32BE(position);
-    addLeafNode(statsNode, 'Count', position, 4, count);
-    position += 4;
+    addLeafNode(statsNode, 'Count', position, U32_BYTES, count);
+    position += U32_BYTES;
 
     for (let i = 0; i < count && position < valueEnd; i++) {
         const statOffset = position;
-        if (position + 4 > valueEnd) {
+        if (position + TLV_HEADER_BYTES > valueEnd) {
             statsNode.children.push(
                 createTreeNode(`Statistic ${i + 1}`, statOffset, valueEnd - statOffset, 'Truncated')
             );
             break;
         }
         const type = buffer.readUInt16BE(position);
-        const length = buffer.readUInt16BE(position + 2);
+        const length = buffer.readUInt16BE(position + U16_BYTES);
         const statNode = createTreeNode(
             `Statistic ${i + 1}`,
             statOffset,
-            Math.min(4 + length, valueEnd - statOffset),
+            Math.min(TLV_HEADER_BYTES + length, valueEnd - statOffset),
             '',
             []
         );
@@ -197,12 +226,12 @@ function addStatsNodes(buffer, parent, valueOffset, valueEnd) {
             statNode,
             'Type',
             position,
-            2,
+            U16_BYTES,
             `${type} (${BmpConst.BMP_STATS_TYPE_NAME[type] || `Unknown (${type})`})`
         );
-        position += 2;
-        addLeafNode(statNode, 'Length', position, 2, length);
-        position += 2;
+        position += U16_BYTES;
+        addLeafNode(statNode, 'Length', position, U16_BYTES, length);
+        position += U16_BYTES;
         const statValueEnd = Math.min(position + length, valueEnd);
         addLeafNode(statNode, 'Value', position, statValueEnd - position, formatHex(buffer, position, statValueEnd));
         position += length;
@@ -212,11 +241,11 @@ function addStatsNodes(buffer, parent, valueOffset, valueEnd) {
 function addStatelessParsingNodes(buffer, parent, valueOffset, valueEnd) {
     let position = valueOffset;
     let index = 0;
-    while (position + 2 <= valueEnd) {
+    while (position + CAPABILITY_HEADER_BYTES <= valueEnd) {
         const capOffset = position;
         const code = buffer[position];
         const length = buffer[position + 1];
-        position += 2;
+        position += CAPABILITY_HEADER_BYTES;
         const capEnd = Math.min(position + length, valueEnd);
         const capNode = createTreeNode(`Capability ${index + 1}`, capOffset, capEnd - capOffset, `code=${code}`, []);
         parent.children.push(capNode);
@@ -226,22 +255,28 @@ function addStatelessParsingNodes(buffer, parent, valueOffset, valueEnd) {
         if (code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
             let tupleOffset = position;
             let tupleIndex = 0;
-            while (tupleOffset + 4 <= capEnd) {
+            while (tupleOffset + ADD_PATH_TUPLE_BYTES <= capEnd) {
                 const afi = buffer.readUInt16BE(tupleOffset);
-                const safi = buffer[tupleOffset + 2];
-                const mode = buffer[tupleOffset + 3];
+                const safi = buffer[tupleOffset + U16_BYTES];
+                const mode = buffer[tupleOffset + AFI_SAFI_BYTES];
                 const tupleNode = createTreeNode(
                     `ADD-PATH Tuple ${tupleIndex + 1}`,
                     tupleOffset,
-                    4,
+                    ADD_PATH_TUPLE_BYTES,
                     `${getBgpAfiName(afi)}/${getBgpSafiName(safi)} ${getBgpAddPathTypeName(mode)}`,
                     []
                 );
                 capNode.children.push(tupleNode);
-                addLeafNode(tupleNode, 'AFI', tupleOffset, 2, `${afi} (${getBgpAfiName(afi)})`);
-                addLeafNode(tupleNode, 'SAFI', tupleOffset + 2, 1, `${safi} (${getBgpSafiName(safi)})`);
-                addLeafNode(tupleNode, 'Send/Receive', tupleOffset + 3, 1, `${mode} (${getBgpAddPathTypeName(mode)})`);
-                tupleOffset += 4;
+                addLeafNode(tupleNode, 'AFI', tupleOffset, U16_BYTES, `${afi} (${getBgpAfiName(afi)})`);
+                addLeafNode(tupleNode, 'SAFI', tupleOffset + U16_BYTES, 1, `${safi} (${getBgpSafiName(safi)})`);
+                addLeafNode(
+                    tupleNode,
+                    'Send/Receive',
+                    tupleOffset + AFI_SAFI_BYTES,
+                    1,
+                    `${mode} (${getBgpAddPathTypeName(mode)})`
+                );
+                tupleOffset += ADD_PATH_TUPLE_BYTES;
                 tupleIndex += 1;
             }
         } else {
@@ -253,20 +288,20 @@ function addStatelessParsingNodes(buffer, parent, valueOffset, valueEnd) {
 }
 
 function addPathMarkingNode(buffer, parent, valueOffset, valueEnd) {
-    if (valueOffset + 4 > valueEnd) {
+    if (valueOffset + U32_BYTES > valueEnd) {
         parent.children.push(createTreeNode('Path Marking', valueOffset, valueEnd - valueOffset, 'Truncated status'));
         return;
     }
 
     const status = buffer.readUInt32BE(valueOffset) >>> 0;
-    addLeafNode(parent, 'Path Status', valueOffset, 4, `0x${status.toString(16).padStart(8, '0')}`);
-    if (valueOffset + 6 <= valueEnd) {
-        const reason = buffer.readUInt16BE(valueOffset + 4);
+    addLeafNode(parent, 'Path Status', valueOffset, U32_BYTES, `0x${status.toString(16).padStart(8, '0')}`);
+    if (valueOffset + U32_BYTES + U16_BYTES <= valueEnd) {
+        const reason = buffer.readUInt16BE(valueOffset + U32_BYTES);
         addLeafNode(
             parent,
             'Path Status Reason',
-            valueOffset + 4,
-            2,
+            valueOffset + U32_BYTES,
+            U16_BYTES,
             `${reason} (${BmpConst.BMP_PATH_STATUS_REASON_NAME[reason] || `Unknown (${reason})`})`
         );
     }
@@ -280,38 +315,38 @@ function addTlvNodes(buffer, parent, offset, endOffset, context, options = {}) {
     let tlvIndex = 0;
     while (position < endOffset) {
         const tlvStart = position;
-        if (position + 4 > endOffset) {
+        if (position + TLV_HEADER_BYTES > endOffset) {
             tlvsNode.children.push(createTreeNode('Malformed TLV', tlvStart, endOffset - tlvStart, 'Truncated header'));
             break;
         }
 
         const rawType = buffer.readUInt16BE(position);
         const indexed = isBmpTlvIndexed(rawType, options);
-        const enterprise = (rawType & 0x8000) !== 0;
-        const type = rawType & 0x7fff;
-        position += 2;
+        const enterprise = (rawType & TLV_ENTERPRISE_FLAG) !== 0;
+        const type = rawType & TLV_TYPE_MASK;
+        position += U16_BYTES;
         const length = buffer.readUInt16BE(position);
-        position += 2;
+        position += U16_BYTES;
 
         let rawIndex = null;
         if (indexed) {
-            if (position + 2 > endOffset) {
+            if (position + U16_BYTES > endOffset) {
                 tlvsNode.children.push(
                     createTreeNode('Malformed Indexed TLV', tlvStart, endOffset - tlvStart, 'Truncated index')
                 );
                 break;
             }
             rawIndex = buffer.readUInt16BE(position);
-            position += 2;
+            position += U16_BYTES;
         }
 
         const rawValueOffset = position;
         const rawValueEnd = Math.min(position + length, endOffset);
         let valueOffset = rawValueOffset;
         let enterpriseNumber = null;
-        if (enterprise && rawValueEnd - rawValueOffset >= 4) {
+        if (enterprise && rawValueEnd - rawValueOffset >= U32_BYTES) {
             enterpriseNumber = buffer.readUInt32BE(rawValueOffset);
-            valueOffset += 4;
+            valueOffset += U32_BYTES;
         }
 
         const tlvNode = createTreeNode(
@@ -322,20 +357,20 @@ function addTlvNodes(buffer, parent, offset, endOffset, context, options = {}) {
             []
         );
         tlvsNode.children.push(tlvNode);
-        addLeafNode(tlvNode, 'Raw Type', tlvStart, 2, `0x${rawType.toString(16).padStart(4, '0')}`);
-        addLeafNode(tlvNode, 'Type', tlvStart, 2, `${type} (${getBmpTlvName(type, context, options)})`);
-        addLeafNode(tlvNode, 'Length', tlvStart + 2, 2, length);
+        addLeafNode(tlvNode, 'Raw Type', tlvStart, U16_BYTES, `0x${rawType.toString(16).padStart(4, '0')}`);
+        addLeafNode(tlvNode, 'Type', tlvStart, U16_BYTES, `${type} (${getBmpTlvName(type, context, options)})`);
+        addLeafNode(tlvNode, 'Length', tlvStart + U16_BYTES, U16_BYTES, length);
         if (indexed) {
             addLeafNode(
                 tlvNode,
                 'Index',
-                tlvStart + 4,
-                2,
-                `${rawIndex & 0x7fff}${(rawIndex & 0x8000) !== 0 ? ' (group)' : ''}`
+                tlvStart + TLV_HEADER_BYTES,
+                U16_BYTES,
+                `${rawIndex & TLV_INDEX_MASK}${(rawIndex & TLV_GROUP_FLAG) !== 0 ? ' (group)' : ''}`
             );
         }
         if (enterpriseNumber !== null) {
-            addLeafNode(tlvNode, 'Enterprise Number', rawValueOffset, 4, enterpriseNumber);
+            addLeafNode(tlvNode, 'Enterprise Number', rawValueOffset, U32_BYTES, enterpriseNumber);
         }
 
         const valueLength = Math.max(0, rawValueEnd - valueOffset);
@@ -385,36 +420,39 @@ function addPeerUpNodes(buffer, parent, offset, endOffset) {
     }
 
     let position = peerResult.offset;
-    if (position + 20 > endOffset) {
+    if (position + PEER_UP_FIXED_BYTES > endOffset) {
         parent.children.push(createTreeNode('Malformed Peer Up Payload', position, endOffset - position, 'Truncated'));
         return endOffset;
     }
 
     if (peerResult.peer.peerType === BmpConst.BMP_PEER_TYPE.LOCAL_RIB) {
-        addLeafNode(parent, 'Local Address', position, 16, '0.0.0.0');
+        addLeafNode(parent, 'Local Address', position, PEER_ADDRESS_BYTES, '0.0.0.0');
     } else if ((peerResult.peer.peerFlags & BmpConst.BMP_SESSION_FLAGS.IPV6) !== 0) {
         addLeafNode(
             parent,
             'Local Address',
             position,
-            16,
-            ipv6BufferToString(buffer.subarray(position, position + 16), 128)
+            PEER_ADDRESS_BYTES,
+            ipv6BufferToString(buffer.subarray(position, position + PEER_ADDRESS_BYTES), BgpConst.IPV6_HOST_LEN)
         );
     } else {
         addLeafNode(
             parent,
             'Local Address',
             position,
-            16,
-            ipv4BufferToString(buffer.subarray(position + 12, position + 16), 32)
+            PEER_ADDRESS_BYTES,
+            ipv4BufferToString(
+                buffer.subarray(position + IPV4_PADDING_BYTES, position + PEER_ADDRESS_BYTES),
+                BgpConst.IP_HOST_LEN
+            )
         );
     }
-    position += 16;
+    position += PEER_ADDRESS_BYTES;
 
-    addLeafNode(parent, 'Local Port', position, 2, buffer.readUInt16BE(position));
-    position += 2;
-    addLeafNode(parent, 'Remote Port', position, 2, buffer.readUInt16BE(position));
-    position += 2;
+    addLeafNode(parent, 'Local Port', position, U16_BYTES, buffer.readUInt16BE(position));
+    position += U16_BYTES;
+    addLeafNode(parent, 'Remote Port', position, U16_BYTES, buffer.readUInt16BE(position));
+    position += U16_BYTES;
 
     position = addBgpPacketNode(buffer, parent, position, endOffset, 'Sent BGP OPEN');
     position = addBgpPacketNode(buffer, parent, position, endOffset, 'Received BGP OPEN');
@@ -444,9 +482,9 @@ function addPeerDownNodes(buffer, parent, offset, endOffset) {
     ) {
         position = addBgpPacketNode(buffer, parent, position, endOffset, 'BGP Notification');
     } else if (reason === BmpConst.BMP_PEER_DOWN_REASON.LOCAL_SYSTEM_CLOSED_NO_NOTIFICATION) {
-        if (position + 2 <= endOffset) {
-            addLeafNode(parent, 'FSM Event Code', position, 2, buffer.readUInt16BE(position));
-            position += 2;
+        if (position + U16_BYTES <= endOffset) {
+            addLeafNode(parent, 'FSM Event Code', position, U16_BYTES, buffer.readUInt16BE(position));
+            position += U16_BYTES;
         }
     }
 
@@ -463,8 +501,8 @@ function parseBmpPacket(buffer, tree, offset = 0) {
         }
 
         const version = buffer[offset];
-        const length = buffer.readUInt32BE(offset + 1);
-        const type = buffer[offset + 5];
+        const length = buffer.readUInt32BE(offset + COMMON_HEADER.LENGTH);
+        const type = buffer[offset + COMMON_HEADER.TYPE];
         const endOffset = offset + length;
 
         const bmpNode = createTreeNode(
@@ -479,8 +517,14 @@ function parseBmpPacket(buffer, tree, offset = 0) {
         const commonHeader = createTreeNode('Common Header', offset, BmpConst.BMP_HEADER_LENGTH, '', []);
         bmpNode.children.push(commonHeader);
         addLeafNode(commonHeader, 'Version', offset, 1, version);
-        addLeafNode(commonHeader, 'Length', offset + 1, 4, length);
-        addLeafNode(commonHeader, 'Message Type', offset + 5, 1, `${type} (${getBmpMessageTypeName(type)})`);
+        addLeafNode(commonHeader, 'Length', offset + COMMON_HEADER.LENGTH, U32_BYTES, length);
+        addLeafNode(
+            commonHeader,
+            'Message Type',
+            offset + COMMON_HEADER.TYPE,
+            1,
+            `${type} (${getBmpMessageTypeName(type)})`
+        );
 
         if (version !== BmpConst.BMP_VERSION.V4) {
             return {

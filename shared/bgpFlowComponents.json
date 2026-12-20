@@ -1,0 +1,15 @@
+{
+    "DST_PREFIX": 1,
+    "SRC_PREFIX": 2,
+    "IP_PROTOCOL": 3,
+    "PORT": 4,
+    "DST_PORT": 5,
+    "SRC_PORT": 6,
+    "ICMP_TYPE": 7,
+    "ICMP_CODE": 8,
+    "TCP_FLAGS": 9,
+    "PACKET_LENGTH": 10,
+    "DSCP": 11,
+    "FRAGMENT": 12,
+    "FLOW_LABEL": 13
+}

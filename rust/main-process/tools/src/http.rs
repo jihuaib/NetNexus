@@ -12,6 +12,16 @@ use std::{
 };
 use uuid::Uuid;
 
+const ID_CHARS: usize = 128;
+const NAME_CHARS: usize = 80;
+const URL_BYTES: usize = 2048;
+const MAX_HEADERS: usize = 100;
+const HEADER_NAME_BYTES: usize = 256;
+const HEADER_VALUE_BYTES: usize = 4096;
+const MAX_CONNECTIONS: usize = 100;
+const VALID_TIMEOUT_MS: std::ops::RangeInclusive<u64> = 1_000..=600_000;
+const DEFAULT_TIMEOUT_MS: u64 = 15_000;
+
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 16 * MAX_BODY;
 
@@ -40,8 +50,8 @@ impl Connection {
         if self.id.is_empty() {
             self.id = format!("http-api-{}", Uuid::new_v4());
         }
-        self.id = self.id.chars().take(128).collect();
-        self.name = self.name.trim().chars().take(80).collect();
+        self.id = self.id.chars().take(ID_CHARS).collect();
+        self.name = self.name.trim().chars().take(NAME_CHARS).collect();
         if self.name.is_empty() {
             self.name = format!("API {}", index + 1);
         }
@@ -60,18 +70,18 @@ impl Connection {
             );
         }
         ensure!(
-            self.url.len() <= 2048 && self.body.len() <= MAX_BODY,
+            self.url.len() <= URL_BYTES && self.body.len() <= MAX_BODY,
             "URL 或请求体过长"
         );
-        if !(1000..=600_000).contains(&self.timeout) {
-            self.timeout = 15_000;
+        if !VALID_TIMEOUT_MS.contains(&self.timeout) {
+            self.timeout = DEFAULT_TIMEOUT_MS;
         }
-        ensure!(self.headers.len() <= 100, "请求头不能超过 100 行");
+        ensure!(self.headers.len() <= MAX_HEADERS, "请求头不能超过 100 行");
         for row in &mut self.headers {
             row.enabled.get_or_insert(true);
             row.key = row.key.trim().to_owned();
             ensure!(
-                row.key.len() <= 256 && row.value.len() <= 4096,
+                row.key.len() <= HEADER_NAME_BYTES && row.value.len() <= HEADER_VALUE_BYTES,
                 "请求头过长"
             );
             if !sending
@@ -118,7 +128,7 @@ pub fn defaults() -> Value {
 
 pub fn normalize(input: Value) -> Result<Value> {
     ensure!(
-        input.as_array().is_some_and(|a| a.len() <= 100),
+        input.as_array().is_some_and(|a| a.len() <= MAX_CONNECTIONS),
         "API 连接列表最多保存 100 条"
     );
     let mut connections: Vec<Connection> =

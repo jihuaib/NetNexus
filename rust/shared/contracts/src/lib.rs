@@ -1,6 +1,8 @@
 //! Shared process contracts and service errors. Credentials are input only.
+pub mod grpc;
 pub mod process;
 pub mod sockets;
+pub mod yang;
 
 pub use process::Kind;
 use serde::Deserialize;

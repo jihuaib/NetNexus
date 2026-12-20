@@ -9,8 +9,10 @@ pub(crate) const CLIENTS: &str = "routes-v3.clients";
 pub(crate) const COUNTER: &str = "next-ordinal";
 pub(crate) const SUFFIXES: [&str; 4] = ["-shm", "-wal", "-journal", ""];
 
+const SOURCE_ID_HEX_LEN: usize = 64; // Hexadecimal SHA-256 digest
+
 pub(crate) fn valid(src: &str) -> bool {
-    src.len() == 64
+    src.len() == SOURCE_ID_HEX_LEN
         && src
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -46,6 +48,12 @@ fn client_directory(root: &Path) -> io::Result<Dir> {
 
 /// The caller must exclude collector startup until this operation completes.
 pub fn database_files(root: &Path, delete: bool) -> Result<Value> {
+    manage_files(root, delete).inspect_err(|error| {
+        tracing::error!(delete, reason = %crate::failure_reason(error), "BMP 离线数据库文件操作失败");
+    })
+}
+
+fn manage_files(root: &Path, delete: bool) -> Result<Value> {
     let directory = root.join("bmp").join(CLIENTS);
     let dir = match client_directory(root) {
         Ok(dir) => dir,
@@ -102,5 +110,11 @@ pub fn database_files(root: &Path, delete: bool) -> Result<Value> {
     if counter {
         dir.remove_file(COUNTER)?;
     }
+    tracing::info!(
+        clients,
+        files = files.len(),
+        bytes = size,
+        "BMP 离线数据库文件已删除"
+    );
     Ok(json!({"deleted":files.len()}))
 }

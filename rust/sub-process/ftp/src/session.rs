@@ -1,5 +1,6 @@
 use crate::{
     data::{Endpoint, Transfer, IDLE_TIMEOUT},
+    replies::{self, FILE_STATUS, PATHNAME},
     Server,
 };
 use chrono::Local;
@@ -14,7 +15,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 const MAX_LINE: u64 = 8192;
-const CLIENT_EVENT: u8 = 1;
+const MAX_PATH_BYTES: usize = 4096;
 
 #[derive(PartialEq)]
 enum Login {
@@ -31,6 +32,7 @@ struct Session {
     login: Login,
     cwd: String,
     endpoint: Option<Endpoint>,
+    queued: Zeroizing<Vec<u8>>,
 }
 
 pub(super) async fn serve(stream: TcpStream, peer: SocketAddr, server: Arc<Server>) {
@@ -45,6 +47,7 @@ pub(super) async fn serve(stream: TcpStream, peer: SocketAddr, server: Arc<Serve
         login: Login::Anonymous,
         cwd: "/".into(),
         endpoint: None,
+        queued: Zeroizing::new(Vec::new()),
     };
     session.notify("add");
     let _ = session.control(BufReader::new(stream)).await;
@@ -83,48 +86,51 @@ impl Session {
             clients.insert(key, data.clone());
         }
         let _ = self.server.events.send(json!({
-            "type":CLIENT_EVENT, "opType":operation, "data":data
+            "type":crate::event::CLIENT_EVENT, "opType":operation, "data":data
         }));
     }
 
     async fn control(&mut self, mut reader: BufReader<TcpStream>) -> io::Result<()> {
-        reply(reader.get_mut(), "220 Welcome to the NetNexus FTP server").await?;
+        reply(reader.get_mut(), replies::WELCOME).await?;
         loop {
             // Frame before UTF-8 decoding; commands can be split across TCP reads.
             let mut bytes = Zeroizing::new(Vec::new());
-            let mut limited = (&mut reader).take(MAX_LINE);
+            let mut queued = self.queued.as_slice();
+            let mut limited = (&mut queued).chain(&mut reader).take(MAX_LINE);
             let count = timeout(IDLE_TIMEOUT, limited.read_until(b'\n', &mut bytes)).await??;
+            let consumed = self.queued.len() - queued.len();
+            self.queued.drain(..consumed);
             if count == 0 {
                 return Ok(());
             }
             let control = reader.get_mut();
             if bytes.pop() != Some(b'\n') {
-                return reply(control, "500 Invalid or too long command").await;
+                return reply(control, replies::LINE_TOO_LONG).await;
             }
             if bytes.last() == Some(&b'\r') {
                 bytes.pop();
             }
             let Ok(line) = std::str::from_utf8(&bytes) else {
-                reply(control, "501 Expected UTF-8").await?;
+                reply(control, replies::EXPECTED_UTF8).await?;
                 continue;
             };
             if line.contains(['\r', '\0']) {
-                reply(control, "501 Invalid command").await?;
+                reply(control, replies::INVALID_COMMAND).await?;
                 continue;
             }
             let (command, arg) = line.split_once(' ').unwrap_or((line, ""));
             let command = command.to_ascii_uppercase();
             if command == "QUIT" {
-                return reply(control, "221 Goodbye").await;
+                return reply(control, replies::GOODBYE).await;
             }
-            let response = self.handle(control, &command, arg).await?;
-            reply(control, &response).await?;
+            let response = self.handle(&mut reader, &command, arg).await?;
+            reply(reader.get_mut(), &response).await?;
         }
     }
 
     async fn handle(
         &mut self,
-        control: &mut TcpStream,
+        control: &mut BufReader<TcpStream>,
         cmd: &str,
         arg: &str,
     ) -> io::Result<String> {
@@ -132,84 +138,82 @@ impl Session {
             "USER" => {
                 if self.server.username == arg {
                     self.set_login(Login::AwaitPassword);
-                    "331 Username OK, password required"
+                    replies::PASSWORD_REQUIRED
                 } else {
                     self.set_login(Login::Anonymous);
-                    "530 Authentication failed"
+                    replies::AUTH_FAILED
                 }
             }
             "PASS" => {
                 if self.login == Login::Anonymous {
-                    "530 Authentication failed"
+                    replies::AUTH_FAILED
                 } else if bool::from(self.server.password.as_bytes().ct_eq(arg.as_bytes())) {
                     self.cwd = "/".into();
                     self.set_login(Login::Authenticated);
-                    "230 User logged in, proceed"
+                    replies::LOGGED_IN
                 } else {
                     self.set_login(Login::AwaitPassword);
-                    "530 Authentication failed"
+                    replies::AUTH_FAILED
                 }
             }
-            "SYST" => "215 UNIX Type: L8",
-            "NOOP" => "200 NOOP command successful",
-            "FEAT" => {
-                "211-Features:\r\n UTF8\r\n SIZE\r\n PASV\r\n EPSV\r\n EPRT\r\n TYPE A;I\r\n211 End"
-            }
+            "SYST" => replies::SYSTEM_TYPE,
+            "NOOP" => replies::NOOP,
+            "FEAT" => replies::FEATURES,
             "OPTS"
                 if arg
                     .split_whitespace()
                     .next()
                     .is_some_and(|opt| opt.eq_ignore_ascii_case("UTF8")) =>
             {
-                "200 UTF8 set to ON"
+                replies::UTF8_ENABLED
             }
-            "OPTS" => "501 Option not supported",
-            "AUTH" => "502 Command not implemented",
-            _ if self.login != Login::Authenticated => "530 Not logged in",
+            "OPTS" => replies::INVALID_OPTION,
+            "AUTH" => replies::NOT_IMPLEMENTED,
+            _ if self.login != Login::Authenticated => replies::NOT_LOGGED_IN,
             "PWD" => {
                 return Ok(format!(
-                    "257 \"{}\" is the current directory",
+                    "{PATHNAME} \"{}\" is the current directory",
                     escape(&self.cwd)
                 ))
             }
             "TYPE" => match arg.to_ascii_uppercase().as_str() {
-                "A" | "A N" => "200 Type set to ASCII",
-                "I" => "200 Type set to binary",
-                _ => "504 Type not implemented",
+                "A" | "A N" => replies::ASCII_TYPE,
+                "I" => replies::BINARY_TYPE,
+                _ => replies::INVALID_TYPE,
             },
             "PASV" | "EPSV" => {
                 self.endpoint = None;
                 if cmd == "PASV" && self.local.is_ipv6() {
-                    "522 Use EPSV with IPv6"
+                    replies::USE_EPSV
                 } else if let Ok((endpoint, response)) =
                     Endpoint::passive(self.local, cmd == "EPSV")
                 {
                     self.endpoint = Some(endpoint);
                     return Ok(response);
                 } else {
-                    "425 Cannot open passive connection"
+                    replies::PASSIVE_FAILED
                 }
             }
             "PORT" | "EPRT" => {
                 self.endpoint = Endpoint::active(self.peer, arg, cmd == "EPRT");
                 if self.endpoint.is_some() {
-                    "200 Data port accepted"
+                    replies::PORT_ACCEPTED
                 } else {
-                    "501 Invalid data endpoint"
+                    replies::INVALID_ENDPOINT
                 }
             }
             "CWD" | "CDUP" | "MKD" | "RMD" | "DELE" | "SIZE" | "LIST" | "NLST" | "STOR"
             | "RETR" => {
                 return self.file_command(control, cmd, arg).await;
             }
-            _ => "502 Command not implemented",
+            _ => replies::NOT_IMPLEMENTED,
         };
         Ok(response.into())
     }
 
     async fn file_command(
         &mut self,
-        control: &mut TcpStream,
+        control: &mut BufReader<TcpStream>,
         cmd: &str,
         arg: &str,
     ) -> io::Result<String> {
@@ -222,59 +226,69 @@ impl Session {
                 arg.split_once(' ').map_or("", |(_, path)| path)
             }
             "LIST" | "NLST" => arg,
-            _ if arg.is_empty() => return Ok("501 Missing path".into()),
+            _ if arg.is_empty() => return Ok(replies::MISSING_PATH.into()),
             _ => arg,
         };
         let Some(path) = normalize(&self.cwd, path) else {
-            return Ok("550 Invalid path".into());
+            return Ok(replies::INVALID_PATH.into());
         };
         let root = &self.server.root;
         let response = match cmd {
             "CWD" | "CDUP" => {
                 if root.is_dir(&path).await.unwrap_or(false) {
                     self.cwd = path;
-                    "250 Directory changed"
+                    replies::DIRECTORY_CHANGED
                 } else {
-                    "550 Directory not accessible"
+                    replies::DIRECTORY_UNAVAILABLE
                 }
             }
             "MKD" if root.create_dir(&path).await.is_ok() => {
-                return Ok(format!("257 \"{}\" created", escape(&path)))
+                return Ok(format!("{PATHNAME} \"{}\" created", escape(&path)))
             }
-            "RMD" if root.remove_dir(&path).await.is_ok() => "250 Directory removed",
-            "DELE" if root.remove_file(&path).await.is_ok() => "250 File deleted",
+            "RMD" if root.remove_dir(&path).await.is_ok() => replies::DIRECTORY_REMOVED,
+            "DELE" if root.remove_file(&path).await.is_ok() => replies::FILE_DELETED,
             "SIZE" => {
                 if let Ok(file) = root.read(&path).await {
                     if let Ok(meta) = file.metadata().await {
-                        return Ok(format!("213 {}", meta.len()));
+                        return Ok(format!("{FILE_STATUS} {}", meta.len()));
                     }
                 }
-                "550 File not accessible"
+                replies::FILE_UNAVAILABLE
             }
             "STOR" | "RETR" | "LIST" | "NLST" => {
                 let Some(endpoint) = endpoint else {
-                    return Ok("425 Use PORT or PASV first".into());
+                    return Ok(replies::NEED_DATA_ENDPOINT.into());
                 };
                 let Ok(transfer) = Transfer::prepare(root, cmd, &path).await else {
-                    return Ok("550 Path not accessible".into());
+                    return Ok(replies::PATH_UNAVAILABLE.into());
                 };
-                reply(control, "150 Opening data connection").await?;
+                reply(control.get_mut(), replies::OPENING_DATA).await?;
                 tokio::select! {
                     result = endpoint.run(self.peer, transfer) => result,
-                    _ = disconnected(control) => return Err(io::ErrorKind::ConnectionAborted.into()),
+                    _ = disconnected(control, &mut self.queued) => return Err(io::ErrorKind::ConnectionAborted.into()),
                 }
             }
-            _ => "550 Operation failed",
+            _ => replies::OPERATION_FAILED,
         };
         Ok(response.into())
     }
 }
 
-// Do not consume a pipelined command while waiting for the data channel.
-async fn disconnected(stream: &TcpStream) {
-    if matches!(stream.peek(&mut [0]).await, Ok(n) if n > 0) {
-        std::future::pending::<()>().await;
+// A queued command can hide EOF from peek. Retain it in wire order and
+// continue watching for disconnects, with at most one line's read-ahead.
+async fn disconnected(stream: &mut BufReader<TcpStream>, queued: &mut Vec<u8>) {
+    while queued.len() < MAX_LINE as usize {
+        let Ok(bytes) = stream.fill_buf().await else {
+            return;
+        };
+        if bytes.is_empty() {
+            return;
+        }
+        let used = bytes.len().min(MAX_LINE as usize - queued.len());
+        queued.extend_from_slice(&bytes[..used]);
+        stream.consume(used);
     }
+    std::future::pending::<()>().await;
 }
 
 async fn reply(stream: &mut TcpStream, response: &str) -> io::Result<()> {
@@ -304,5 +318,5 @@ fn normalize(cwd: &str, path: &str) -> Option<String> {
         }
     }
     let path = format!("/{}", components.join("/"));
-    (path.len() <= 4096).then_some(path)
+    (path.len() <= MAX_PATH_BYTES).then_some(path)
 }

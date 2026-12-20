@@ -1,16 +1,25 @@
+const { OCTET_BITS, MPLS_ENTRY_BYTES, MPLS_LABEL_SHIFT, MPLS_EXP_MASK, MPLS_BOTTOM_OF_STACK } = require('../bgpWire');
 const BgpConst = require('../../../const/bgpConst');
 const { ipv4BufferToString, ipv6BufferToString } = require('../../ipUtils');
 
+const OCTET_RADIX = 1 << OCTET_BITS;
+const IPV4_MAPPED_PREFIX_BYTES = BgpConst.IPV6_HOST_BYTE_LEN - BgpConst.IP_HOST_BYTE_LEN;
+const IPV4_MAPPED_ZERO_BYTES = IPV4_MAPPED_PREFIX_BYTES - 2;
+const IPV4_MAPPED_MARKER = 0xff;
+const FLOW_SPEC_EXTENDED_LENGTH = 0xf0;
+const FLOW_SPEC_LENGTH_HIGH_MASK = 0x0f;
+const MPLS_ENTRY_BITS = MPLS_ENTRY_BYTES * OCTET_BITS;
+
 function parseQpDqpn(buffer, position, bitLength) {
-    const byteLength = Math.ceil(bitLength / 8);
+    const byteLength = Math.ceil(bitLength / OCTET_BITS);
     let dqpn = 0;
 
     for (let i = 0; i < byteLength; i++) {
-        dqpn = dqpn * 256 + buffer[position + i];
+        dqpn = dqpn * OCTET_RADIX + buffer[position + i];
     }
 
-    if (bitLength > 0 && bitLength % 8 !== 0) {
-        dqpn &= (1 << bitLength % 8) - 1;
+    if (bitLength > 0 && bitLength % OCTET_BITS !== 0) {
+        dqpn &= (1 << bitLength % OCTET_BITS) - 1;
     }
 
     return {
@@ -22,7 +31,7 @@ function parseQpDqpn(buffer, position, bitLength) {
 function readBigEndianValue(buffer, position, length) {
     let value = 0n;
     for (let i = 0; i < length && position + i < buffer.length; i++) {
-        value = (value << 8n) + BigInt(buffer[position + i]);
+        value = (value << BigInt(OCTET_BITS)) + BigInt(buffer[position + i]);
     }
 
     if (value <= BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -32,8 +41,8 @@ function readBigEndianValue(buffer, position, length) {
 }
 
 function getBit(buffer, bitIndex) {
-    const byteIndex = Math.floor(bitIndex / 8);
-    const bitOffset = 7 - (bitIndex % 8);
+    const byteIndex = Math.floor(bitIndex / OCTET_BITS);
+    const bitOffset = OCTET_BITS - 1 - (bitIndex % OCTET_BITS);
     return (buffer[byteIndex] >> bitOffset) & 0x01;
 }
 
@@ -42,27 +51,31 @@ function setBit(buffer, bitIndex, value) {
         return;
     }
 
-    const byteIndex = Math.floor(bitIndex / 8);
-    const bitOffset = 7 - (bitIndex % 8);
+    const byteIndex = Math.floor(bitIndex / OCTET_BITS);
+    const bitOffset = OCTET_BITS - 1 - (bitIndex % OCTET_BITS);
     buffer[byteIndex] |= 1 << bitOffset;
 }
 
 function isIpv4MappedIpv6Address(buffer, position) {
-    for (let index = 0; index < 10; index += 1) {
+    for (let index = 0; index < IPV4_MAPPED_ZERO_BYTES; index += 1) {
         if (buffer[position + index] !== 0) {
             return false;
         }
     }
 
-    return buffer[position + 10] === 0xff && buffer[position + 11] === 0xff;
+    const marker = position + IPV4_MAPPED_ZERO_BYTES;
+    return buffer[marker] === IPV4_MAPPED_MARKER && buffer[marker + 1] === IPV4_MAPPED_MARKER;
 }
 
 function formatIpv6OrMappedIpv4(buffer, position) {
     if (isIpv4MappedIpv6Address(buffer, position)) {
-        return `::ffff:${ipv4BufferToString(buffer.subarray(position + 12, position + 16), BgpConst.IP_HOST_LEN)}`;
+        return `::ffff:${ipv4BufferToString(buffer.subarray(position + IPV4_MAPPED_PREFIX_BYTES, position + BgpConst.IPV6_HOST_BYTE_LEN), BgpConst.IP_HOST_LEN)}`;
     }
 
-    return ipv6BufferToString(buffer.subarray(position, position + 16), BgpConst.IPV6_HOST_LEN);
+    return ipv6BufferToString(
+        buffer.subarray(position, position + BgpConst.IPV6_HOST_BYTE_LEN),
+        BgpConst.IPV6_HOST_LEN
+    );
 }
 
 function formatIpAddressList(buffer, position, byteLength) {
@@ -71,7 +84,10 @@ function formatIpAddressList(buffer, position, byteLength) {
     }
 
     if (byteLength === BgpConst.IP_HOST_BYTE_LEN) {
-        return ipv4BufferToString(buffer.subarray(position, position + 4), BgpConst.IP_HOST_LEN);
+        return ipv4BufferToString(
+            buffer.subarray(position, position + BgpConst.IP_HOST_BYTE_LEN),
+            BgpConst.IP_HOST_LEN
+        );
     }
 
     if (byteLength === BgpConst.IPV6_HOST_BYTE_LEN) {
@@ -98,7 +114,7 @@ function parseFlowSpecLength(buffer, position) {
     }
 
     const firstByte = buffer[position];
-    if (firstByte < 240) {
+    if (firstByte < FLOW_SPEC_EXTENDED_LENGTH) {
         return {
             nlriLength: firstByte,
             lengthBytes: 1,
@@ -115,7 +131,7 @@ function parseFlowSpecLength(buffer, position) {
     }
 
     return {
-        nlriLength: ((firstByte & 0x0f) << 8) + buffer[position + 1],
+        nlriLength: ((firstByte & FLOW_SPEC_LENGTH_HIGH_MASK) << OCTET_BITS) + buffer[position + 1],
         lengthBytes: 2,
         errors
     };
@@ -153,15 +169,15 @@ function parseMplsLabelStack(buffer, position, nlriBitLength, nlriEnd) {
     const labels = [];
     let labelBits = 0;
 
-    while (position + 3 <= nlriEnd && nlriBitLength - labelBits >= 24) {
+    while (position + MPLS_ENTRY_BYTES <= nlriEnd && nlriBitLength - labelBits >= MPLS_ENTRY_BITS) {
         const entry = (buffer[position] << 16) | (buffer[position + 1] << 8) | buffer[position + 2];
         labels.push({
-            label: entry >> 4,
-            exp: (entry >> 1) & 0x07,
-            bottom: (entry & 0x01) === 1
+            label: entry >> MPLS_LABEL_SHIFT,
+            exp: (entry >> 1) & MPLS_EXP_MASK,
+            bottom: Boolean(entry & MPLS_BOTTOM_OF_STACK)
         });
-        position += 3;
-        labelBits += 24;
+        position += MPLS_ENTRY_BYTES;
+        labelBits += MPLS_ENTRY_BITS;
 
         if (labels[labels.length - 1].bottom) {
             break;
@@ -176,6 +192,7 @@ function parseMplsLabelStack(buffer, position, nlriBitLength, nlriEnd) {
 }
 
 module.exports = {
+    OCTET_BITS,
     parseQpDqpn,
     readBigEndianValue,
     getBit,

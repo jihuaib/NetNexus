@@ -80,7 +80,11 @@
                         <template #icon><ImportOutlined /></template>
                         导入工程
                     </nn-button>
-                    <nn-button danger :disabled="!grpcRuntime.running || !hasSources || compiling" @click="clearProtos">
+                    <nn-button
+                        danger
+                        :disabled="!grpcRuntime.running || !hasWorkspace || compiling"
+                        @click="clearProtos"
+                    >
                         <template #icon><DeleteOutlined /></template>
                         清空
                     </nn-button>
@@ -558,7 +562,7 @@
 </template>
 
 <script setup>
-    import { computed, nextTick, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
+    import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
     import {
         ApiOutlined,
         CodeOutlined,
@@ -577,12 +581,15 @@
         SendOutlined,
         UnorderedListOutlined
     } from 'netnexus-ui/icons';
+    import { useGrpc } from '../../platform/grpc';
     import { notify } from '../../utils/notify';
-    import { GRPC_PROTO_TREE_KIND } from '../../const/grpcConst';
+    import EventBus from '../../utils/eventBus';
+    import { GRPC_EVENT_PAGE_ID, GRPC_RESYNC_EVENT, GRPC_PROTO_TREE_KIND } from '../../const/grpcConst';
     import { formatJson, methodKindColor, methodKindLabel } from './grpcUtils';
     import { applyGrpcRuntimeState, useGrpcRuntime } from './useGrpcRuntime';
 
     defineOptions({ name: 'GrpcProto' });
+    const { grpcApi, selectExportDirectory } = useGrpc();
 
     const CONTEXT_MENU_MARGIN = 12;
     const NODE_ICONS = Object.freeze({
@@ -694,6 +701,7 @@
     ];
 
     const hasSources = computed(() => filePaths.value.length > 0);
+    const hasWorkspace = computed(() => hasSources.value || includeDirs.value.length > 0 || status.value.compiled);
     const baseName = file =>
         String(file || '')
             .split(/[\\/]/)
@@ -808,7 +816,7 @@
                 treeLoading.value = true;
             }
             try {
-                const result = await window.grpcApi.getProtoTreeChildren(key || '');
+                const result = await grpcApi.getProtoTreeChildren(key || '');
                 if (revision !== treeRevision) return [];
                 if (result.status !== 'success') {
                     notify.error(result.msg || '获取 proto 树节点失败');
@@ -893,7 +901,7 @@
         }
         detailLoading.value = true;
         try {
-            const result = await window.grpcApi.getProtoNode(key);
+            const result = await grpcApi.getProtoNode(key);
             if (result.status === 'success') {
                 detail.value = result.data;
                 return result.data;
@@ -993,7 +1001,7 @@
     const showTemplate = async typeName => {
         if (!typeName) return;
         try {
-            const result = await window.grpcApi.getMessageTemplate(typeName);
+            const result = await grpcApi.getMessageTemplate(typeName);
             if (result.status !== 'success') {
                 notify.error(result.msg || '生成模板失败');
                 return;
@@ -1042,9 +1050,13 @@
         await resetTree();
     };
 
+    let configRequest = 0;
     const loadProtoConfig = async () => {
+        if (dirty.value || compiling.value) return;
+        const request = ++configRequest;
         try {
-            const result = await window.grpcApi.getProtoConfig();
+            const result = await grpcApi.getProtoConfig();
+            if (request !== configRequest || dirty.value || compiling.value) return;
             if (result.status === 'success') {
                 await applyStatus(result.data);
             } else {
@@ -1058,14 +1070,15 @@
     const addFiles = files => {
         const next = new Set(filePaths.value);
         files.forEach(file => next.add(file));
-        if (next.size !== filePaths.value.length) dirty.value = true;
+        if (files.length) dirty.value = true;
         filePaths.value = Array.from(next);
     };
 
     const selectProtoFiles = async () => {
         try {
-            const result = await window.grpcApi.selectProtoFiles();
-            if (result.status === 'success' && Array.isArray(result.data) && result.data.length) {
+            const result = await grpcApi.selectProtoFiles();
+            if (result.status !== 'success') throw new Error(result.msg);
+            if (Array.isArray(result.data) && result.data.length) {
                 addFiles(result.data);
             }
         } catch (error) {
@@ -1075,12 +1088,21 @@
 
     const selectIncludeDirectory = async () => {
         try {
-            const result = await window.grpcApi.selectProtoDirectory();
-            if (result.status !== 'success' || !result.data) return;
-            // 兼容旧返回（纯目录字符串）；新返回为 { directory, files }
+            const result = await grpcApi.selectProtoDirectory();
+            if (result.status !== 'success') throw new Error(result.msg);
+            if (!result.data) return;
+            // Electron returns a directory. Uploaded snapshots also identify every reselected virtual root.
             const directory = typeof result.data === 'string' ? result.data : result.data.directory;
             const files = Array.isArray(result.data.files) ? result.data.files : [];
-            if (directory && !includeDirs.value.includes(directory)) {
+            const replaced = new Set(result.data.replaceDirs || []);
+            if (replaced.size) {
+                const snapshot = new Set(files);
+                filePaths.value = filePaths.value.filter(
+                    path => !path.includes('/') || !replaced.has(path.split('/')[0]) || snapshot.has(path)
+                );
+                includeDirs.value = Array.from(new Set([...includeDirs.value, ...replaced]));
+                dirty.value = true;
+            } else if (directory && !includeDirs.value.includes(directory)) {
                 includeDirs.value = [...includeDirs.value, directory];
                 dirty.value = true;
             }
@@ -1109,7 +1131,7 @@
         compiling.value = true;
         compileError.value = null;
         try {
-            const result = await window.grpcApi.compileProtos({
+            const result = await grpcApi.compileProtos({
                 filePaths: JSON.parse(JSON.stringify(filePaths.value)),
                 includeDirs: JSON.parse(JSON.stringify(includeDirs.value)),
                 force
@@ -1132,7 +1154,7 @@
 
     const clearProtos = async () => {
         try {
-            const result = await window.grpcApi.clearProtos();
+            const result = await grpcApi.clearProtos();
             if (result.status === 'success') {
                 compileError.value = null;
                 await applyStatus({ ...result.data, filePaths: [], includeDirs: [] });
@@ -1169,7 +1191,7 @@
         }
         projectSaving.value = true;
         try {
-            const result = await window.grpcApi.saveProtoProject({ name });
+            const result = await grpcApi.saveProtoProject({ name });
             if (result.status === 'success') {
                 projectSaveOpen.value = false;
                 notify.success(result.msg || 'proto 工程保存成功');
@@ -1187,7 +1209,7 @@
     const loadProjects = async () => {
         projectLoading.value = true;
         try {
-            const result = await window.grpcApi.listProtoProjects();
+            const result = await grpcApi.listProtoProjects();
             if (result.status === 'success') {
                 projectRootDir.value = result.data?.rootDir || '';
                 projects.value = result.data?.projects || [];
@@ -1210,7 +1232,7 @@
         projectImporting.value = true;
         compiling.value = true;
         try {
-            const result = await window.grpcApi.importProtoProject(payload);
+            const result = await grpcApi.importProtoProject(payload);
             if (result.status === 'success') {
                 compileError.value = null;
                 await applyStatus({
@@ -1240,8 +1262,9 @@
 
     const importProjectFromDirectory = async () => {
         try {
-            const result = await window.grpcApi.selectDirectory({ title: '选择 proto 工程目录（含 manifest.json）' });
-            if (result.status === 'success' && result.data) {
+            const result = await grpcApi.selectDirectory({ title: '选择 proto 工程目录（含 manifest.json）' });
+            if (result.status !== 'success') throw new Error(result.msg);
+            if (result.data) {
                 await runImport({ directory: result.data });
                 await loadProjects();
             }
@@ -1252,11 +1275,12 @@
 
     const exportProject = async record => {
         try {
-            const dirResult = await window.grpcApi.selectDirectory({ title: '选择导出目录' });
-            if (dirResult.status !== 'success' || !dirResult.data) return;
-            const result = await window.grpcApi.exportProtoProject({ name: record.name, targetDir: dirResult.data });
+            const dirResult = await selectExportDirectory();
+            if (dirResult.status !== 'success') throw new Error(dirResult.msg);
+            if (!dirResult.data) return;
+            const result = await grpcApi.exportProtoProject({ name: record.name, targetDir: dirResult.data });
             if (result.status === 'success') {
-                notify.success(result.msg || '工程已导出');
+                if (!result.data?.canceled) notify.success(result.msg || '工程已导出');
             } else {
                 notify.error(result.msg || '导出失败');
             }
@@ -1267,7 +1291,7 @@
 
     const removeProject = async record => {
         try {
-            const result = await window.grpcApi.removeProtoProject({ name: record.name });
+            const result = await grpcApi.removeProtoProject({ name: record.name });
             if (result.status === 'success') {
                 notify.success(result.msg || '工程已删除');
                 await loadProjects();
@@ -1283,11 +1307,10 @@
         if (runtimeLoading.value || grpcRuntime.running) return;
         runtimeLoading.value = true;
         try {
-            const result = await window.grpcApi.startRuntime();
+            const result = await grpcApi.startRuntime();
             if (result.status === 'success') {
                 applyGrpcRuntimeState(result.data || { running: true });
                 notify.success(result.msg || 'gRPC 进程启动成功');
-                await loadProtoConfig();
             } else {
                 notify.error(result.msg || 'gRPC 进程启动失败');
             }
@@ -1302,7 +1325,7 @@
         if (runtimeLoading.value || !grpcRuntime.running) return;
         runtimeLoading.value = true;
         try {
-            const result = await window.grpcApi.stopRuntime();
+            const result = await grpcApi.stopRuntime();
             if (result.status === 'success') {
                 applyGrpcRuntimeState({ running: false, serverRunning: false });
                 notify.success(result.msg || 'gRPC 进程已停止');
@@ -1322,6 +1345,7 @@
             if (grpcRuntime.running) {
                 void loadProtoConfig();
             } else {
+                configRequest++;
                 status.value = emptyStatus();
                 compileError.value = null;
                 hideContextMenu();
@@ -1334,7 +1358,11 @@
 
     defineExpose({ clearValidationErrors: () => {} });
 
-    onMounted(loadProtoConfig);
+    onMounted(() => {
+        EventBus.on(GRPC_RESYNC_EVENT, GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_PROTO, loadProtoConfig);
+        void loadProtoConfig();
+    });
+    onBeforeUnmount(() => EventBus.off(GRPC_RESYNC_EVENT, GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_PROTO));
     onDeactivated(() => {
         hideContextMenu();
         nodePropertyOpen.value = false;

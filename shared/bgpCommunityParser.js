@@ -3,6 +3,49 @@
 // Keep this module browser-safe so packet inspection and stored route details
 // use the same interpretation without changing canonical community values.
 const MAX_UINT32 = 0xffffffff;
+const MAX_UINT16 = 0xffff;
+const WORD_BASE = MAX_UINT16 + 1;
+const MAX_OCTET = 0xff;
+const OCTET_BITS = 8;
+const HEX_DIGITS_PER_BYTE = 2;
+const WORD_BYTES = Uint16Array.BYTES_PER_ELEMENT;
+const STANDARD_BYTES = Uint32Array.BYTES_PER_ELEMENT;
+const EXTENDED_BYTES = 8;
+const HEADER_BYTES = 2;
+const VALUE_OFFSET = HEADER_BYTES;
+const COLOR_ONLY_BITS = 2;
+const LAST_WORD = EXTENDED_BYTES - WORD_BYTES;
+const LAST_FOUR = EXTENDED_BYTES - STANDARD_BYTES;
+const MPLS_LABEL_BYTES = 3;
+const MPLS_LABEL_SHIFT = 4;
+const NON_TRANSITIVE = 0x40;
+const EXPERIMENTAL = 0x80;
+const TYPE = {
+    AS2: 0x00,
+    IPV4: 0x01,
+    AS4: 0x02,
+    OPAQUE: 0x03,
+    EVPN: 0x06,
+    NON_TRANSITIVE_OPAQUE: 0x43
+};
+// The same subtype can carry different values under different community types.
+const SUBTYPE = {
+    RT: 2,
+    SOO: 3,
+    REDIRECT: 8,
+    BANDWIDTH: 4,
+    TRAFFIC_RATE: 6,
+    TRAFFIC_RATE_PACKETS: 12,
+    TRAFFIC_MARKING: 9,
+    COLOR: 11,
+    ENCAPSULATION: 12,
+    ORIGIN_VALIDATION: 0
+};
+const EVPN_SUBTYPE = { MOBILITY: 0, ESI_LABEL: 1, ES_IMPORT: 2, ROUTER_MAC: 3, L2_ATTRIBUTES: 4, E_TREE: 5 };
+const EVPN_FLAG = { STICKY: 1, LEAF: 1, CONTROL_WORD: 4, PRIMARY: 2, BACKUP: 1, REDUNDANCY_MASK: 3 };
+const DSCP_MASK = 0x3f;
+const COLOR_ONLY_SHIFT = WORD_BYTES * OCTET_BITS - COLOR_ONLY_BITS;
+
 const WELL_KNOWN_COMMUNITIES = {
     4294901760: ['GRACEFUL_SHUTDOWN', '提示邻居降低路由优先级，便于平滑维护 BGP 会话'],
     4294901761: ['ACCEPT_OWN', '允许按 VPN 重导入策略接受 ORIGINATOR_ID 为本机且经反射返回的路由'],
@@ -73,14 +116,20 @@ function readBytes(value, length, label) {
     let bytes;
     if (typeof value === 'string') {
         const hex = value.trim().replace(/^(?:hex:|0x)/i, '');
-        if (hex.length !== length * 2 || !/^[\da-f]+$/i.test(hex)) {
+        if (hex.length !== length * HEX_DIGITS_PER_BYTE || !/^[\da-f]+$/i.test(hex)) {
             throw new Error(`${label} must contain exactly ${length} octets`);
         }
-        bytes = Array.from({ length }, (_, index) => parseInt(hex.slice(index * 2, index * 2 + 2), 16));
+        bytes = Array.from({ length }, (_, index) =>
+            parseInt(hex.slice(index * HEX_DIGITS_PER_BYTE, (index + 1) * HEX_DIGITS_PER_BYTE), 16)
+        );
     } else if (Array.isArray(value) || (ArrayBuffer.isView(value) && value.BYTES_PER_ELEMENT === 1)) {
         bytes = Array.from(value);
     }
-    if (!bytes || bytes.length !== length || !bytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+    if (
+        !bytes ||
+        bytes.length !== length ||
+        !bytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= MAX_OCTET)
+    ) {
         throw new Error(`${label} must contain exactly ${length} octets`);
     }
     return bytes;
@@ -88,20 +137,20 @@ function readBytes(value, length, label) {
 
 function unsigned(bytes, offset, length) {
     let value = 0;
-    for (let index = offset; index < offset + length; index += 1) value = value * 256 + bytes[index];
+    for (let index = offset; index < offset + length; index += 1) value = value * (MAX_OCTET + 1) + bytes[index];
     return value;
 }
 
 function readRate(bytes) {
-    return new DataView(Uint8Array.from(bytes.slice(4)).buffer).getFloat32(0, false);
+    return new DataView(Uint8Array.from(bytes.slice(LAST_FOUR)).buffer).getFloat32(0, false);
 }
 
 function hexString(bytes) {
-    return bytes.map(byte => byte.toString(16).padStart(2, '0')).join('');
+    return bytes.map(byte => byte.toString(16).padStart(HEX_DIGITS_PER_BYTE, '0')).join('');
 }
 
 function macString(bytes) {
-    return bytes.map(byte => byte.toString(16).padStart(2, '0')).join(':');
+    return bytes.map(byte => byte.toString(16).padStart(HEX_DIGITS_PER_BYTE, '0')).join(':');
 }
 
 function parseStandardCommunity(input) {
@@ -113,24 +162,24 @@ function parseStandardCommunity(input) {
         if (named !== undefined) value = named;
         else if (/^\d+:\d+$/.test(text)) {
             const parts = text.split(':').map(Number);
-            if (!parts.every(part => Number.isInteger(part) && part <= 0xffff)) {
+            if (!parts.every(part => Number.isInteger(part) && part <= MAX_UINT16)) {
                 throw new Error('Community components must be unsigned 16-bit integers');
             }
-            value = parts[0] * 65536 + parts[1];
+            value = parts[0] * WORD_BASE + parts[1];
         } else if (/^\d+$/.test(text)) value = Number(text);
         else throw new Error('Community must be an unsigned 32-bit integer or ASN:value');
     } else if (Array.isArray(value) || ArrayBuffer.isView(value)) {
-        value = unsigned(readBytes(value, 4, 'Community'), 0, 4);
+        value = unsigned(readBytes(value, STANDARD_BYTES, 'Community'), 0, STANDARD_BYTES);
     }
     if (!Number.isInteger(value) || value < 0 || value > MAX_UINT32) {
         throw new Error('Community must be an unsigned 32-bit integer or ASN:value');
     }
-    const formatted = `${Math.floor(value / 65536)}:${value % 65536}`;
+    const formatted = `${Math.floor(value / WORD_BASE)}:${value % WORD_BASE}`;
     const known = WELL_KNOWN_COMMUNITIES[value];
     return {
         value,
         formatted,
-        rawHex: value.toString(16).padStart(8, '0'),
+        rawHex: value.toString(16).padStart(STANDARD_BYTES * HEX_DIGITS_PER_BYTE, '0'),
         recognized: Boolean(known),
         ...(known ? { name: known[0], description: known[1] } : {}),
         display: known ? `${formatted} (${known[0]})` : formatted
@@ -138,7 +187,7 @@ function parseStandardCommunity(input) {
 }
 
 function parseExtendedCommunity(input) {
-    const bytes = readBytes(input, 8, 'Extended Community');
+    const bytes = readBytes(input, EXTENDED_BYTES, 'Extended Community');
     const type = bytes[0];
     const subType = bytes[1];
     const rawHex = hexString(bytes);
@@ -146,10 +195,10 @@ function parseExtendedCommunity(input) {
         type,
         subType,
         rawHex,
-        valueHex: rawHex.slice(4),
+        valueHex: rawHex.slice(HEADER_BYTES * HEX_DIGITS_PER_BYTE),
         valid: true,
         recognized: false,
-        transitive: (type & 0x40) === 0,
+        transitive: (type & NON_TRANSITIVE) === 0,
         kind: 'unknown',
         formatted: `unknown(${type}|${subType}) 0x${rawHex}`,
         fields: {}
@@ -159,12 +208,18 @@ function parseExtendedCommunity(input) {
 
     // RFC 8955 section 7.4 reuses the RFC 4360 / 5668 administrator
     // layouts for RT Redirect, in a separate type/subtype namespace.
-    const redirect = [0x80, 0x81, 0x82].includes(type) && subType === 0x08;
-    if (redirect || ([0, 1, 2].includes(type) && [2, 3].includes(subType))) {
-        const layout = type & 0x7f;
+    const redirect = (type & EXPERIMENTAL) !== 0 && (type & ~EXPERIMENTAL) <= TYPE.AS4 && subType === SUBTYPE.REDIRECT;
+    if (redirect || ([TYPE.AS2, TYPE.IPV4, TYPE.AS4].includes(type) && [SUBTYPE.RT, SUBTYPE.SOO].includes(subType))) {
+        const layout = type & ~EXPERIMENTAL;
         const globalAdministrator =
-            layout === 1 ? bytes.slice(2, 6).join('.') : unsigned(bytes, 2, layout === 0 ? 2 : 4);
-        const localAdministrator = unsigned(bytes, layout === 0 ? 4 : 6, layout === 0 ? 4 : 2);
+            layout === TYPE.IPV4
+                ? bytes.slice(VALUE_OFFSET, LAST_WORD).join('.')
+                : unsigned(bytes, VALUE_OFFSET, layout === TYPE.AS2 ? WORD_BYTES : STANDARD_BYTES);
+        const localAdministrator = unsigned(
+            bytes,
+            layout === TYPE.AS2 ? LAST_FOUR : LAST_WORD,
+            layout === TYPE.AS2 ? STANDARD_BYTES : WORD_BYTES
+        );
         const fields = { globalAdministrator, localAdministrator, administratorType: ['AS2', 'IPv4', 'AS4'][layout] };
         if (redirect)
             return set(
@@ -174,7 +229,7 @@ function parseExtendedCommunity(input) {
                 fields,
                 `Redirect RT ${globalAdministrator}:${localAdministrator}`
             );
-        const isRt = subType === 2;
+        const isRt = subType === SUBTYPE.RT;
         return set(
             isRt ? 'rt' : 'soo',
             isRt ? 'Route Target' : 'Site of Origin',
@@ -185,9 +240,9 @@ function parseExtendedCommunity(input) {
     }
     // RFC 8955 sections 7.1 and 7.2. The ID is informational. A negative
     // rate on the wire is interpreted as zero, unlike Link Bandwidth.
-    if (type === 0x80 && [0x06, 0x0c].includes(subType)) {
-        const packets = subType === 0x0c;
-        const trafficRateId = unsigned(bytes, 2, 2);
+    if (type === EXPERIMENTAL && [SUBTYPE.TRAFFIC_RATE, SUBTYPE.TRAFFIC_RATE_PACKETS].includes(subType)) {
+        const packets = subType === SUBTYPE.TRAFFIC_RATE_PACKETS;
+        const trafficRateId = unsigned(bytes, VALUE_OFFSET, WORD_BYTES);
         const rawRate = readRate(bytes);
         const rate = Number.isFinite(rawRate) ? Math.max(0, rawRate) : String(rawRate);
         set(
@@ -203,8 +258,8 @@ function parseExtendedCommunity(input) {
         } else if (rawRate < 0) result.warnings = ['Negative Traffic Rate interpreted as zero'];
         return result;
     }
-    if (type === 0x80 && subType === 0x09) {
-        const dscp = bytes[7] & 0x3f;
+    if (type === EXPERIMENTAL && subType === SUBTYPE.TRAFFIC_MARKING) {
+        const dscp = bytes[EXTENDED_BYTES - 1] & DSCP_MASK;
         return set(
             'trafficMarking',
             'Traffic Marking',
@@ -214,14 +269,14 @@ function parseExtendedCommunity(input) {
         );
     }
     // RFC 10005 section 2: both 0004 and 4004 carry IEEE 754 bytes/second.
-    if ([0x00, 0x40].includes(type) && subType === 0x04) {
+    if ([TYPE.AS2, NON_TRANSITIVE].includes(type) && subType === SUBTYPE.BANDWIDTH) {
         const bandwidth = readRate(bytes);
         const validBandwidth = Number.isFinite(bandwidth) && bandwidth >= 0;
         const fields = {
-            globalAdministrator: unsigned(bytes, 2, 2),
+            globalAdministrator: unsigned(bytes, VALUE_OFFSET, WORD_BYTES),
             bandwidthBytesPerSecond: Number.isFinite(bandwidth) ? bandwidth : String(bandwidth)
         };
-        if (validBandwidth) fields.bandwidthBitsPerSecond = bandwidth * 8;
+        if (validBandwidth) fields.bandwidthBitsPerSecond = bandwidth * OCTET_BITS;
         set(
             'linkBandwidth',
             'Link Bandwidth',
@@ -236,20 +291,20 @@ function parseExtendedCommunity(input) {
         return result;
     }
     // RFC 9012 sections 4.1 and 4.3.
-    if (type === 0x03 && subType === 0x0b) {
-        const flags = unsigned(bytes, 2, 2);
-        const color = unsigned(bytes, 4, 4);
-        const colorOnly = flags >>> 14;
+    if (type === TYPE.OPAQUE && subType === SUBTYPE.COLOR) {
+        const flags = unsigned(bytes, VALUE_OFFSET, WORD_BYTES);
+        const color = unsigned(bytes, LAST_FOUR, STANDARD_BYTES);
+        const colorOnly = flags >>> COLOR_ONLY_SHIFT;
         return set(
             'color',
             'Color',
             '标识隧道或策略的管理员配置颜色',
             { flags, colorOnly, color },
-            `Color ${color} (Flags=0x${rawHex.slice(4, 8)}, CO=${colorOnly})`
+            `Color ${color} (Flags=0x${rawHex.slice(HEADER_BYTES * HEX_DIGITS_PER_BYTE, LAST_FOUR * HEX_DIGITS_PER_BYTE)}, CO=${colorOnly})`
         );
     }
-    if ([0x03, 0x43].includes(type) && subType === 0x0c) {
-        const tunnelType = unsigned(bytes, 6, 2);
+    if ([TYPE.OPAQUE, TYPE.NON_TRANSITIVE_OPAQUE].includes(type) && subType === SUBTYPE.ENCAPSULATION) {
+        const tunnelType = unsigned(bytes, LAST_WORD, WORD_BYTES);
         const tunnelTypeName = getBgpTunnelTypeName(tunnelType);
         set(
             'encapsulation',
@@ -258,12 +313,13 @@ function parseExtendedCommunity(input) {
             { tunnelType, tunnelTypeName },
             `Encapsulation ${tunnelTypeName} (${tunnelType})`
         );
-        if (type === 0x43) result.warnings = ['Non-standard non-transitive Encapsulation community (0x430c)'];
+        if (type === TYPE.NON_TRANSITIVE_OPAQUE)
+            result.warnings = ['Non-standard non-transitive Encapsulation community (0x430c)'];
         return result;
     }
     // RFC 8097: the final octet is the origin-validation state.
-    if (type === 0x43 && subType === 0) {
-        const validationState = bytes[7];
+    if (type === TYPE.NON_TRANSITIVE_OPAQUE && subType === SUBTYPE.ORIGIN_VALIDATION) {
+        const validationState = bytes[EXTENDED_BYTES - 1];
         const validationStateName = ['Valid', 'NotFound', 'Invalid'][validationState] || `Unknown(${validationState})`;
         return set(
             'originValidation',
@@ -274,11 +330,11 @@ function parseExtendedCommunity(input) {
         );
     }
     // RFC 7432 sections 7.5–7.7 and RFC 9135 section 8.1.
-    if (type === 0x06) {
-        if (subType === 0) {
-            const flags = bytes[2];
-            const sticky = (flags & 1) !== 0;
-            const sequenceNumber = unsigned(bytes, 4, 4);
+    if (type === TYPE.EVPN) {
+        if (subType === EVPN_SUBTYPE.MOBILITY) {
+            const flags = bytes[VALUE_OFFSET];
+            const sticky = (flags & EVPN_FLAG.STICKY) !== 0;
+            const sequenceNumber = unsigned(bytes, LAST_FOUR, STANDARD_BYTES);
             return set(
                 'macMobility',
                 'MAC Mobility',
@@ -287,11 +343,11 @@ function parseExtendedCommunity(input) {
                 `MAC Mobility sequence ${sequenceNumber}${sticky ? ' (Sticky)' : ''}`
             );
         }
-        if (subType === 1) {
-            const flags = bytes[2];
-            const mode = flags & 3;
+        if (subType === EVPN_SUBTYPE.ESI_LABEL) {
+            const flags = bytes[VALUE_OFFSET];
+            const mode = flags & EVPN_FLAG.REDUNDANCY_MASK;
             const redundancyMode = ['All-Active', 'Single-Active'][mode] || `Unknown(${mode})`;
-            const label = Math.floor(unsigned(bytes, 5, 3) / 16);
+            const label = unsigned(bytes, EXTENDED_BYTES - MPLS_LABEL_BYTES, MPLS_LABEL_BYTES) >>> MPLS_LABEL_SHIFT;
             return set(
                 'esiLabel',
                 'ESI Label',
@@ -300,8 +356,8 @@ function parseExtendedCommunity(input) {
                 `ESI Label ${label} (${redundancyMode})`
             );
         }
-        if (subType === 2) {
-            const esImport = macString(bytes.slice(2));
+        if (subType === EVPN_SUBTYPE.ES_IMPORT) {
+            const esImport = macString(bytes.slice(VALUE_OFFSET));
             return set(
                 'esImport',
                 'ES-Import Route Target',
@@ -310,8 +366,8 @@ function parseExtendedCommunity(input) {
                 `ES-Import RT ${esImport}`
             );
         }
-        if (subType === 3) {
-            const macAddress = macString(bytes.slice(2));
+        if (subType === EVPN_SUBTYPE.ROUTER_MAC) {
+            const macAddress = macString(bytes.slice(VALUE_OFFSET));
             return set(
                 'routerMac',
                 'EVPN Router MAC',
@@ -321,14 +377,14 @@ function parseExtendedCommunity(input) {
             );
         }
         // RFC 8214 section 3.1: flags C/P/B occupy the low three bits.
-        if (subType === 4) {
-            const flags = unsigned(bytes, 2, 2);
+        if (subType === EVPN_SUBTYPE.L2_ATTRIBUTES) {
+            const flags = unsigned(bytes, VALUE_OFFSET, WORD_BYTES);
             const fields = {
                 flags,
-                controlWord: (flags & 4) !== 0,
-                primary: (flags & 2) !== 0,
-                backup: (flags & 1) !== 0,
-                mtu: unsigned(bytes, 4, 2)
+                controlWord: (flags & EVPN_FLAG.CONTROL_WORD) !== 0,
+                primary: (flags & EVPN_FLAG.PRIMARY) !== 0,
+                backup: (flags & EVPN_FLAG.BACKUP) !== 0,
+                mtu: unsigned(bytes, LAST_FOUR, WORD_BYTES)
             };
             const names = [fields.controlWord && 'C', fields.primary && 'P', fields.backup && 'B'].filter(Boolean);
             return set(
@@ -340,10 +396,10 @@ function parseExtendedCommunity(input) {
             );
         }
         // RFC 8317 section 6.1: the label occupies the high 20 of 24 bits.
-        if (subType === 5) {
-            const flags = bytes[2];
-            const leaf = (flags & 1) !== 0;
-            const label = Math.floor(unsigned(bytes, 5, 3) / 16);
+        if (subType === EVPN_SUBTYPE.E_TREE) {
+            const flags = bytes[VALUE_OFFSET];
+            const leaf = (flags & EVPN_FLAG.LEAF) !== 0;
+            const label = unsigned(bytes, EXTENDED_BYTES - MPLS_LABEL_BYTES, MPLS_LABEL_BYTES) >>> MPLS_LABEL_SHIFT;
             return set(
                 'eTree',
                 'E-Tree',
@@ -356,4 +412,29 @@ function parseExtendedCommunity(input) {
     return result;
 }
 
-module.exports = { parseStandardCommunity, parseExtendedCommunity, getBgpTunnelTypeName, getWellKnownCommunities };
+// Kept here because the standalone renderer decoder has no module loader.
+const communityWire = {
+    TYPE,
+    SUBTYPE,
+    EVPN_SUBTYPE,
+    EXPERIMENTAL,
+    NON_TRANSITIVE,
+    DSCP_MASK,
+    COLOR_ONLY_BITS,
+    MAX_UINT32,
+    MAX_UINT16,
+    MAX_OCTET,
+    OCTET_BITS,
+    HEX_DIGITS_PER_BYTE,
+    WORD_BYTES,
+    STANDARD_BYTES,
+    EXTENDED_BYTES,
+    HEADER_BYTES
+};
+module.exports = {
+    communityWire,
+    parseStandardCommunity,
+    parseExtendedCommunity,
+    getBgpTunnelTypeName,
+    getWellKnownCommunities
+};

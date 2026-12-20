@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 const STAGING: &str = ".netnexus-upload-";
 const LIST_LIMIT: usize = 10_000;
+#[cfg(unix)]
+const PRIVATE_UPLOAD_MODE: u32 = 0o600;
 
 #[derive(Clone)]
 pub struct Root(Arc<Dir>);
@@ -131,7 +133,7 @@ impl Root {
             let mut opts = OpenOptions::new();
             opts.create_new(true).write(true);
             #[cfg(unix)]
-            opts.mode(0o600);
+            opts.mode(PRIVATE_UPLOAD_MODE);
             let file = dir.open_with(&temp, &opts)?;
             Ok(Upload {
                 file: File::from_std(file.into_std()),

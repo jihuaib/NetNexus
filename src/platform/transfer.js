@@ -1,7 +1,8 @@
 import { computed, inject, onActivated, onDeactivated, ref, watch } from 'vue';
-import { notify } from '../utils/notify';
 import EventBus from '../utils/eventBus';
 import { viewApi } from './viewApi';
+
+export { useListenerList as useTransferList } from './listenerList';
 
 export function useTransferPlatform() {
     const session = inject('rustSession', null);
@@ -43,54 +44,4 @@ export function useTransferRuntime(session, protocol, reload, applyState) {
         });
     }
     return { disconnected, unavailable, serverLoading, stopping };
-}
-
-// Subscribe first, then replay events that arrived during the snapshot request.
-// The UI may be kept alive while another tab is active.
-export function useTransferList(protocol, id, load, update, errorMessage) {
-    const rows = ref([]);
-    let generation = 0;
-    let pending = [];
-    let overflow = false;
-    const loading = ref(false);
-    async function refresh() {
-        const current = ++generation;
-        pending = [];
-        overflow = false;
-        loading.value = true;
-        try {
-            const result = await load();
-            if (current !== generation) return;
-            if (result.status === 'success') rows.value = result.data || [];
-            else notify.error(result.msg || errorMessage);
-        } catch (error) {
-            if (current === generation) notify.error(errorMessage + '，' + error.message);
-        } finally {
-            if (current === generation) {
-                for (const event of pending) update(event);
-                pending = [];
-                loading.value = false;
-                if (overflow) refresh();
-            }
-        }
-    }
-    function receive(event) {
-        if (loading.value) {
-            if (pending.length >= 256) overflow = true;
-            else pending.push(event);
-        } else update(event);
-    }
-    onActivated(() => {
-        EventBus.on(protocol + ':event', id, receive);
-        EventBus.on(protocol + ':resync', id, refresh);
-        refresh();
-    });
-    onDeactivated(() => {
-        EventBus.off(protocol + ':event', id);
-        EventBus.off(protocol + ':resync', id);
-        generation++;
-        pending = [];
-        loading.value = false;
-    });
-    return { rows, loading, refresh };
 }

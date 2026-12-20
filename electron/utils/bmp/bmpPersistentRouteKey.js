@@ -1,5 +1,30 @@
 const crypto = require('crypto');
 const ipaddr = require('ipaddr.js');
+const { EVPN } = require('../../../shared/bgpRouteTypes.json');
+const { BMP_PEER_TYPE } = require('../../const/bmpConst');
+const {
+    BGP_AFI_TYPE,
+    BGP_SAFI_TYPE,
+    IP_HOST_LEN,
+    IPV6_HOST_LEN,
+    IP_HOST_BYTE_LEN,
+    BGP_RD_LEN
+} = require('../../const/bgpConst');
+const { OCTET_BITS, MAX_AFI, MAX_SAFI } = require('../bgp/bgpWire');
+
+const { AFI_IPV4, AFI_IPV6, AFI_L2VPN, AFI_BGP_LS } = BGP_AFI_TYPE;
+const {
+    SAFI_UNICAST,
+    SAFI_MULTICAST,
+    SAFI_LABEL_UNICAST,
+    SAFI_BGP_LS,
+    SAFI_BGP_LS_VPN,
+    SAFI_EVPN,
+    SAFI_UNREACHABILITY,
+    SAFI_VPN,
+    SAFI_FLOW_SPEC,
+    SAFI_QP
+} = BGP_SAFI_TYPE;
 
 // v2: keys hash a fixed-order canonical string instead of sorted JSON. The
 // identity semantics are unchanged; only the bytes (and therefore key values)
@@ -9,21 +34,17 @@ const ipaddr = require('ipaddr.js');
 const KEY_SCHEMA_VERSION = 3;
 const KEY_ALGORITHM = 'sha256';
 
-const AFI_IPV4 = 1;
-const AFI_IPV6 = 2;
-const AFI_L2VPN = 25;
-const AFI_BGP_LS = 16388;
-
-const SAFI_UNICAST = 1;
-const SAFI_MULTICAST = 2;
-const SAFI_LABEL_UNICAST = 4;
-const SAFI_BGP_LS = 71;
-const SAFI_BGP_LS_VPN = 72;
-const SAFI_EVPN = 70;
-const SAFI_UNREACHABILITY = 81;
-const SAFI_VPN = 128;
-const SAFI_FLOW_SPEC = 133;
-const SAFI_QP = 241;
+const MAX_PATH_ID = 0xffffffff;
+const MAX_PEER_ASN = 0xffffffffn;
+const MAX_RIB_TYPE = 0xffff;
+const MAX_DQPN_BITS = 64;
+const IPV4_MASK = 0xffffffff;
+const OCTET_MASK = 0xff;
+const HEX_DIGITS_PER_BYTE = 2;
+const SHA256_BYTES = 32;
+const SHA256_HEX_DIGITS = SHA256_BYTES * HEX_DIGITS_PER_BYTE;
+const SHA256_HEX = new RegExp(`^[0-9a-f]{${SHA256_HEX_DIGITS}}$`);
+const RD_HEX = new RegExp(`^raw:[0-9a-f]{${BGP_RD_LEN * HEX_DIGITS_PER_BYTE}}$`, 'i');
 
 // These fields describe an observed path, parser diagnostics, or presentation. They
 // must not turn an update of one NLRI into a different persistent route identity.
@@ -113,15 +134,15 @@ function normalizeInteger(value, name, minimum, maximum, fallback) {
 }
 
 function normalizeAfi(value) {
-    return normalizeInteger(value, 'AFI', 0, 0xffff);
+    return normalizeInteger(value, 'AFI', 0, MAX_AFI);
 }
 
 function normalizeSafi(value) {
-    return normalizeInteger(value, 'SAFI', 0, 0xff);
+    return normalizeInteger(value, 'SAFI', 0, MAX_SAFI);
 }
 
 function normalizePathId(value) {
-    return normalizeInteger(value, 'pathId', 0, 0xffffffff, 0);
+    return normalizeInteger(value, 'pathId', 0, MAX_PATH_ID, 0);
 }
 
 function normalizeText(value, name) {
@@ -139,7 +160,9 @@ const NORMALIZED_ADDRESS_CACHE = new Map();
 const NORMALIZED_PREFIX_CACHE = new Map();
 const NORMALIZATION_CACHE_LIMIT = 200_000;
 const IPV4_TEXT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const HEX_BYTES = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, '0'));
+const HEX_BYTES = Array.from({ length: OCTET_MASK + 1 }, (_, value) =>
+    value.toString(16).padStart(HEX_DIGITS_PER_BYTE, '0')
+);
 
 function remember(cache, key, value) {
     if (cache.size >= NORMALIZATION_CACHE_LIMIT) {
@@ -155,9 +178,9 @@ function parseIpv4Fast(text) {
         return null;
     }
     const bytes = [];
-    for (let index = 1; index <= 4; index += 1) {
+    for (let index = 1; index <= IP_HOST_BYTE_LEN; index += 1) {
         const octet = Number(match[index]);
-        if (octet > 255 || (match[index].length > 1 && match[index][0] === '0')) {
+        if (octet > OCTET_MASK || (match[index].length > 1 && match[index][0] === '0')) {
             return null;
         }
         bytes.push(octet);
@@ -230,7 +253,7 @@ function resolveIpPrefix(prefixValue, lengthValue, afi) {
     }
 
     const parsed = normalizeIpAddress(prefix, afi);
-    const maximum = parsed.family === 'ipv4' ? 32 : 128;
+    const maximum = parsed.family === 'ipv4' ? IP_HOST_LEN : IPV6_HOST_LEN;
     const prefixLength = normalizeInteger(firstDefined(lengthValue, cidrLength), 'prefix length', 0, maximum);
     if (
         cidrLength !== null &&
@@ -245,11 +268,11 @@ function resolveIpPrefix(prefixValue, lengthValue, afi) {
         // Preserve the exact canonical bytes/text without allocating two tiny
         // Buffers for every cache miss in a million-prefix table dump.
         const addressBits = Number.parseInt(parsed.addressHex, 16);
-        const networkBits = (addressBits & (prefixLength === 0 ? 0 : 0xffffffff << (32 - prefixLength))) >>> 0;
-        const first = networkBits >>> 24;
-        const second = (networkBits >>> 16) & 0xff;
-        const third = (networkBits >>> 8) & 0xff;
-        const fourth = networkBits & 0xff;
+        const networkBits = (addressBits & (prefixLength === 0 ? 0 : IPV4_MASK << (IP_HOST_LEN - prefixLength))) >>> 0;
+        const first = networkBits >>> (IP_HOST_LEN - OCTET_BITS);
+        const second = (networkBits >>> (2 * OCTET_BITS)) & OCTET_MASK;
+        const third = (networkBits >>> OCTET_BITS) & OCTET_MASK;
+        const fourth = networkBits & OCTET_MASK;
         return {
             family: parsed.family,
             prefixLength,
@@ -259,10 +282,10 @@ function resolveIpPrefix(prefixValue, lengthValue, afi) {
     }
 
     const network = Buffer.from(parsed.addressHex, 'hex');
-    const wholeBytes = Math.floor(prefixLength / 8);
-    const remainingBits = prefixLength % 8;
+    const wholeBytes = Math.floor(prefixLength / OCTET_BITS);
+    const remainingBits = prefixLength % OCTET_BITS;
     if (remainingBits !== 0) {
-        network[wholeBytes] &= (0xff << (8 - remainingBits)) & 0xff;
+        network[wholeBytes] &= (OCTET_MASK << (OCTET_BITS - remainingBits)) & OCTET_MASK;
     }
     for (let index = wholeBytes + (remainingBits === 0 ? 0 : 1); index < network.length; index += 1) {
         network[index] = 0;
@@ -282,14 +305,14 @@ function resolveIpPrefix(prefixValue, lengthValue, afi) {
 function normalizeRouteDistinguisher(value) {
     if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
         const bytes = Buffer.from(value);
-        if (bytes.length !== 8) {
-            throw new Error('Route distinguisher bytes must be exactly 8 octets');
+        if (bytes.length !== BGP_RD_LEN) {
+            throw new Error(`Route distinguisher bytes must be exactly ${BGP_RD_LEN} octets`);
         }
         return `raw:${bytes.toString('hex')}`;
     }
 
     const text = String(firstDefined(value, '0:0')).trim();
-    if (/^raw:[0-9a-f]{16}$/i.test(text)) {
+    if (RD_HEX.test(text)) {
         return text.toLowerCase();
     }
     const match = /^(.+):(\d+)$/.exec(text);
@@ -313,7 +336,7 @@ function normalizeRawNlri(value) {
     const text = normalizeText(value, 'raw NLRI')
         .replace(/^0x/i, '')
         .replace(/[\s:-]/g, '');
-    if (!/^[0-9a-f]+$/i.test(text) || text.length % 2 !== 0) {
+    if (!/^[0-9a-f]+$/i.test(text) || text.length % HEX_DIGITS_PER_BYTE !== 0) {
         throw new Error('raw NLRI must be an even-length hexadecimal value');
     }
     return text.toLowerCase();
@@ -485,16 +508,16 @@ function normalizeKeyHex(value, name) {
     const candidate = value && value.keyBuffer ? value.keyBuffer : value && value.keyHex ? value.keyHex : value;
     if (Buffer.isBuffer(candidate) || candidate instanceof Uint8Array) {
         const buffer = Buffer.from(candidate);
-        if (buffer.length !== 32) {
-            throw new Error(`${name} must be a 32-byte SHA-256 value`);
+        if (buffer.length !== SHA256_BYTES) {
+            throw new Error(`${name} must be a ${SHA256_BYTES}-byte SHA-256 value`);
         }
         return buffer.toString('hex');
     }
     const text = String(candidate || '')
         .replace(/^v\d+:/, '')
         .toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(text)) {
-        throw new Error(`${name} must be a 64-character SHA-256 hex value`);
+    if (!SHA256_HEX.test(text)) {
+        throw new Error(`${name} must be a ${SHA256_HEX_DIGITS}-character SHA-256 hex value`);
     }
     return text;
 }
@@ -508,8 +531,8 @@ function normalizePeerAs(value) {
         throw new Error('peer AS must be an unsigned integer');
     }
     const asn = BigInt(text);
-    if (asn > 0xffffffffn) {
-        throw new Error('peer AS must be at most 4294967295');
+    if (asn > MAX_PEER_ASN) {
+        throw new Error(`peer AS must be at most ${MAX_PEER_ASN}`);
     }
     return asn.toString();
 }
@@ -522,7 +545,7 @@ function normalizeScopeStage(value, scopeKind) {
         throw new Error('RIB stage/ribType is required for a BMP scope key');
     }
     if (typeof value === 'number' || /^\d+$/.test(String(value))) {
-        return normalizeInteger(value, 'RIB type', 0, 0xffff);
+        return normalizeInteger(value, 'RIB type', 0, MAX_RIB_TYPE);
     }
     return normalizeText(value, 'RIB stage')
         .toLowerCase()
@@ -566,7 +589,7 @@ function canonicalizeScopeIdentity(scope = {}) {
         ? normalizeText(rawKind, 'scope kind')
               .toLowerCase()
               .replace(/[\s_]+/g, '-')
-        : Number(peerType) === 3
+        : Number(peerType) === BMP_PEER_TYPE.LOCAL_RIB
           ? 'loc-rib'
           : 'peer';
 
@@ -654,10 +677,10 @@ function canonicalizeEvpnIdentity(nlri, route) {
     const base = { routeType, rd, ethernetTagId: nlri.ethernetTagId };
     let fields;
     switch (routeType) {
-        case 1:
+        case EVPN.AUTO_DISCOVERY:
             fields = { ...base, esi: nlri.esi };
             break;
-        case 2:
+        case EVPN.MAC_IP:
             fields = {
                 ...base,
                 macLength: nlri.macLength,
@@ -666,10 +689,10 @@ function canonicalizeEvpnIdentity(nlri, route) {
                 ipAddress: nlri.ipAddress
             };
             break;
-        case 3:
+        case EVPN.INCLUSIVE_MULTICAST:
             fields = { ...base, ipLength: nlri.ipLength, originatingRouterIp: nlri.originatingRouterIp };
             break;
-        case 4:
+        case EVPN.ETHERNET_SEGMENT:
             fields = {
                 routeType,
                 rd,
@@ -678,7 +701,7 @@ function canonicalizeEvpnIdentity(nlri, route) {
                 originatingRouterIp: nlri.originatingRouterIp
             };
             break;
-        case 5: {
+        case EVPN.IP_PREFIX: {
             const prefixLength = firstDefined(nlri.prefixLength, nlri.length, route.mask);
             const ipPrefix = firstDefined(nlri.ipPrefix, route.ip);
             const prefixAfi = String(ipPrefix).includes(':') ? AFI_IPV6 : AFI_IPV4;
@@ -733,7 +756,7 @@ function canonicalizeNlriIdentity(input = {}) {
             // A prefix-only QP NLRI has no DQPN TLV. Its null/null domain is
             // distinct from an explicitly encoded zero-value/zero-bit DQPN.
             dqpn: hasDqpn ? normalizeInteger(dqpn, 'DQPN', 0, Number.MAX_SAFE_INTEGER) : null,
-            dqpnBits: hasDqpn ? normalizeInteger(dqpnBits, 'DQPN bits', 0, 64) : null
+            dqpnBits: hasDqpn ? normalizeInteger(dqpnBits, 'DQPN bits', 0, MAX_DQPN_BITS) : null
         };
     }
 

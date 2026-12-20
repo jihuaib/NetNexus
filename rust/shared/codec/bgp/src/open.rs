@@ -1,10 +1,11 @@
-use crate::AddressFamily;
+use crate::{
+    add_path, capability, role, AddressFamily, AS_TRANS, CAPABILITIES_PARAMETER,
+    CAPABILITY_HEADER_LEN, EXTENDED_PARAMETERS, HOLD_TIME_DISABLED, PARAMETER_HEADER_LEN, VERSION,
+};
 use anyhow::{bail, ensure, Result};
 use netnexus_wire::{number, take, word};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
-
-const AS_TRANS: u16 = 23456;
 
 /// Wire context for exactly one direction. The opposite direction can have
 /// a different set of negotiated Add-Path families.
@@ -58,7 +59,7 @@ impl Default for Open {
     fn default() -> Self {
         Self {
             asn: 0,
-            hold_time: 0,
+            hold_time: HOLD_TIME_DISABLED,
             router_id: Ipv4Addr::UNSPECIFIED,
             families: Vec::new(),
             four_octet_asns: false,
@@ -103,11 +104,11 @@ impl Open {
                     sender
                         .add_path
                         .iter()
-                        .any(|(f, d)| f == family && d & 2 != 0)
+                        .any(|(f, d)| f == family && d & add_path::SEND != 0)
                         && receiver
                             .add_path
                             .iter()
-                            .any(|(f, d)| f == family && d & 1 != 0)
+                            .any(|(f, d)| f == family && d & add_path::RECEIVE != 0)
                 })
                 .collect(),
         };
@@ -120,14 +121,23 @@ impl Open {
         }
     }
 
-    pub(crate) fn decode(mut input: &[u8]) -> Result<Self> {
-        ensure!(number::<1>(&mut input)? == [4], "unsupported BGP version");
+    pub(crate) fn decode(input: &[u8]) -> Result<Self> {
+        Self::inspect(input, |_, _| {})
+    }
+
+    /// Inspect an OPEN body in transmission order, before normalizing repeated
+    /// capabilities and replacing the two-octet AS field with a four-octet ASN.
+    pub fn inspect(mut input: &[u8], mut visit: impl FnMut(u8, &[u8])) -> Result<Self> {
+        ensure!(
+            number::<1>(&mut input)? == [VERSION],
+            "unsupported BGP version"
+        );
         let asn = u32::from(u16::from_be_bytes(number(&mut input)?));
         let hold_time = u16::from_be_bytes(number(&mut input)?);
-        let router_id = Ipv4Addr::from(number::<4>(&mut input)?);
+        let router_id = Ipv4Addr::from(number::<{ crate::IPV4_LEN }>(&mut input)?);
         let [size] = number(&mut input)?;
         // RFC 9072 uses a non-zero old length and type 255 as a sentinel.
-        let extended = size != 0 && input.first() == Some(&255);
+        let extended = size != 0 && input.first() == Some(&EXTENDED_PARAMETERS);
         let size = if extended {
             take(&mut input, 1)?;
             word(&mut input)?
@@ -146,10 +156,14 @@ impl Open {
         };
         while !input.is_empty() {
             let (kind, mut parameter) = read_parameter(&mut input, extended)?;
-            ensure!(kind == 2, "unsupported OPEN optional parameter {kind}");
+            ensure!(
+                kind == CAPABILITIES_PARAMETER,
+                "unsupported OPEN optional parameter {kind}"
+            );
             while !parameter.is_empty() {
                 let (code, value) = read_parameter(&mut parameter, false)?;
                 open.read_capability(code, value)?;
+                visit(code, value);
             }
         }
         Ok(open)
@@ -164,9 +178,9 @@ impl Open {
         Ok(open)
     }
 
-    fn read_capability(&mut self, code: u8, mut value: &[u8]) -> Result<()> {
+    pub fn read_capability(&mut self, code: u8, mut value: &[u8]) -> Result<()> {
         match code {
-            1 => {
+            capability::MULTIPROTOCOL => {
                 let [a, b, _, safi] = number(&mut value)?;
                 let family = AddressFamily {
                     afi: u16::from_be_bytes([a, b]),
@@ -176,8 +190,10 @@ impl Open {
                     self.families.push(family);
                 }
             }
-            2 | 128 => self.route_refresh = true,
-            5 => {
+            capability::ROUTE_REFRESH | capability::LEGACY_ROUTE_REFRESH => {
+                self.route_refresh = true
+            }
+            capability::EXTENDED_NEXT_HOP => {
                 while !value.is_empty() {
                     let afi = u16::from_be_bytes(number(&mut value)?);
                     let safi = u8::try_from(word(&mut value)?)?;
@@ -186,12 +202,12 @@ impl Open {
                         .push((AddressFamily { afi, safi }, nh));
                 }
             }
-            9 => {
+            capability::ROLE => {
                 let [role] = number(&mut value)?;
-                ensure!(role <= 4, "invalid BGP role");
+                ensure!(role <= role::PEER, "invalid BGP role");
                 self.role = Some(role);
             }
-            65 => {
+            capability::FOUR_OCTET_ASN => {
                 let asn = u32::from_be_bytes(number(&mut value)?);
                 ensure!(
                     !self.four_octet_asns || self.asn == asn,
@@ -200,11 +216,14 @@ impl Open {
                 self.asn = asn;
                 self.four_octet_asns = true;
             }
-            69 => {
+            capability::ADD_PATH => {
                 while !value.is_empty() {
                     let family = AddressFamily::read(&mut value)?;
                     let [mode] = number(&mut value)?;
-                    ensure!((1..=3).contains(&mode), "invalid Add-Path direction");
+                    ensure!(
+                        (add_path::RECEIVE..=add_path::BOTH).contains(&mode),
+                        "invalid Add-Path direction"
+                    );
                     self.add_path.push((family, mode));
                 }
             }
@@ -220,77 +239,123 @@ impl Open {
         Ok(())
     }
 
-    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
-        let mut out = vec![4];
-        let asn = match u16::try_from(self.asn) {
-            Ok(asn) => asn,
-            Err(_) if self.four_octet_asns => AS_TRANS,
-            Err(_) => bail!("ASN requires four-octet capability"),
-        };
-        out.extend(asn.to_be_bytes());
-        out.extend(self.hold_time.to_be_bytes());
-        out.extend(self.router_id.octets());
+    /// Construct typed capability values independently of how they are grouped
+    /// into OPEN optional parameters. Packet generators may preserve wire order.
+    pub fn capabilities(&self) -> Result<Vec<Capability>> {
         let mut caps = Vec::new();
         for family in &self.families {
             caps.push(Capability {
-                code: 1,
+                code: capability::MULTIPROTOCOL,
                 value: family.with_reserved().to_vec(),
             });
         }
         if self.route_refresh {
             caps.push(Capability {
-                code: 2,
+                code: capability::ROUTE_REFRESH,
                 value: vec![],
             });
         }
-        for chunk in self.extended_next_hop.chunks(42) {
+        for chunk in self
+            .extended_next_hop
+            .chunks(usize::from(u8::MAX) / capability::NEXT_HOP_TUPLE_LEN)
+        {
             let mut value = Vec::new();
             for (family, nh) in chunk {
                 value.extend(family.with_reserved());
                 value.extend(nh.to_be_bytes());
             }
-            caps.push(Capability { code: 5, value });
+            caps.push(Capability {
+                code: capability::EXTENDED_NEXT_HOP,
+                value,
+            });
         }
         if let Some(role) = self.role {
-            ensure!(role <= 4, "invalid BGP role");
+            ensure!(role <= role::PEER, "invalid BGP role");
             caps.push(Capability {
-                code: 9,
+                code: capability::ROLE,
                 value: vec![role],
             });
         }
         if self.four_octet_asns {
             caps.push(Capability {
-                code: 65,
+                code: capability::FOUR_OCTET_ASN,
                 value: self.asn.to_be_bytes().to_vec(),
             });
         }
-        for chunk in self.add_path.chunks(63) {
+        for chunk in self
+            .add_path
+            .chunks(usize::from(u8::MAX) / capability::ADD_PATH_TUPLE_LEN)
+        {
             let mut value = Vec::new();
             for (family, mode) in chunk {
-                ensure!((1..=3).contains(mode), "invalid Add-Path direction");
+                ensure!(
+                    (add_path::RECEIVE..=add_path::BOTH).contains(mode),
+                    "invalid Add-Path direction"
+                );
                 value.extend(family.bytes());
                 value.push(*mode);
             }
-            caps.push(Capability { code: 69, value });
+            caps.push(Capability {
+                code: capability::ADD_PATH,
+                value,
+            });
         }
         caps.extend_from_slice(&self.unknown);
-        let size: usize = caps.iter().map(|cap| cap.value.len() + 4).sum();
-        let extended = size > 255;
+        Ok(caps)
+    }
+
+    /// OPEN with all capabilities inside one optional parameter. Preserve the
+    /// two-octet field even when a four-octet capability supplies the real ASN.
+    pub fn encode_packed(&self, asn: u16, caps: &[Capability]) -> Result<Vec<u8>> {
+        crate::frame(crate::message::OPEN, &self.body(asn, caps, true)?)
+    }
+
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+        let asn = match u16::try_from(self.asn) {
+            Ok(asn) => asn,
+            Err(_) if self.four_octet_asns => AS_TRANS,
+            Err(_) => bail!("ASN requires four-octet capability"),
+        };
+        self.body(asn, &self.capabilities()?, false)
+    }
+
+    fn body(&self, asn: u16, caps: &[Capability], packed: bool) -> Result<Vec<u8>> {
+        let mut out = vec![VERSION];
+        out.extend(asn.to_be_bytes());
+        out.extend(self.hold_time.to_be_bytes());
+        out.extend(self.router_id.octets());
+        let parameters = if packed {
+            usize::from(!caps.is_empty())
+        } else {
+            caps.len()
+        };
+        let size = parameters * PARAMETER_HEADER_LEN
+            + caps
+                .iter()
+                .map(|cap| cap.value.len() + CAPABILITY_HEADER_LEN)
+                .sum::<usize>();
+        let extended = size > usize::from(u8::MAX);
         if extended {
-            out.extend([255, 255]);
-            out.extend(u16::try_from(size + caps.len())?.to_be_bytes());
+            out.extend([u8::MAX, EXTENDED_PARAMETERS]);
+            out.extend(u16::try_from(size + parameters)?.to_be_bytes());
         } else {
             out.push(size as u8);
         }
-        for cap in caps {
-            out.push(2);
+        for group in caps.chunks(if packed { caps.len().max(1) } else { 1 }) {
+            out.push(CAPABILITIES_PARAMETER);
+            let len = group
+                .iter()
+                .map(|cap| cap.value.len() + CAPABILITY_HEADER_LEN)
+                .sum::<usize>();
             if extended {
-                out.extend(u16::try_from(cap.value.len() + 2)?.to_be_bytes());
+                out.extend(u16::try_from(len)?.to_be_bytes());
             } else {
-                out.push(u8::try_from(cap.value.len() + 2)?);
+                out.push(u8::try_from(len)?);
             }
-            out.extend([cap.code, u8::try_from(cap.value.len())?]);
-            out.extend(cap.value);
+            for cap in group {
+                out.extend([cap.code, u8::try_from(cap.value.len())?]);
+                out.extend_from_slice(&cap.value);
+            }
         }
         Ok(out)
     }

@@ -1,0 +1,24 @@
+syntax = "proto3";
+package huawei_ifm;
+message Ifm {
+  message Interfaces {
+    message Interface {
+      string ifName = 1;
+      uint32 ifIndex = 2;
+      message IfDynamicInfo {
+        string ifOperStatus = 1;
+        string ifPhyStatus = 2;
+      }
+      IfDynamicInfo ifDynamicInfo = 3;
+      message IfStatistics {
+        uint64 receiveByte = 1;
+        uint64 sendByte = 2;
+        uint64 receivePacket = 3;
+        uint64 sendPacket = 4;
+      }
+      IfStatistics ifStatistics = 4;
+    }
+    repeated Interface interface = 1;
+  }
+  Interfaces interfaces = 1;
+}

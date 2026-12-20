@@ -1,0 +1,24 @@
+[package]
+name = "netnexus-ci"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+axum = "0.8"
+hyper = { version = "1", features = ["server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+netnexus-codec-packet.workspace = true
+netnexus-contracts.workspace = true
+netnexus-log.workspace = true
+netnexus-network-tools.workspace = true
+netnexus-process-metrics.workspace = true
+netnexus-security.workspace = true
+netnexus-storage.workspace = true
+netnexus-tcp-auth.workspace = true
+netnexus-transport.workspace = true
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }

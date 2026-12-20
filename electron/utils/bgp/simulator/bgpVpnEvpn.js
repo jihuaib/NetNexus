@@ -1,9 +1,23 @@
+const {
+    OCTET_BITS,
+    EVPN_ESI_BYTES,
+    MPLS_BOTTOM_OF_STACK,
+    MPLS_ENTRY_BYTES,
+    MPLS_LABEL_SHIFT,
+    MPLS_WITHDRAWAL_LABEL
+} = require('../bgpWire');
+const { EVPN } = require('../../../../shared/bgpRouteTypes.json');
 const ipaddr = require('ipaddr.js');
 const BgpConst = require('../../../const/bgpConst');
 const { rdStringToBytes } = require('../bgpEncoding');
-const { writeUInt32 } = require('../../ipUtils');
+const { writeUInt32, writeUInt24 } = require('../../ipUtils');
 const { isEvpnPerEs } = require('../../../../shared/bgpEvpnSrv6');
 
+const MAX_UINT16 = 0xffff;
+const FIRST_UNRESERVED_LABEL = 16;
+const MAC_BITS = 48n;
+const MAC_HEX_DIGITS = 12;
+const VPN_OVERHEAD_BITS = (MPLS_ENTRY_BYTES + BgpConst.BGP_RD_LEN) * OCTET_BITS;
 const MAX_UINT32 = 0xffffffff;
 const MAX_VNI = 0xffffff;
 const ZERO_ESI = '00:00:00:00:00:00:00:00:00:00';
@@ -24,11 +38,11 @@ function normalizeRd(value) {
     let administrator;
     if (parts[0].includes('.')) {
         administrator = address(parts[0], 'RD', 'ipv4').toString();
-        return `${administrator}:${integer(parts[1], 0, 0xffff, 'RD数值')}`;
+        return `${administrator}:${integer(parts[1], 0, MAX_UINT16, 'RD数值')}`;
     }
     if (!/^\d+$/.test(parts[0])) throw new Error('RD格式应为 ASN:数值或IPv4:数值');
     administrator = integer(parts[0], 0, MAX_UINT32, 'RD ASN');
-    return `${administrator}:${integer(parts[1], 0, administrator <= 0xffff ? MAX_UINT32 : 0xffff, 'RD数值')}`;
+    return `${administrator}:${integer(parts[1], 0, administrator <= MAX_UINT16 ? MAX_UINT32 : MAX_UINT16, 'RD数值')}`;
 }
 
 function address(value, name, kind) {
@@ -63,38 +77,51 @@ function normalizeVpnRoute(input, afi) {
     return {
         ...normalizePrefix(input.ip ?? input.prefix, input.mask, Number(afi) === 1 ? 'ipv4' : 'ipv6'),
         rd: normalizeRd(input.rd),
-        label: integer(input.label ?? input.labelStart, 0, BgpConst.BGP_MPLS_LABEL_MAX, 'MPLS Label', 16),
+        label: integer(
+            input.label ?? input.labelStart,
+            0,
+            BgpConst.BGP_MPLS_LABEL_MAX,
+            'MPLS Label',
+            FIRST_UNRESERVED_LABEL
+        ),
         pathId: integer(input.pathId, 0, MAX_UINT32, 'Path ID', 0)
     };
 }
 
 function normalizeEvpnRoute(input) {
-    const routeType = integer(input.routeType, 1, 5, 'EVPN路由类型');
+    const routeType = integer(input.routeType, EVPN.AUTO_DISCOVERY, EVPN.IP_PREFIX, 'EVPN路由类型');
     const encapsulationType = input.encapsulationType ?? 'mpls';
     if (!['mpls', 'vxlan', 'srv6'].includes(encapsulationType)) throw new Error('EVPN封装仅支持MPLS、VXLAN或SRv6');
     const route = { routeType, rd: normalizeRd(input.rd), encapsulationType };
-    if ([1, 2, 4, 5].includes(routeType)) route.esi = hexOctets(input.esi, 10, 'ESI', ZERO_ESI);
-    if ([1, 2, 3, 5].includes(routeType))
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.ETHERNET_SEGMENT, EVPN.IP_PREFIX].includes(routeType))
+        route.esi = hexOctets(input.esi, EVPN_ESI_BYTES, 'ESI', ZERO_ESI);
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.INCLUSIVE_MULTICAST, EVPN.IP_PREFIX].includes(routeType))
         route.ethernetTagId = integer(input.ethernetTagId ?? input.ethernetTag, 0, MAX_UINT32, 'Ethernet Tag ID', 0);
-    if ([1, 2, 3, 5].includes(routeType)) {
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.INCLUSIVE_MULTICAST, EVPN.IP_PREFIX].includes(routeType)) {
         if (encapsulationType === 'vxlan') {
             route.vni = integer(input.vni, 0, MAX_VNI, 'VNI', 1000);
-            if (routeType === 2 && input.vni2 !== undefined && input.vni2 !== null && input.vni2 !== '')
+            if (routeType === EVPN.MAC_IP && input.vni2 !== undefined && input.vni2 !== null && input.vni2 !== '')
                 route.vni2 = integer(input.vni2, 0, MAX_VNI, 'VNI 2');
-        } else if (encapsulationType !== 'srv6' || routeType !== 3) {
-            route.label = integer(input.label ?? input.labelStart, 0, BgpConst.BGP_MPLS_LABEL_MAX, 'MPLS Label', 16);
-            if (routeType === 2 && input.label2 !== undefined && input.label2 !== null && input.label2 !== '')
+        } else if (encapsulationType !== 'srv6' || routeType !== EVPN.INCLUSIVE_MULTICAST) {
+            route.label = integer(
+                input.label ?? input.labelStart,
+                0,
+                BgpConst.BGP_MPLS_LABEL_MAX,
+                'MPLS Label',
+                FIRST_UNRESERVED_LABEL
+            );
+            if (routeType === EVPN.MAC_IP && input.label2 !== undefined && input.label2 !== null && input.label2 !== '')
                 route.label2 = integer(input.label2, 0, BgpConst.BGP_MPLS_LABEL_MAX, 'MPLS Label 2');
         }
     }
-    if (routeType === 2) {
+    if (routeType === EVPN.MAC_IP) {
         route.macAddress = hexOctets(input.macAddress ?? input.mac, 6, 'MAC');
         const ip = input.ipAddress ?? input.ip;
         route.ipAddress = ip === undefined || ip === null || ip === '' ? '' : address(ip, 'IP Address').toString();
     }
-    if ([3, 4].includes(routeType))
+    if ([EVPN.INCLUSIVE_MULTICAST, EVPN.ETHERNET_SEGMENT].includes(routeType))
         route.originatingRouterIp = address(input.originatingRouterIp, 'Originating Router IP').toString();
-    if (routeType === 4) {
+    if (routeType === EVPN.ETHERNET_SEGMENT) {
         if (!route.rd.split(':')[0].includes('.')) throw new Error('EVPN Type 4的RD必须为IPv4:数值（Type 1）');
         if (route.esi === ZERO_ESI) throw new Error('EVPN Type 4的ESI不能为零');
         const esiType = Number.parseInt(route.esi.slice(0, 2), 16);
@@ -108,7 +135,7 @@ function normalizeEvpnRoute(input) {
         if (route.esi === ZERO_ESI) throw new Error('EVPN Type 1 per-ES的ESI不能为零');
         if ((route.label ?? route.vni) !== 0) throw new Error('EVPN Type 1 per-ES的NLRI Label必须为0');
     }
-    if (routeType === 5) {
+    if (routeType === EVPN.IP_PREFIX) {
         Object.assign(
             route,
             normalizePrefix(input.ip ?? input.prefix ?? input.ipPrefix, input.mask ?? input.prefixLength)
@@ -132,7 +159,7 @@ function normalizeEvpnRoute(input) {
 }
 
 function makeVpnRouteKey(input, afi) {
-    const route = normalizeVpnRoute({ ...input, label: 16 }, afi);
+    const route = normalizeVpnRoute({ ...input, label: FIRST_UNRESERVED_LABEL }, afi);
     return [route.rd, route.pathId, route.ip, route.mask].join('|');
 }
 
@@ -140,36 +167,41 @@ function makeEvpnRouteKey(input) {
     const route = normalizeEvpnRoute({
         ...input,
         encapsulationType: 'mpls',
-        label: isEvpnPerEs(input) ? 0 : 16,
+        label: isEvpnPerEs(input) ? 0 : FIRST_UNRESERVED_LABEL,
         label2: undefined,
-        esi: [2, 5].includes(Number(input.routeType)) ? ZERO_ESI : input.esi,
+        esi: [EVPN.MAC_IP, EVPN.IP_PREFIX].includes(Number(input.routeType)) ? ZERO_ESI : input.esi,
         gatewayIp: '',
         esImportRt: '',
         vni: isEvpnPerEs(input) ? 0 : 1000,
         vni2: undefined
     });
     const keys = {
-        1: ['esi', 'ethernetTagId'],
-        2: ['ethernetTagId', 'macAddress', 'ipAddress'],
-        3: ['ethernetTagId', 'originatingRouterIp'],
-        4: ['esi', 'originatingRouterIp'],
-        5: ['ethernetTagId', 'ip', 'mask']
+        [EVPN.AUTO_DISCOVERY]: ['esi', 'ethernetTagId'],
+        [EVPN.MAC_IP]: ['ethernetTagId', 'macAddress', 'ipAddress'],
+        [EVPN.INCLUSIVE_MULTICAST]: ['ethernetTagId', 'originatingRouterIp'],
+        [EVPN.ETHERNET_SEGMENT]: ['esi', 'originatingRouterIp'],
+        [EVPN.IP_PREFIX]: ['ethernetTagId', 'ip', 'mask']
     };
     return [route.routeType, route.rd, route.pathId ?? 0, ...keys[route.routeType].map(key => route[key])].join('|');
 }
 
 function uint24(value) {
-    return Buffer.from([(value >>> 16) & 255, (value >>> 8) & 255, value & 255]);
+    return Buffer.from(writeUInt24(value));
 }
 
 function encodeVpnNlri(input, afi, options = {}) {
     const route = normalizeVpnRoute(input, afi);
-    const prefix = Buffer.from(address(route.ip, 'VPN Prefix').toByteArray()).subarray(0, Math.ceil(route.mask / 8));
+    const prefix = Buffer.from(address(route.ip, 'VPN Prefix').toByteArray()).subarray(
+        0,
+        Math.ceil(route.mask / OCTET_BITS)
+    );
     // RFC 8277: withdrawals carry a compatibility field rather than the advertised label.
-    const label = options.withdraw ? Buffer.from([0x80, 0, 0]) : uint24(route.label * 16 + 1);
+    const label = options.withdraw
+        ? uint24(MPLS_WITHDRAWAL_LABEL)
+        : uint24((route.label << MPLS_LABEL_SHIFT) | MPLS_BOTTOM_OF_STACK);
     return Buffer.concat([
         ...(options.includePathId ? [Buffer.from(writeUInt32(route.pathId))] : []),
-        Buffer.from([24 + 64 + route.mask]),
+        Buffer.from([VPN_OVERHEAD_BITS + route.mask]),
         label,
         rdStringToBytes(route.rd),
         prefix
@@ -179,24 +211,28 @@ function encodeVpnNlri(input, afi, options = {}) {
 function encodeEvpnNlri(input, options = {}) {
     const route = normalizeEvpnRoute(input);
     const parts = [rdStringToBytes(route.rd)];
-    if ([1, 2, 4, 5].includes(route.routeType)) parts.push(Buffer.from(route.esi.replace(/:/g, ''), 'hex'));
-    if ([1, 2, 3, 5].includes(route.routeType)) parts.push(Buffer.from(writeUInt32(route.ethernetTagId)));
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.ETHERNET_SEGMENT, EVPN.IP_PREFIX].includes(route.routeType))
+        parts.push(Buffer.from(route.esi.replace(/:/g, ''), 'hex'));
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.INCLUSIVE_MULTICAST, EVPN.IP_PREFIX].includes(route.routeType))
+        parts.push(Buffer.from(writeUInt32(route.ethernetTagId)));
     const ipBytes = value => Buffer.from(address(value, 'EVPN IP').toByteArray());
-    if (route.routeType === 2) {
+    if (route.routeType === EVPN.MAC_IP) {
         parts.push(Buffer.from([48]), Buffer.from(route.macAddress.replace(/:/g, ''), 'hex'));
         const ip = route.ipAddress ? ipBytes(route.ipAddress) : Buffer.alloc(0);
-        parts.push(Buffer.from([ip.length * 8]), ip);
+        parts.push(Buffer.from([ip.length * OCTET_BITS]), ip);
     }
-    if ([3, 4].includes(route.routeType)) {
+    if ([EVPN.INCLUSIVE_MULTICAST, EVPN.ETHERNET_SEGMENT].includes(route.routeType)) {
         const ip = ipBytes(route.originatingRouterIp);
-        parts.push(Buffer.from([ip.length * 8]), ip);
+        parts.push(Buffer.from([ip.length * OCTET_BITS]), ip);
     }
-    if (route.routeType === 5) parts.push(Buffer.from([route.mask]), ipBytes(route.ip), ipBytes(route.gatewayIp));
-    if ([1, 2, 5].includes(route.routeType)) {
+    if (route.routeType === EVPN.IP_PREFIX)
+        parts.push(Buffer.from([route.mask]), ipBytes(route.ip), ipBytes(route.gatewayIp));
+    if ([EVPN.AUTO_DISCOVERY, EVPN.MAC_IP, EVPN.IP_PREFIX].includes(route.routeType)) {
         // EVPN fields are independent label values, not a VPN label stack; VXLAN consumes all 24 bits.
-        parts.push(uint24(route.encapsulationType === 'vxlan' ? route.vni : route.label * 16));
+        parts.push(uint24(route.encapsulationType === 'vxlan' ? route.vni : route.label << MPLS_LABEL_SHIFT));
         const second = route.encapsulationType === 'vxlan' ? route.vni2 : route.label2;
-        if (second !== undefined) parts.push(uint24(route.encapsulationType === 'vxlan' ? second : second * 16));
+        if (second !== undefined)
+            parts.push(uint24(route.encapsulationType === 'vxlan' ? second : second << MPLS_LABEL_SHIFT));
     }
     const value = Buffer.concat(parts);
     return Buffer.concat([
@@ -241,7 +277,7 @@ function ipSeries(ip, mask, count, rawStep = 1) {
     if (start + BigInt(count - 1) * stride >= 1n << BigInt(bits)) throw new Error('IP连续生成超出地址范围');
     return index => {
         let value = start + BigInt(index) * stride;
-        const bytes = Array(bits / 8).fill(0);
+        const bytes = Array(bits / OCTET_BITS).fill(0);
         for (let byte = bytes.length - 1; byte >= 0; byte -= 1) {
             bytes[byte] = Number(value & 255n);
             value >>= 8n;
@@ -260,7 +296,11 @@ function* iterateVpnRouteInputs(config) {
         return;
     }
     const base = {
-        ...normalizePrefix(config.ip ?? config.prefix, config.mask, afi === 1 ? 'ipv4' : 'ipv6'),
+        ...normalizePrefix(
+            config.ip ?? config.prefix,
+            config.mask,
+            afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 ? 'ipv4' : 'ipv6'
+        ),
         pathId: integer(config.pathId, 0, MAX_UINT32, 'Path ID', 0)
     };
     assertGeneratedPathId(base);
@@ -277,7 +317,7 @@ function* iterateEvpnRouteInputs(config) {
         if (config.nlriRules?.some(rule => rule.type === 'rd'))
             combined.rd = isEvpnPerEs(combined)
                 ? '192.0.2.1:1'
-                : Number(combined.routeType) === 4
+                : Number(combined.routeType) === EVPN.ETHERNET_SEGMENT
                   ? '192.0.2.1:0'
                   : '0:0';
         if (isEvpnPerEs(combined) && config.nlriRules?.length) {
@@ -294,17 +334,17 @@ function* iterateEvpnRouteInputs(config) {
     const base = prepare({});
     assertGeneratedPathId(base);
     let at;
-    if (base.routeType === 1) {
+    if (base.routeType === EVPN.AUTO_DISCOVERY) {
         const step = isEvpnPerEs(base)
             ? 0
             : integer(config.ethernetTagStep, 1, Number.MAX_SAFE_INTEGER, 'Ethernet Tag步长', 1);
         if (BigInt(base.ethernetTagId) + BigInt(count - 1) * BigInt(step) > BigInt(MAX_UINT32))
             throw new Error('Ethernet Tag递增超出uint32范围');
         at = index => ({ ethernetTagId: base.ethernetTagId + index * step });
-    } else if (base.routeType === 2) {
+    } else if (base.routeType === EVPN.MAC_IP) {
         const start = BigInt(`0x${base.macAddress.replace(/:/g, '')}`);
         const step = integer(config.macStep, 1, Number.MAX_SAFE_INTEGER, 'MAC步长', 1);
-        if (start + BigInt(count - 1) * BigInt(step) >= 1n << 48n) throw new Error('MAC连续生成超出48bit范围');
+        if (start + BigInt(count - 1) * BigInt(step) >= 1n << MAC_BITS) throw new Error('MAC连续生成超出48bit范围');
         const ipAt = base.ipAddress
             ? ipSeries(
                   base.ipAddress,
@@ -314,10 +354,14 @@ function* iterateEvpnRouteInputs(config) {
               )
             : null;
         at = index => ({
-            macAddress: (start + BigInt(index) * BigInt(step)).toString(16).padStart(12, '0').match(/../g).join(':'),
+            macAddress: (start + BigInt(index) * BigInt(step))
+                .toString(16)
+                .padStart(MAC_HEX_DIGITS, '0')
+                .match(/../g)
+                .join(':'),
             ipAddress: ipAt ? ipAt(index) : ''
         });
-    } else if ([3, 4].includes(base.routeType)) {
+    } else if ([EVPN.INCLUSIVE_MULTICAST, EVPN.ETHERNET_SEGMENT].includes(base.routeType)) {
         const ipAt = ipSeries(
             base.originatingRouterIp,
             address(base.originatingRouterIp, 'Originating Router IP').kind() === 'ipv4' ? 32 : 128,

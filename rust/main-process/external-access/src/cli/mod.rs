@@ -28,7 +28,31 @@ use tokio::{
 };
 use tree::{Command, Tree};
 
-const BANNER: &[u8] = b"\xff\xfb\x01\xff\xfb\x03\r\nWelcome to NetNexus CLI\r\nType '?' for available commands\r\n\r\n";
+// Telnet command and option octets used by the loopback CLI.
+mod telnet {
+    pub const IAC: u8 = 255;
+    pub const DONT: u8 = 254;
+    pub const DO: u8 = 253;
+    pub const WONT: u8 = 252;
+    pub const WILL: u8 = 251;
+    pub const SB: u8 = 250;
+    pub const SE: u8 = 240;
+    const ECHO: u8 = 1;
+    const SUPPRESS_GO_AHEAD: u8 = 3;
+    pub const NEGOTIATION: &[u8] = &[IAC, WILL, ECHO, IAC, WILL, SUPPRESS_GO_AHEAD];
+}
+
+const DISPLAY_HISTORY_LIMIT: usize = 50;
+const HISTORY_LIMIT: usize = 200;
+const HISTORY_BYTES: usize = 4 * 1024 * 1024;
+const READ_BUFFER_BYTES: usize = 4096;
+const IDLE_OUTPUT_CAPACITY: usize = 8192;
+const FLUSH_BYTES: usize = 16 * 1024;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const REFUSAL_TIMEOUT: Duration = Duration::from_millis(250);
+
+const BANNER: &[u8] = b"\r\nWelcome to NetNexus CLI\r\nType '?' for available commands\r\n\r\n";
 
 pub(crate) fn validate() -> anyhow::Result<()> {
     tree::commands().map(|_| ())
@@ -80,7 +104,7 @@ impl Directory {
         let rows = self
             .history
             .iter()
-            .skip(self.history.len().saturating_sub(50))
+            .skip(self.history.len().saturating_sub(DISPLAY_HISTORY_LIMIT))
             .enumerate()
             .map(|(i, h)| {
                 vec![
@@ -103,8 +127,8 @@ impl Directory {
             time: now(),
             command,
         });
-        while self.history.len() > 200
-            || self.history.iter().map(|h| h.command.len()).sum::<usize>() > 4 * 1024 * 1024
+        while self.history.len() > HISTORY_LIMIT
+            || self.history.iter().map(|h| h.command.len()).sum::<usize>() > HISTORY_BYTES
         {
             self.history.pop_front();
         }
@@ -209,13 +233,9 @@ impl Session {
 
     async fn flush(&mut self, stream: &mut TcpStream) -> io::Result<()> {
         if !self.output.is_empty() {
-            timeout(
-                Duration::from_secs(10),
-                stream.write_all(self.output.as_bytes()),
-            )
-            .await??;
+            timeout(WRITE_TIMEOUT, stream.write_all(self.output.as_bytes())).await??;
             self.output.clear();
-            self.output.shrink_to(8192);
+            self.output.shrink_to(IDLE_OUTPUT_CAPACITY);
         }
         Ok(())
     }
@@ -282,7 +302,7 @@ impl Session {
             let query = self
                 .bmp
                 .execute(&self.server.reader, command.group, &command.args, page);
-            let result = match timeout(Duration::from_secs(30), query).await {
+            let result = match timeout(QUERY_TIMEOUT, query).await {
                 Ok(Ok(result)) => result,
                 Ok(Err(error)) => {
                     let _ = write!(self.output, "Error: {error}\r\n");
@@ -317,9 +337,11 @@ impl Session {
 
     async fn run(&mut self, stream: &mut TcpStream) -> io::Result<()> {
         stream.set_nodelay(true)?;
-        stream.write_all(BANNER).await?;
+        stream
+            .write_all(&[telnet::NEGOTIATION, BANNER].concat())
+            .await?;
         self.prompt();
-        let mut input = [0; 4096];
+        let mut input = [0; READ_BUFFER_BYTES];
         let mut keys = VecDeque::new();
         loop {
             self.flush(stream).await?;
@@ -329,7 +351,7 @@ impl Session {
             }
             keys.extend(&input[..n]);
             while let Some(byte) = keys.pop_front() {
-                if self.output.len() >= 16 * 1024 {
+                if self.output.len() >= FLUSH_BYTES {
                     self.flush(stream).await?;
                 }
                 let prompt = self.server.tree.prompt(self.view);
@@ -353,7 +375,7 @@ impl Session {
                         let mut repeats = 0;
                         let changed = async {
                             loop {
-                                while tab && keys.front() == Some(&9) {
+                                while tab && keys.front() == Some(&b'\t') {
                                     keys.pop_front();
                                     repeats += 1;
                                 }
@@ -424,11 +446,7 @@ pub(crate) async fn serve(
             accepted = listener.accept() => accepted?,
         };
         if server.sessions.load(Ordering::Relaxed) >= server.settings.borrow().cli_max_sessions {
-            let _ = timeout(
-                Duration::from_millis(250),
-                socket.write_all(b"Line pool is full.\r\n"),
-            )
-            .await;
+            let _ = timeout(REFUSAL_TIMEOUT, socket.write_all(b"Line pool is full.\r\n")).await;
             continue;
         }
         let mut session = Session::open(server.clone(), next_id, peer);

@@ -1,0 +1,33 @@
+{
+    "ATTRIBUTE": {
+        "ORIGIN": 1,
+        "AS_PATH": 2,
+        "NEXT_HOP": 3,
+        "MED": 4,
+        "LOCAL_PREF": 5,
+        "ATOMIC_AGGREGATE": 6,
+        "AGGREGATOR": 7,
+        "COMMUNITY": 8,
+        "ORIGINATOR_ID": 9,
+        "CLUSTER_LIST": 10,
+        "MP_REACH_NLRI": 14,
+        "MP_UNREACH_NLRI": 15,
+        "EXTENDED_COMMUNITIES": 16,
+        "AS4_PATH": 17,
+        "AS4_AGGREGATOR": 18,
+        "PMSI_TUNNEL": 22,
+        "TUNNEL_ENCAPSULATION": 23,
+        "IPV6_EXTENDED_COMMUNITIES": 25,
+        "BGP_LS": 29,
+        "LARGE_COMMUNITIES": 32,
+        "PATH_OTC": 35,
+        "PREFIX_SID": 40
+    },
+    "FLAGS": {
+        "OPTIONAL": 128,
+        "TRANSITIVE": 64,
+        "PARTIAL": 32,
+        "EXTENDED_LENGTH": 16
+    },
+    "AS_TRANS": 23456
+}

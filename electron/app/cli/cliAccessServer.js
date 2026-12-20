@@ -1,43 +1,45 @@
 const net = require('net');
 const path = require('path');
+const { DEFAULT_API_SETTINGS } = require('../../const/apiConst');
 const logger = require('../../log/logger');
 const { CliCommandTree, displayNode } = require('./commandTree');
 const XmlCommandLoader = require('./xmlCommandLoader');
 const CliHandlers = require('./handlers');
 const CliSession = require('./session');
-const { TELNET, negotiationBuffer } = require('./telnet');
+const { TELNET, KEY, ANSI, negotiationBuffer } = require('./telnet');
 const { formatDate, formatTable } = require('./formatters');
 const { CliCommandError } = require('./errors');
 const DynamicParameterRegistry = require('./dynamicParameters');
 const tokenizeCommand = require('./commandTokenizer');
 
-const DEFAULT_CLI_ACCESS_SETTINGS = {
-    host: '127.0.0.1',
-    port: 3788,
-    maxSessions: 5
-};
+const MIN_CLI_PORT = 1;
+const MAX_CLI_PORT = 65535;
+const MIN_SESSIONS = 1;
+const MAX_SESSIONS = 100;
+const SESSION_HISTORY_LIMIT = 100;
+const GLOBAL_HISTORY_LIMIT = 200;
 
 function normalizeCliSettings(settings = {}) {
-    const port = Number(settings.port ?? DEFAULT_CLI_ACCESS_SETTINGS.port);
-    const maxSessions = Number(settings.maxSessions ?? DEFAULT_CLI_ACCESS_SETTINGS.maxSessions);
+    const port = Number(settings.port ?? DEFAULT_API_SETTINGS.cliPort);
+    const maxSessions = Number(settings.maxSessions ?? DEFAULT_API_SETTINGS.cliMaxSessions);
 
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error('CLI端口必须是1到65535之间的整数');
+    if (!Number.isInteger(port) || port < MIN_CLI_PORT || port > MAX_CLI_PORT) {
+        throw new Error(`CLI端口必须是${MIN_CLI_PORT}到${MAX_CLI_PORT}之间的整数`);
     }
-    if (!Number.isInteger(maxSessions) || maxSessions < 1 || maxSessions > 100) {
-        throw new Error('CLI最大会话数必须是1到100之间的整数');
+    if (!Number.isInteger(maxSessions) || maxSessions < MIN_SESSIONS || maxSessions > MAX_SESSIONS) {
+        throw new Error(`CLI最大会话数必须是${MIN_SESSIONS}到${MAX_SESSIONS}之间的整数`);
     }
 
     return {
         enabled: Boolean(settings.enabled),
-        host: settings.host || DEFAULT_CLI_ACCESS_SETTINGS.host,
+        host: settings.host || DEFAULT_API_SETTINGS.cliHost,
         port,
         maxSessions
     };
 }
 
 class CliAccessServer {
-    constructor({ bmpApp, externalApiServer, settings = {}, dynamicParameterTimeoutMs = 3000 } = {}) {
+    constructor({ bmpApp, externalApiServer, settings = {}, dynamicParameterTimeoutMs } = {}) {
         this.bmpApp = bmpApp;
         this.externalApiServer = externalApiServer;
         this.settings = normalizeCliSettings(settings);
@@ -238,81 +240,81 @@ class CliAccessServer {
         if (session.pager && this.handlePagerByte(session, byte)) {
             return;
         }
-        if (byte !== 9) {
+        if (byte !== KEY.TAB) {
             this.resetTabCycle(session);
         }
         if (this.handleAnsiByte(session, byte)) {
             return;
         }
-        if (byte === 0 && session.ignoreNextLineFeed) {
+        if (byte === KEY.NUL && session.ignoreNextLineFeed) {
             session.ignoreNextLineFeed = false;
             return;
         }
-        if (byte === 10 && session.ignoreNextLineFeed) {
+        if (byte === KEY.LF && session.ignoreNextLineFeed) {
             session.ignoreNextLineFeed = false;
             return;
         }
-        if (byte === 13) {
+        if (byte === KEY.CR) {
             session.ignoreNextLineFeed = true;
             this.submitLine(session);
             return;
         }
-        if (byte === 10) {
+        if (byte === KEY.LF) {
             this.submitLine(session);
             return;
         }
-        if (byte === 3) {
+        if (byte === KEY.CTRL_C) {
             session.line = '';
             session.cursor = 0;
             session.write('^C\r\n');
             session.sendPrompt();
             return;
         }
-        if (byte === 4 && session.line.length === 0) {
+        if (byte === KEY.CTRL_D && session.line.length === 0) {
             session.close();
             return;
         }
-        if (byte === 8 || byte === 127) {
+        if (byte === KEY.BACKSPACE || byte === KEY.DELETE) {
             this.backspace(session);
             return;
         }
-        if (byte === 9) {
+        if (byte === KEY.TAB) {
             this.completeLine(session).catch(error => logger.error(`CLI completion failed: ${error.message}`));
             return;
         }
-        if (byte === 27) {
+        if (byte === KEY.ESC) {
             session.inputState = 'esc';
             return;
         }
-        if (byte === 63) {
+        if (byte === KEY.HELP) {
             this.showInlineHelp(session).catch(error => logger.error(`CLI help failed: ${error.message}`));
             return;
         }
-        if (byte >= 32 && byte <= 126) {
+        if (byte >= KEY.SPACE && byte <= KEY.LAST_PRINTABLE) {
             this.insertChar(session, String.fromCharCode(byte));
         }
     }
 
     handlePagerByte(session, byte) {
-        if (byte === 0 && session.ignoreNextLineFeed) {
+        if (byte === KEY.NUL && session.ignoreNextLineFeed) {
             session.ignoreNextLineFeed = false;
             return true;
         }
-        if (byte === 10 && session.ignoreNextLineFeed) {
+        if (byte === KEY.LF && session.ignoreNextLineFeed) {
             session.ignoreNextLineFeed = false;
             return true;
         }
-        if (byte === 13) {
+        if (byte === KEY.CR) {
             session.ignoreNextLineFeed = true;
             this.continuePager(session);
             return true;
         }
-        if (byte === 10 || byte === 32) {
+        if (byte === KEY.LF || byte === KEY.SPACE) {
             this.continuePager(session);
             return true;
         }
-        if (byte === 3 || byte === 113 || byte === 81) {
-            this.cancelPager(session, byte === 3);
+        if (byte === KEY.CTRL_C || byte === KEY.QUIT_LOWER || byte === KEY.QUIT_UPPER) {
+            this.cancelPager(session, byte === KEY.CTRL_C);
             return true;
         }
         return true;
@@ -326,7 +328,7 @@ class CliAccessServer {
 
         pager.busy = true;
         session.busy = true;
-        session.write('\r\x1b[2K');
+        session.write(ANSI.CLEAR_LINE);
         Promise.resolve(pager.continue())
             .catch(error => {
                 logger.error(`Telnet CLI pager failed: ${error.message}`);
@@ -344,7 +346,7 @@ class CliAccessServer {
 
     cancelPager(session, interrupted = false) {
         session.pager = null;
-        session.write('\r\x1b[2K');
+        session.write(ANSI.CLEAR_LINE);
         session.writeLine(interrupted ? '^C' : '');
         if (!session.closed) {
             session.sendPrompt();
@@ -386,15 +388,15 @@ class CliAccessServer {
             return false;
         }
         if (session.inputState === 'esc') {
-            session.inputState = byte === 91 ? 'csi' : 'normal';
+            session.inputState = byte === ANSI.CSI ? 'csi' : 'normal';
             return true;
         }
         if (session.inputState === 'csi') {
             session.inputState = 'normal';
-            if (byte === 65) this.historyPrevious(session);
-            if (byte === 66) this.historyNext(session);
-            if (byte === 67) this.moveCursor(session, 1);
-            if (byte === 68) this.moveCursor(session, -1);
+            if (byte === ANSI.UP) this.historyPrevious(session);
+            if (byte === ANSI.DOWN) this.historyNext(session);
+            if (byte === ANSI.RIGHT) this.moveCursor(session, 1);
+            if (byte === ANSI.LEFT) this.moveCursor(session, -1);
             return true;
         }
         session.inputState = 'normal';
@@ -428,7 +430,7 @@ class CliAccessServer {
         if (next === session.cursor) {
             return;
         }
-        session.write(next > session.cursor ? '\x1b[C' : '\x1b[D');
+        session.write(next > session.cursor ? ANSI.CURSOR_RIGHT : ANSI.CURSOR_LEFT);
         session.cursor = next;
     }
 
@@ -559,7 +561,7 @@ class CliAccessServer {
         session.write(session.line);
         const moveLeft = session.line.length - session.cursor;
         if (moveLeft > 0) {
-            session.write(`\x1b[${moveLeft}D`);
+            session.write(ANSI.cursorBack(moveLeft));
         }
     }
 
@@ -614,7 +616,7 @@ class CliAccessServer {
         const trimmed = rawLine.trim();
         if (trimmed) {
             session.history.push(trimmed);
-            if (session.history.length > 100) {
+            if (session.history.length > SESSION_HISTORY_LIMIT) {
                 session.history.shift();
             }
             this.globalHistory.push({
@@ -623,7 +625,7 @@ class CliAccessServer {
                 command: trimmed,
                 time: new Date()
             });
-            if (this.globalHistory.length > 200) {
+            if (this.globalHistory.length > GLOBAL_HISTORY_LIMIT) {
                 this.globalHistory.shift();
             }
         }

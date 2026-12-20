@@ -1,11 +1,16 @@
 use super::{Socket, WRITE_TIMEOUT};
 use crate::command::{Options, Write};
-use std::io;
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 use tokio::{
     net::{lookup_host, UdpSocket},
     sync::mpsc,
     time::timeout,
 };
+
+const READ_BUFFER_BYTES: usize = 64 * 1024;
 
 impl Socket {
     pub(super) async fn udp(
@@ -14,11 +19,15 @@ impl Socket {
         rx: &mut mpsc::Receiver<Write>,
     ) -> io::Result<()> {
         let v6 = options.host.contains(':');
-        let bind = if v6 { "::" } else { "0.0.0.0" };
-        let socket = UdpSocket::bind((bind, options.local_port.unwrap_or(0))).await?;
+        let bind = if v6 {
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        };
+        let socket = UdpSocket::bind((bind, options.bind_port())).await?;
         self.change("listening", "已就绪", Some(socket.local_addr()?));
         let receive = async {
-            let mut buf = vec![0; 65536];
+            let mut buf = vec![0; READ_BUFFER_BYTES];
             loop {
                 let (len, source) = socket.recv_from(&mut buf).await?;
                 self.received(&buf[..len], Some(source));

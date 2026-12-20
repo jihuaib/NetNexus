@@ -22,8 +22,6 @@ pub async fn read_external(
 pub(super) fn resources() -> Router<Arc<Routing>> {
     Router::new()
         .route("/config", config(Bmp, "BmpConfig"))
-        .route("/config/TcpAoSettings", config(Bmp, "TcpAoSettings"))
-        .route("/config/TcpMd5Settings", config(Bmp, "TcpMd5Settings"))
         .route("/runtime", runtime(Bmp))
         .route("/clients", read(Bmp, "getClientList"))
         .route("/clients/remove", action(Bmp, "deleteClientData"))

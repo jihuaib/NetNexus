@@ -23,11 +23,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+const ROUTING_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+
 pub fn handlers() -> Router<Arc<Routing>> {
     Router::new()
         .nest("/bgp", bgp::resources())
         .nest("/bmp", bmp::resources())
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(ROUTING_REQUEST_BYTES))
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

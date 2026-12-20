@@ -20,13 +20,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const MAX_GROUP_ID_BYTES: usize = 512;
+
 #[derive(Clone)]
 pub struct Rib(Arc<Mutex<Connection>>);
 
 impl Rib {
     pub fn open(file: &Path) -> Result<Self> {
-        let mut conn = Connection::open(file)?;
-        schema::open(&mut conn)?;
+        let mut conn = Connection::open(file).inspect_err(|e| {
+            tracing::error!(code = ?e.sqlite_error_code(), "BGP SQLite 路由库打开失败");
+        })?;
+        schema::open(&mut conn).inspect_err(|e| {
+            tracing::error!(
+                code = ?e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code),
+                "BGP SQLite 路由库初始化失败"
+            );
+        })?;
+        tracing::info!("BGP SQLite 路由库已打开");
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -46,9 +56,10 @@ impl Rib {
     pub async fn reset_peer(&self, peer: IpAddr) -> Result<()> {
         self.run(move |db| {
             let tx = db.transaction()?;
-            tx.execute("DELETE FROM received WHERE peer=?", [peer.to_string()])?;
+            let deleted = tx.execute("DELETE FROM received WHERE peer=?", [peer.to_string()])?;
             Source::Received.dictionary().collect(&tx)?;
             tx.commit()?;
+            tracing::info!(%peer, deleted, "BGP 邻居路由已清理");
             Ok(())
         })
         .await
@@ -58,6 +69,8 @@ impl Rib {
         self.run(move |db| {
             let tx = db.transaction()?;
             let peer = peer.to_string();
+            let announced = update.announced.len();
+            let withdrawn = update.withdrawn.len();
             if !update.withdrawn.is_empty() {
                 let mut remove =
                     tx.prepare_cached("DELETE FROM received WHERE family=? AND peer=? AND id=?")?;
@@ -79,12 +92,12 @@ impl Rib {
                 }
                 for nlri in update.announced {
                     let family = nlri.family.app_id();
-                    let attr = attrs.id(if family == 1 {
+                    let attr = attrs.id(if family == crate::config::family_id::IPV4_UNICAST {
                         &update.attributes
                     } else {
                         &mp_attrs
                     })?;
-                    let (bytes, flags) = record::encode(&nlri, false, false)?;
+                    let (bytes, flags) = record::encode(&nlri, false, Default::default())?;
                     upsert.execute(params![
                         family,
                         peer,
@@ -98,6 +111,7 @@ impl Rib {
             }
             Source::Received.dictionary().collect(&tx)?;
             tx.commit()?;
+            tracing::debug!(%peer, announced, withdrawn, "BGP 接收路由已提交");
             Ok(())
         })
         .await
@@ -112,14 +126,16 @@ pub fn groups(db: &Connection) -> Result<Value> {
     let mut rows = stmt.query([])?;
     let mut groups = vec![];
     while let Some(row) = rows.next()? {
-        let columns: Value = serde_json::from_str(&row.get::<_, String>(4)?)?;
+        let (id, name, family, created, columns, count): (String, String, u8, i64, String, usize) =
+            row.try_into()?;
+        let columns: Value = serde_json::from_str(&columns)?;
         groups.push(json!({
-            "groupId": row.get::<_, String>(0)?,
-            "groupName": row.get::<_, String>(1)?,
-            "addressFamily": row.get::<_, u8>(2)?,
-            "generatedAt": row.get::<_, i64>(3)?,
+            "groupId": id,
+            "groupName": name,
+            "addressFamily": family,
+            "generatedAt": created,
             "resultColumns": columns,
-            "routeCount": row.get::<_, usize>(5)?
+            "routeCount": count
         }));
     }
     Ok(json!({"groups": groups}))
@@ -164,12 +180,16 @@ pub fn delete_one(db: &mut Connection, family: u8, c: &Value) -> Result<Value> {
         params![key, c["groupId"].as_str()],
     )?;
     let total = finish(tx, family)?;
+    tracing::info!(family, deleted = n, total, "BGP 本地路由撤销完成");
     Ok(json!({"deleted":n,"total":total}))
 }
 
 fn group_id(config: &Value) -> Result<&str> {
     let id = string(&config["groupId"]);
-    ensure!(!id.is_empty() && id.len() <= 512, "无效的路由组 ID");
+    ensure!(
+        !id.is_empty() && id.len() <= MAX_GROUP_ID_BYTES,
+        "无效的路由组 ID"
+    );
     Ok(id)
 }
 
@@ -182,10 +202,12 @@ pub fn withdraw(db: &mut Connection, config: &Value) -> Result<Value> {
         })
         .optional()?;
     let Some(family) = family else {
+        tracing::info!(deleted = 0, "BGP 路由组不存在，无需撤销");
         return Ok(json!({"deleted":0}));
     };
     let n = tx.execute(&format!("DELETE FROM routes_{family} WHERE owner=?"), [id])?;
-    finish(tx, family)?;
+    let total = finish(tx, family)?;
+    tracing::info!(family, deleted = n, total, "BGP 路由组撤销完成");
     Ok(json!({"deleted":n}))
 }
 
@@ -205,6 +227,7 @@ pub fn clear(db: &mut Connection, family: u8, options: &Value) -> Result<Value> 
     }
     let n = tx.execute(&sql, rusqlite::params_from_iter(args))?;
     let total = finish(tx, family)?;
+    tracing::info!(family, deleted = n, total, "BGP 地址族路由清理完成");
     Ok(json!({"deleted":n,"total":total}))
 }
 
@@ -226,6 +249,19 @@ fn snapshot(tx: &Transaction<'_>, family: u8, id: &str, c: &Value) -> Result<()>
          ON CONFLICT(id) DO UPDATE SET name=excluded.name,created=excluded.created,columns=excluded.columns",
         params![id, name, family, now, columns.to_string()],
     )?;
+    Ok(())
+}
+
+fn check_owner(tx: &Transaction<'_>, current: &str, requested: &str) -> Result<()> {
+    if current != requested {
+        let name = tx
+            .query_row("SELECT name FROM snapshots WHERE id=?", [current], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?;
+        let label = name.as_deref().filter(|s| !s.is_empty()).unwrap_or(current);
+        anyhow::bail!("路由已属于其他路由组「{label}」，请先撤销后重试");
+    }
     Ok(())
 }
 
@@ -293,10 +329,9 @@ pub fn mutate(
             if delete {
                 let existing: Option<String> =
                     previous.query_row([&id], |r| r.get(0)).optional()?;
-                ensure!(
-                    existing.as_deref().is_none_or(|current| current == owner),
-                    "路由已属于其他路由组，请先撤销后重试"
-                );
+                if let Some(current) = existing {
+                    check_owner(&tx, &current, owner)?;
+                }
                 deleted += remove.execute([&id])?;
                 continue;
             }
@@ -311,7 +346,7 @@ pub fn mutate(
                     pending = None;
                 }
             }
-            let (bytes, flags) = record::encode(&route.nlri, route.mp_reach, route.prepend)?;
+            let (bytes, flags) = record::encode(&route.nlri, route.mp_reach, route.export)?;
             let extra = route
                 .overrides
                 .as_object()
@@ -328,7 +363,7 @@ pub fn mutate(
                 updated += 1;
             } else {
                 let existing: String = previous.query_row([&id], |r| r.get(0))?;
-                ensure!(existing == owner, "路由已属于其他路由组，请先撤销后重试");
+                check_owner(&tx, &existing, owner)?;
                 unchanged += 1;
             }
         }
@@ -357,6 +392,17 @@ pub fn mutate(
         tx.execute("DELETE FROM generated", [])?;
     }
     let total = finish(tx, family)?;
+    tracing::info!(
+        family,
+        delete,
+        replace,
+        added,
+        updated,
+        unchanged,
+        deleted,
+        total,
+        "BGP 本地路由变更已提交"
+    );
     Ok(json!({
         "added": added,
         "updated": updated,

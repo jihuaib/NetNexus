@@ -18,8 +18,50 @@ function detectLocalIp() {
     return '127.0.0.1';
 }
 
+// RFC 2131 BOOTP fields are shared by requests and replies.
+const BOOTP = {
+    OP: 0,
+    HTYPE: 1,
+    HLEN: 2,
+    HOPS: 3,
+    XID: 4,
+    SECS: 8,
+    FLAGS: 10,
+    CIADDR: 12,
+    YIADDR: 16,
+    SIADDR: 20,
+    GIADDR: 24,
+    CHADDR: 28,
+    SNAME: 44,
+    HEADER_BYTES: 236
+};
+const BOOTREQUEST = 1;
+const BOOTREPLY = 2;
+const BROADCAST_FLAG = 0x8000;
+const ETHERNET_ADDRESS_BYTES = 6;
+const IPV4_BYTES = 4;
+const MESSAGE_TYPE_BYTES = 1;
+const LEASE_TIME_BYTES = 4;
+const REPLY_BUFFER_BYTES = 576;
+const LEASE_CHECK_INTERVAL_MS = 60000;
+
+// RFC 2132 option codes are distinct from the message types in option 53.
+const OPTION = {
+    PAD: 0,
+    SUBNET_MASK: 1,
+    ROUTER: 3,
+    DNS_SERVERS: 6,
+    HOST_NAME: 12,
+    REQUESTED_IP: 50,
+    LEASE_TIME: 51,
+    MESSAGE_TYPE: 53,
+    SERVER_ID: 54,
+    END: 255
+};
+
 // DHCP Magic Cookie (RFC 2131)
 const MAGIC_COOKIE = Buffer.from([99, 130, 83, 99]);
+const OPTIONS_OFFSET = BOOTP.HEADER_BYTES + MAGIC_COOKIE.length;
 
 // IP工具函数
 function ipToNum(ip) {
@@ -57,40 +99,40 @@ class DhcpWorker {
     }
 
     parseDhcpPacket(buffer) {
-        if (buffer.length < 236) return null;
+        if (buffer.length < BOOTP.HEADER_BYTES) return null;
 
         const packet = {
-            op: buffer.readUInt8(0),
-            htype: buffer.readUInt8(1),
-            hlen: buffer.readUInt8(2),
-            hops: buffer.readUInt8(3),
-            xid: buffer.readUInt32BE(4),
-            secs: buffer.readUInt16BE(8),
-            flags: buffer.readUInt16BE(10),
-            ciaddr: buffer.slice(12, 16),
-            yiaddr: buffer.slice(16, 20),
-            siaddr: buffer.slice(20, 24),
-            giaddr: buffer.slice(24, 28),
-            chaddr: buffer.slice(28, 44),
+            op: buffer.readUInt8(BOOTP.OP),
+            htype: buffer.readUInt8(BOOTP.HTYPE),
+            hlen: buffer.readUInt8(BOOTP.HLEN),
+            hops: buffer.readUInt8(BOOTP.HOPS),
+            xid: buffer.readUInt32BE(BOOTP.XID),
+            secs: buffer.readUInt16BE(BOOTP.SECS),
+            flags: buffer.readUInt16BE(BOOTP.FLAGS),
+            ciaddr: buffer.slice(BOOTP.CIADDR, BOOTP.YIADDR),
+            yiaddr: buffer.slice(BOOTP.YIADDR, BOOTP.SIADDR),
+            siaddr: buffer.slice(BOOTP.SIADDR, BOOTP.GIADDR),
+            giaddr: buffer.slice(BOOTP.GIADDR, BOOTP.CHADDR),
+            chaddr: buffer.slice(BOOTP.CHADDR, BOOTP.SNAME),
             options: {}
         };
 
         // 解析MAC地址
-        const hlen = packet.hlen || 6;
+        const hlen = packet.hlen || ETHERNET_ADDRESS_BYTES;
         packet.macAddr = Array.from(packet.chaddr.slice(0, hlen))
             .map(b => b.toString(16).padStart(2, '0'))
             .join(':')
             .toLowerCase();
 
         // 解析DHCP Options
-        if (buffer.length > 240) {
-            const magic = buffer.slice(236, 240);
+        if (buffer.length > OPTIONS_OFFSET) {
+            const magic = buffer.slice(BOOTP.HEADER_BYTES, OPTIONS_OFFSET);
             if (magic.equals(MAGIC_COOKIE)) {
-                let i = 240;
+                let i = OPTIONS_OFFSET;
                 while (i < buffer.length) {
                     const code = buffer.readUInt8(i++);
-                    if (code === 255) break; // End option
-                    if (code === 0) continue; // Pad option
+                    if (code === OPTION.END) break; // End option
+                    if (code === OPTION.PAD) continue; // Pad option
                     if (i >= buffer.length) break;
                     const len = buffer.readUInt8(i++);
                     packet.options[code] = buffer.slice(i, i + len);
@@ -100,106 +142,90 @@ class DhcpWorker {
         }
 
         // 提取常用字段
-        if (packet.options[53] && packet.options[53].length >= 1) {
-            packet.msgType = packet.options[53].readUInt8(0);
+        if (packet.options[OPTION.MESSAGE_TYPE] && packet.options[OPTION.MESSAGE_TYPE].length >= MESSAGE_TYPE_BYTES) {
+            packet.msgType = packet.options[OPTION.MESSAGE_TYPE].readUInt8(0);
         }
-        if (packet.options[50] && packet.options[50].length >= 4) {
-            packet.requestedIp = numToIp(packet.options[50].readUInt32BE(0));
+        if (packet.options[OPTION.REQUESTED_IP] && packet.options[OPTION.REQUESTED_IP].length >= IPV4_BYTES) {
+            packet.requestedIp = numToIp(packet.options[OPTION.REQUESTED_IP].readUInt32BE(0));
         }
-        if (packet.options[12]) {
-            packet.hostname = packet.options[12].toString('ascii').replace(/\0/g, '');
+        if (packet.options[OPTION.HOST_NAME]) {
+            packet.hostname = packet.options[OPTION.HOST_NAME].toString('ascii').replace(/\0/g, '');
         }
-        if (packet.options[54] && packet.options[54].length >= 4) {
-            packet.serverId = numToIp(packet.options[54].readUInt32BE(0));
+        if (packet.options[OPTION.SERVER_ID] && packet.options[OPTION.SERVER_ID].length >= IPV4_BYTES) {
+            packet.serverId = numToIp(packet.options[OPTION.SERVER_ID].readUInt32BE(0));
         }
 
         return packet;
     }
 
     buildDhcpResponse(packet, msgType, assignedIp, serverIp) {
-        const buf = Buffer.alloc(576, 0);
+        const buf = Buffer.alloc(REPLY_BUFFER_BYTES, 0);
 
         // Fixed header
-        buf.writeUInt8(2, 0); // op: BOOTREPLY
-        buf.writeUInt8(packet.htype, 1);
-        buf.writeUInt8(packet.hlen, 2);
-        buf.writeUInt8(0, 3); // hops
-        buf.writeUInt32BE(packet.xid, 4);
-        buf.writeUInt16BE(0, 8); // secs
-        buf.writeUInt16BE(packet.flags, 10); // 保留广播标志
+        buf.writeUInt8(BOOTREPLY, BOOTP.OP); // op: BOOTREPLY
+        buf.writeUInt8(packet.htype, BOOTP.HTYPE);
+        buf.writeUInt8(packet.hlen, BOOTP.HLEN);
+        buf.writeUInt8(0, BOOTP.HOPS); // hops
+        buf.writeUInt32BE(packet.xid, BOOTP.XID);
+        buf.writeUInt16BE(0, BOOTP.SECS); // secs
+        buf.writeUInt16BE(packet.flags, BOOTP.FLAGS); // 保留广播标志
 
         // ciaddr (为0，由OFFER/ACK决定yiaddr)
-        buf.fill(0, 12, 16);
+        buf.fill(0, BOOTP.CIADDR, BOOTP.YIADDR);
 
         // yiaddr (分配给客户端的IP)
-        ipToBuffer(assignedIp).copy(buf, 16);
+        ipToBuffer(assignedIp).copy(buf, BOOTP.YIADDR);
 
         // siaddr (服务器IP)
-        ipToBuffer(serverIp).copy(buf, 20);
+        ipToBuffer(serverIp).copy(buf, BOOTP.SIADDR);
 
         // giaddr
-        packet.giaddr.copy(buf, 24);
+        packet.giaddr.copy(buf, BOOTP.GIADDR);
 
         // chaddr
-        packet.chaddr.copy(buf, 28);
+        packet.chaddr.copy(buf, BOOTP.CHADDR);
 
         // Magic Cookie
-        MAGIC_COOKIE.copy(buf, 236);
+        MAGIC_COOKIE.copy(buf, BOOTP.HEADER_BYTES);
 
-        let offset = 240;
+        let offset = OPTIONS_OFFSET;
 
-        // Option 53: DHCP Message Type
-        buf.writeUInt8(53, offset++);
-        buf.writeUInt8(1, offset++);
+        const writeOptionHeader = (code, length) => {
+            buf.writeUInt8(code, offset++);
+            buf.writeUInt8(length, offset++);
+        };
+
+        writeOptionHeader(OPTION.MESSAGE_TYPE, MESSAGE_TYPE_BYTES);
         buf.writeUInt8(msgType, offset++);
+        writeOptionHeader(OPTION.SERVER_ID, IPV4_BYTES);
+        ipToBuffer(serverIp).copy(buf, offset);
+        offset += IPV4_BYTES;
 
         if (msgType !== DhcpConst.DHCP_MSG_TYPES.NAK) {
-            // Option 54: Server Identifier
-            buf.writeUInt8(54, offset++);
-            buf.writeUInt8(4, offset++);
-            ipToBuffer(serverIp).copy(buf, offset);
-            offset += 4;
-
-            // Option 51: IP Address Lease Time
-            buf.writeUInt8(51, offset++);
-            buf.writeUInt8(4, offset++);
+            writeOptionHeader(OPTION.LEASE_TIME, LEASE_TIME_BYTES);
             buf.writeUInt32BE(this.config.leaseTime, offset);
-            offset += 4;
+            offset += LEASE_TIME_BYTES;
 
-            // Option 1: Subnet Mask
-            buf.writeUInt8(1, offset++);
-            buf.writeUInt8(4, offset++);
+            writeOptionHeader(OPTION.SUBNET_MASK, IPV4_BYTES);
             ipToBuffer(this.config.subnetMask).copy(buf, offset);
-            offset += 4;
+            offset += IPV4_BYTES;
 
-            // Option 3: Router (Gateway)
             if (this.config.gateway) {
-                buf.writeUInt8(3, offset++);
-                buf.writeUInt8(4, offset++);
+                writeOptionHeader(OPTION.ROUTER, IPV4_BYTES);
                 ipToBuffer(this.config.gateway).copy(buf, offset);
-                offset += 4;
+                offset += IPV4_BYTES;
             }
 
-            // Option 6: DNS Servers
             const dnsServers = [this.config.dns1, this.config.dns2].filter(Boolean);
             if (dnsServers.length > 0) {
-                buf.writeUInt8(6, offset++);
-                buf.writeUInt8(dnsServers.length * 4, offset++);
+                writeOptionHeader(OPTION.DNS_SERVERS, dnsServers.length * IPV4_BYTES);
                 dnsServers.forEach(dns => {
                     ipToBuffer(dns).copy(buf, offset);
-                    offset += 4;
+                    offset += IPV4_BYTES;
                 });
             }
-        } else {
-            // NAK仅包含Server Identifier
-            buf.writeUInt8(54, offset++);
-            buf.writeUInt8(4, offset++);
-            ipToBuffer(serverIp).copy(buf, offset);
-            offset += 4;
         }
-
-        // Option 255: End
-        buf.writeUInt8(255, offset++);
+        buf.writeUInt8(OPTION.END, offset++);
 
         return buf.slice(0, offset);
     }
@@ -341,7 +367,7 @@ class DhcpWorker {
     sendResponse(response, packet, rinfo) {
         // 广播标志位置1或ciaddr为0时广播
         const ciaddrNum = packet.ciaddr.readUInt32BE(0);
-        const broadcast = (packet.flags & 0x8000) !== 0 || ciaddrNum === 0;
+        const broadcast = (packet.flags & BROADCAST_FLAG) !== 0 || ciaddrNum === 0;
         const destAddress = broadcast ? '255.255.255.255' : rinfo.address;
         // 响应发回请求来源端口（标准客户端用68，测试脚本可使用任意端口）
         const destPort = rinfo.port;
@@ -393,7 +419,7 @@ class DhcpWorker {
             this.server.on('message', (msg, rinfo) => {
                 try {
                     const packet = this.parseDhcpPacket(msg);
-                    if (!packet || packet.op !== 1) return; // 只处理BOOTREQUEST
+                    if (!packet || packet.op !== BOOTREQUEST) return; // 只处理BOOTREQUEST
 
                     logger.info(`DHCP收到消息类型 ${packet.msgType} from ${rinfo.address}:${rinfo.port}`);
 
@@ -428,7 +454,7 @@ class DhcpWorker {
                 // 每60秒检查过期租约
                 this.leaseTimer = setInterval(() => {
                     this.checkExpiredLeases();
-                }, 60000);
+                }, LEASE_CHECK_INTERVAL_MS);
             });
         } catch (err) {
             logger.error(`DHCP服务器启动失败: ${err.message}`);

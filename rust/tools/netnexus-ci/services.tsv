@@ -1,0 +1,61 @@
+ci/dhcp_combined_process.js	partial	rust/sub-process/dhcp/tests/ci_dhcp.rs#dhcp_combined_process	双栈租约、事件、释放、重复启动与 IPv6 端口冲突降级。未注入 Electron 进程异常退出。
+ci/ftp_session_lifecycle.js	partial	rust/sub-process/ftp/tests/ci_ftp.rs#ftp_session_lifecycle|rust/sub-process/ftp/tests/ci_passive_close.rs#passive_listener_dies_with_its_control_session|rust/sub-process/ftp/tests/ci_passive_close.rs#control_disconnect_after_queued_command_cancels_upload|rust/sub-process/ftp/tests/ftp.rs#losing_control_channel_cancels_open_data_connection	QUIT、FIN 与断流中止上传，NOOP 排队后断开、被动端口可重绑、仅一次移除、新会话无继承。Rust 释放会话所有权，无 JS 套接字引用与 passive 字段可直接检查。
+ci/grpc_app_runtime.js	partial	scripts/rust-e2e/grpc.spec.js|rust/main-process/tests/grpc.rs#monitor_grant_is_one_use_scoped_and_revocable	真实子进程显式启动、PID 复用、恢复编译、正常与异常退出、停服事件。未验证 Electron 监控窗口关闭与本地目录递归扫描。
+ci/grpc_proto_project.js	partial	rust/sub-process/grpc/tests/ci_grpc_proto.rs#grpc_proto_project|rust/sub-process/grpc/tests/workspace.rs#portable_projects_include_imports_and_reject_path_escapes	真实工程嵌套类型、按需展开、缓存命中与失效、导出重名及独立加载。Rust 的缓存文件名、工程目录和错误文案与旧版不同。
+ci/grpc_proto_registry.js	partial	rust/sub-process/grpc/tests/ci_grpc_proto.rs#grpc_proto_registry|rust/sub-process/grpc/tests/registry.rs#all_bundled_services_and_method_descriptors|rust/sub-process/grpc/tests/registry.rs#telemetry_roundtrip_explicit_and_inferred_types|rust/sub-process/grpc/tests/registry.rs#missing_proto_path_and_opaque_contents|rust/sub-process/grpc/tests/registry.rs#json_payloads_preserve_unrecognized_text|rust/sub-process/grpc/tests/registry.rs#requested_file_takes_precedence_over_builtin|rust/sub-process/grpc/tests/registry.rs#compilation_errors_reference_source_and_never_open_host_paths|rust/sub-process/grpc/tests/registry.rs#electron_wire_samples_support_cisco_h3c_v3_and_gnmi	真实描述集、内置服务、gNMI 最小模板、多厂商报文、嵌套解码、导入优先级和告警。未验证 JS Buffer 引用相等与独立路径归一化函数。
+ci/grpc_worker_lifecycle.js	covered	rust/sub-process/grpc/tests/ci_grpc_worker.rs#grpc_worker_lifecycle	真实 worker 编译、模板、监听启停、元数据、收发事件、历史、未知类型字节保留、流结束和参数错误。
+ci/hwtacacs_app_lifecycle.js	partial	rust/sub-process/hwtacacs/tests/ci_hwtacacs.rs#hwtacacs_app_lifecycle	端口冲突、并发启动、会话清理、事件脱敏和重启。未模拟 Electron 调度与取消。
+ci/hwtacacs_config.js	partial	rust/main-process/service/src/services/ci_aaa_config.rs#hwtacacs_config	配置保存、加密凭据恢复及非法输入。未覆盖旧版配置文件的全部合并和迁移规则。
+ci/hwtacacs_protocol.js	partial	rust/sub-process/hwtacacs/tests/ci_hwtacacs.rs#hwtacacs_protocol	固定向量、ASCII/PAP/CHAP、授权计费、日志脱敏、非法序号、合帧和明文策略。未验证 Electron 进程契约。
+ci/ipv6_only_dgram.js	partial	rust/sub-process/syslog/src/ci_ipv6.rs#ipv6_only_dgram	真实 IPv6 套接字 only_v6 与同端口 IPv4 共存。未验证 Node 参数与重载回调。
+ci/mib_progress_ipc.js	partial	rust/sub-process/snmp/src/ci_mib.rs#mib_progress_ipc	编译进度 ID、重复文件跳过、完成计数和缓存命中。未覆盖 Electron 事件通道和发送窗口。
+ci/mib_registry_compile.js	partial	rust/sub-process/snmp/src/ci_mib.rs#mib_registry_compile	依赖编译、OID 翻译、缓存复用、恢复和更新。未跟踪原 JS 序列化调用次数。
+ci/mib_registry_large_directory.js	partial	rust/sub-process/snmp/src/ci_mib.rs#mib_registry_large_directory	180 个文件、批次上限、进度、重名文件及错误隔离。Rust 限频推送，未逐项核对所有进度事件。
+ci/mib_source_read.js	partial	rust/sub-process/snmp/src/ci_mib.rs#mib_source_read	停机拒绝、暂存与工作区隔离、源码读取、非法路径和 16 MB 上限。未监视 Electron 文件系统调用。
+ci/mib_worker_progress.js	partial	rust/sub-process/snmp/src/ci_mib.rs#mib_worker_progress	六个文件的编译进度、终态计数和取消订阅。未核对原 worker 消息格式。
+ci/protocol_service_process_smoke.js	partial	rust/apps/server/tests/ci/services.rs#protocol_service_process_smoke	Rust server 逐个启停 11 项服务，核对独立进程、监听及停止释放，DHCPv6 端口冲突保留 v4 和租约查询。未覆盖 Electron utilityProcess、原地恢复 v6、gRPC 和 YANG 子进程。
+ci/radius_protocol.js	partial	rust/sub-process/radius/tests/ci_radius.rs#radius_protocol	固定向量、认证、计费、动态授权、断开、响应认证及双栈会话。未验证 Electron 进程消息。
+ci/rpki_aspa_import.js	partial	rust/sub-process/rpki/src/ci_store.rs#rpki_aspa_import	字段别名、提供商顺序与重复、无效输入、根数组与嵌套文件、截断回滚。未覆盖解析回调提前终止。
+ci/rpki_data_cleanup.js	partial	rust/sub-process/rpki/src/ci_store.rs#rpki_data_cleanup	清空 ROA 和 ASPA、重复执行、重开及无关文件保护。未验证 Electron 用户目录整目录清理。
+ci/rpki_import_worker.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_import_worker	6001 个 ROA、3001 个 ASPA、截断回滚及十万条导入心跳。未模拟 Electron 导入进程异常。
+ci/rpki_pdu.js	partial	rust/sub-process/rpki/src/rtr/ci_rtr.rs#rpki_pdu	RTR 三版固定字节、前缀、Router Key、两版 ASPA 及历史回绕。未覆盖原会话错误和粘包全部组合。
+ci/rpki_roa_file_handles.js	partial	rust/sub-process/rpki/src/ci_store.rs#rpki_roa_file_handles	限取三条、读取结束及截断文件可改名、错误回滚。未验证 JS 回调中止和句柄探针。
+ci/rpki_serial_history.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_serial_history	实际 v1/v2 串行查询、增删通知、ASPA 变更、重置边界。未覆盖历史条数与字节预算全部组合。
+ci/rpki_sqlite_app.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_sqlite_app	并发启动、停机请求、导入恢复和离线 Router Key。未注入 Electron 终止失败与运行中崩溃。
+ci/rpki_sqlite_concurrency.js	covered	rust/sub-process/rpki/src/ci_store.rs#rpki_sqlite_concurrency	两个子进程各写入 2000 条，确认序列号 4001 和持久化记录总数。
+ci/rpki_sqlite_store.js	partial	rust/sub-process/rpki/src/ci_store.rs#rpki_sqlite_store	WAL、双栈分页过滤、批量增删、覆盖、错误回滚和重开。未覆盖 JS 存储内部接口全部细节。
+ci/rpki_stop_sends_fin.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_stop_sends_fin	活跃会话停服收到 FIN，事件、重启和端口释放。未核对旧 worker 的关闭顺序。
+ci/rpki_tcp_auth_forward.js	partial	rust/sub-process/rpki/src/rtr/ci_rtr.rs#rpki_tcp_auth_forward	端点重连、旧会话取消、事件和认证元数据脱敏、非法报文长度。Rust 不经过 Unix 转发代理。
+ci/rpki_tcp_auth_proxy.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_tcp_auth_proxy	AO 和 MD5 配置、脱敏、启动失败不监听和无效重载。未实测内核装载及外部代理。
+ci/rpki_version_downgrade_session_cleanup.js	partial	rust/sub-process/rpki/tests/ci_runtime.rs#rpki_version_downgrade_session_cleanup	真实 v2 Reset 访问 v0 监听，唯一错误响应、FIN、客户端添加移除事件及会话清空。未直接检查原会话 closing 标志。
+ci/snmp_process_runtime.js	partial	rust/sub-process/snmp/tests/ci_runtime.rs#snmp_process_runtime	真实 GET、GETNEXT、SET、WALK、MIB、v1/v2c Trap、历史和重启。未测 Electron Utility PID 与资源计数。
+ci/snmp_value_formatting.js	partial	rust/sub-process/snmp/src/ci_mib.rs#snmp_value_formatting	Unicode、二进制、数值、枚举、OID 路径及缓存。TruthValue 使用最小 IF-MIB 样本。
+ci/syslog_parser.js	covered	rust/sub-process/syslog/tests/ci_syslog.rs#syslog_parser	真实 UDP 接收五组 RFC3164、RFC5424 与 RAW 样本，逐字段核对解析结果。
+ci/syslog_tcp_lifecycle.js	partial	rust/sub-process/syslog/tests/ci_syslog.rs#syslog_tcp_lifecycle|scripts/rust-e2e/syslog-lifecycle.spec.js	真实 TCP 尾帧、断开与停服清理、历史清空、WebSocket 状态及原停服提示。HTTP 请求无旧 IPC 消息 ID，未直接检查私有连接表。
+ci/system_protocol_process_shutdown.js	partial	rust/apps/server/tests/ci/services.rs#system_protocol_process_shutdown	同时运行 11 项服务，核对主进程及各子进程 PID 独立、停机后端口释放。未覆盖 Electron 窗口关闭确认、重复关闭和异常聚合。
+ci/tcp_md5_apps.js	partial	rust/apps/server/tests/ci/services.rs#tcp_md5_apps	真实 HTTP 验证 BMP 和 RPKI 配置拒绝错误引用及密钥过滤。共享引用分支仅在 Linux 运行，未覆盖旧转发器日志。
+ci/tcp_tool_lifecycle.js	partial	rust/sub-process/sockets/tests/ci_tools.rs#tcp_tool_lifecycle	真实 TCP 收发、编码、会话状态与失败。Rust 拒绝空数据，关闭后保留终态快照。
+ci/tftp_transfer.js	covered	rust/sub-process/tftp/tests/ci_transfer.rs#tftp_transfer|rust/sub-process/tftp/tests/ci_download_options.rs#preexisting_exact_file_and_ipv6_blocksize_without_tsize	真实双栈协商传输端口、OACK、文件落盘、预置整块文件空尾块、IPv6 仅协商 blksize、禁写、路径限制和缺失文件。
+ci/udp_tool_lifecycle.js	partial	rust/sub-process/sockets/tests/ci_tools.rs#udp_tool_lifecycle	真实 UDP 回显、来源、目标覆盖、计数及校验。关闭后保留终态，原错误文本存在差异。
+ci/yang_browser_mock_flow.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_browser_mock_flow|scripts/rust-e2e/netconf-services.spec.js|scripts/rust-e2e/yang.spec.js	真实浏览器连接、模型导入编译与设备操作，缺原模拟端全部 UI 交互。
+ci/yang_netconf_app_download.js	partial	rust/sub-process/yang/tests/ci_yang_tasks.rs#yang_netconf_app_download	模型、子模块和传递依赖下载，初始密码错误中断、部分落盘和删除时取消。缺真实设备调用及导入阻塞时序。
+ci/yang_netconf_client.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_client|scripts/rust-e2e/netconf-services.spec.js	并行 RPC、消息 ID、命名空间及子树过滤、错误恢复。缺全部取消与计时边界。
+ci/yang_netconf_framing.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_framing|scripts/rust-e2e/netconf-services.spec.js	NETCONF 1.1 超过 2 MiB 的多字节响应、断连后完整下载和后续 RPC。缺产品端 1.0 逐字节、异常帧和缓存淘汰。
+ci/yang_netconf_framing_large_response.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_framing_large_response|scripts/rust-e2e/netconf-services.spec.js	NETCONF 1.1 超过 2 MiB 的多字节响应、断连后完整下载和后续 RPC。缺产品端 1.0 逐字节、异常帧和缓存淘汰。
+ci/yang_netconf_host_key_change.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_host_key_change|scripts/rust-e2e/netconf-services.spec.js	主机指纹和密码错误被拒、保存的配置可重连。缺真实换钥时序和进程故障注入。
+ci/yang_netconf_inventory.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_inventory|scripts/rust-e2e/netconf-services.spec.js	SSH 能力协商、RFC 8525 清单、两个相依模型的下载与编译。缺旧版 YANG Library 回退矩阵。
+ci/yang_netconf_large_response.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_large_response|scripts/rust-e2e/netconf-services.spec.js	NETCONF 1.1 超过 2 MiB 的多字节响应、断连后完整下载和后续 RPC。缺产品端 1.0 逐字节、异常帧和缓存淘汰。
+ci/yang_netconf_lifecycle_queue.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_netconf_lifecycle_queue	两次配置删除与一次更新并发，检查工作区和通知清理及版本冲突。缺在线连接抢占和旧客户端迟到事件。
+ci/yang_netconf_mock_modern_ssh.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_mock_modern_ssh|scripts/rust-e2e/netconf-services.spec.js	周期和变更推送、订阅修改、过滤、重同步、重复拒绝与断连归档。缺多会话权限与重连时序。
+ci/yang_netconf_mock_server.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_mock_server|scripts/rust-e2e/netconf-services.spec.js	SSH 能力协商、RFC 8525 清单、两个相依模型的下载与编译。缺旧版 YANG Library 回退矩阵。
+ci/yang_netconf_modern_backend_boundaries.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_modern_backend_boundaries|scripts/rust-e2e/netconf-services.spec.js	周期和变更推送、订阅修改、过滤、重同步、重复拒绝与断连归档。缺多会话权限与重连时序。
+ci/yang_netconf_modern_subscriptions.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_modern_subscriptions|scripts/rust-e2e/netconf-services.spec.js	周期和变更推送、订阅修改、过滤、重同步、重复拒绝与断连归档。缺多会话权限与重连时序。
+ci/yang_netconf_multi_window_lifecycle.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_netconf_multi_window_lifecycle	两个服务订阅者、跨配置拒绝、断开一方后继续派发和进程失联。缺窗口销毁时的在途 RPC 取消。
+ci/yang_netconf_notification_backend.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_netconf_notification_backend	505 条通知、2 MiB 截断、500 条上限、已读、删除和动作转发。缺 Electron 窗口路由和摘要批处理。
+ci/yang_netconf_notification_lifecycle.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_notification_lifecycle|scripts/rust-e2e/netconf-services.spec.js	周期和变更推送、订阅修改、过滤、重同步、重复拒绝与断连归档。缺多会话权限与重连时序。
+ci/yang_netconf_rpc_validation.js	covered	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_rpc_validation|scripts/rust-e2e/netconf-services.spec.js|scripts/rust-e2e/shared-views.spec.js	复用共享 Vue RPC 输入校验原断言，另有真实 SSH、消息 ID、命名空间与过滤测试。
+ci/yang_netconf_subscription_capabilities.js	covered	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_subscription_capabilities|scripts/rust-e2e/netconf-services.spec.js|scripts/rust-e2e/shared-views.spec.js	复用 Vue 订阅能力解析原断言，另有 SSH 能力协商、模型清单和编译验证。
+ci/yang_netconf_subscription_safety.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_subscription_safety|scripts/rust-e2e/netconf-services.spec.js	周期和变更推送、订阅修改、过滤、重同步、重复拒绝与断连归档。缺多会话权限与重连时序。
+ci/yang_netconf_subtree_filter.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_subtree_filter|scripts/rust-e2e/netconf-services.spec.js	并行 RPC、消息 ID、命名空间及子树过滤、错误恢复。缺全部取消与计时边界。
+ci/yang_netconf_timeout_defaults.js	partial	rust/main-process/service/tests/ci_yang_service.rs#yang_netconf_timeout_defaults	默认 300 秒、显式 30 秒和 180 秒在重启后保留。缺 Electron 旧配置一次性迁移和超时补偿。
+ci/yang_netconf_worker.js	partial	rust/tools/netnexus-lab/tests/ci_netconf.rs#yang_netconf_worker|scripts/rust-e2e/netconf-services.spec.js	主机指纹和密码错误被拒、保存的配置可重连。缺真实换钥时序和进程故障注入。

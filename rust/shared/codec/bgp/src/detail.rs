@@ -1,8 +1,10 @@
 //! Structured, optional projections of variable-format NLRI. Keep raw bytes
 //! authoritative for re-encoding, keys, and unknown extensions.
 use crate::{
+    afi, mvpn, qp, rd_type, safi,
     special::{hex, ip},
-    Nlri, SrPolicy,
+    unreachability as report, Nlri, SrPolicy, IPV4_BITS, IPV4_LEN, IPV6_BITS, IPV6_LEN, OCTET_BITS,
+    RD_LEN,
 };
 use anyhow::{ensure, Context, Result};
 use netnexus_wire::{number, take, word};
@@ -75,14 +77,14 @@ pub fn distinguisher(data: &mut &[u8]) -> Result<(String, String)> {
     let [a, b, c, d, e, f, g, h] = bytes;
     let local = u16::from_be_bytes([g, h]);
     let raw = format!("raw:{}", hex(&bytes, ""));
-    let rd = match u16::from_be_bytes([a, b]) {
-        0 => format!(
+    let rd = match [a, b] {
+        [0, rd_type::TWO_OCTET_AS] => format!(
             "{}:{}",
             u16::from_be_bytes([c, d]),
             u32::from_be_bytes([e, f, g, h])
         ),
-        1 => format!("{}:{local}", Ipv4Addr::from([c, d, e, f])),
-        2 => format!("{}:{local}", u32::from_be_bytes([c, d, e, f])),
+        [0, rd_type::IPV4] => format!("{}:{local}", Ipv4Addr::from([c, d, e, f])),
+        [0, rd_type::FOUR_OCTET_AS] => format!("{}:{local}", u32::from_be_bytes([c, d, e, f])),
         _ => raw.clone(),
     };
     Ok((rd, raw))
@@ -94,7 +96,7 @@ fn mvpn_addr(data: &mut &[u8], v6: bool) -> Result<String> {
         return Ok("*".into());
     }
     ensure!(
-        bits == if v6 { 128 } else { 32 },
+        bits == if v6 { IPV6_BITS } else { IPV4_BITS },
         "invalid MVPN address length"
     );
     Ok(ip(data, v6)?.to_string())
@@ -104,17 +106,18 @@ impl Mvpn {
     fn decode(mut data: &[u8], v6: bool) -> Result<Self> {
         let [route_type, size] = number(&mut data)?;
         ensure!(
-            data.len() == usize::from(size) && (1..=7).contains(&route_type),
+            data.len() == usize::from(size)
+                && (mvpn::INTRA_AS_I_PMSI_AD..=mvpn::SOURCE_TREE_JOIN).contains(&route_type),
             "invalid MVPN route"
         );
         let mut leaf_route = None;
         let mut leaf_route_key = None;
-        let (rd, rd_raw) = if route_type == 4 {
+        let (rd, rd_raw) = if route_type == mvpn::LEAF_AD {
             let [kind, len] = *data
-                .first_chunk::<2>()
+                .first_chunk::<{ mvpn::HEADER_LEN }>()
                 .context("missing MVPN Leaf A-D key")?;
-            ensure!(kind != 4, "nested MVPN Leaf A-D keys");
-            let key = take(&mut data, 2 + usize::from(len))?;
+            ensure!(kind != mvpn::LEAF_AD, "nested MVPN Leaf A-D keys");
+            let key = take(&mut data, mvpn::HEADER_LEN + usize::from(len))?;
             let inner = Self::decode(key, v6)?;
             let rd = (inner.rd.clone(), inner.rd_raw.clone());
             leaf_route_key = Some(hex(key, ""));
@@ -123,12 +126,18 @@ impl Mvpn {
         } else {
             distinguisher(&mut data)?
         };
-        let source_as = if matches!(route_type, 2 | 6 | 7) {
+        let source_as = if matches!(
+            route_type,
+            mvpn::INTER_AS_I_PMSI_AD | mvpn::SHARED_TREE_JOIN | mvpn::SOURCE_TREE_JOIN
+        ) {
             Some(u32::from_be_bytes(number(&mut data)?))
         } else {
             None
         };
-        let (source_ip, group_ip) = if matches!(route_type, 3 | 5..=7) {
+        let (source_ip, group_ip) = if matches!(
+            route_type,
+            mvpn::S_PMSI_AD | mvpn::SOURCE_ACTIVE_AD..=mvpn::SOURCE_TREE_JOIN
+        ) {
             (
                 Some(mvpn_addr(&mut data, v6)?),
                 Some(mvpn_addr(&mut data, v6)?),
@@ -136,8 +145,11 @@ impl Mvpn {
         } else {
             (None, None)
         };
-        let originating_router_ip = if matches!(route_type, 1 | 3 | 4) {
-            let ipv6 = data.len() == 16;
+        let originating_router_ip = if matches!(
+            route_type,
+            mvpn::INTRA_AS_I_PMSI_AD | mvpn::S_PMSI_AD | mvpn::LEAF_AD
+        ) {
+            let ipv6 = data.len() == IPV6_LEN;
             Some(ip(&mut data, ipv6)?)
         } else {
             None
@@ -158,12 +170,12 @@ impl Mvpn {
 
     fn text(&self) -> String {
         let name = match self.route_type {
-            1 => "INTRA_AS_I_PMSI_AD",
-            2 => "INTER_AS_I_PMSI_AD",
-            3 => "S_PMSI_AD",
-            4 => "LEAF_AD",
-            5 => "SOURCE_ACTIVE_AD",
-            6 => "SHARED_TREE_JOIN",
+            mvpn::INTRA_AS_I_PMSI_AD => "INTRA_AS_I_PMSI_AD",
+            mvpn::INTER_AS_I_PMSI_AD => "INTER_AS_I_PMSI_AD",
+            mvpn::S_PMSI_AD => "S_PMSI_AD",
+            mvpn::LEAF_AD => "LEAF_AD",
+            mvpn::SOURCE_ACTIVE_AD => "SOURCE_ACTIVE_AD",
+            mvpn::SHARED_TREE_JOIN => "SHARED_TREE_JOIN",
             _ => "SOURCE_TREE_JOIN",
         };
         let mut fields = vec![format!("MVPN {name}")];
@@ -186,15 +198,17 @@ impl Mvpn {
     }
 }
 
+const MDT_LEN: usize = RD_LEN + 2 * IPV4_LEN;
+const MDT_BITS: u8 = (MDT_LEN as u8) * u8::BITS as u8;
 impl Mdt {
     fn decode(mut data: &[u8]) -> Result<Self> {
         ensure!(
-            number::<1>(&mut data)? == [128] && data.len() == 16,
+            number::<1>(&mut data)? == [MDT_BITS] && data.len() == MDT_LEN,
             "invalid MDT length"
         );
         let (rd, rd_raw) = distinguisher(&mut data)?;
-        let originating_router_ip = Ipv4Addr::from(number::<4>(&mut data)?);
-        let group_ip = Ipv4Addr::from(number::<4>(&mut data)?);
+        let originating_router_ip = Ipv4Addr::from(number::<IPV4_LEN>(&mut data)?);
+        let group_ip = Ipv4Addr::from(number::<IPV4_LEN>(&mut data)?);
         Ok(Self {
             rd,
             rd_raw,
@@ -207,11 +221,11 @@ impl Mdt {
 fn prefix(data: &mut &[u8], v6: bool) -> Result<(IpAddr, u8)> {
     let [bits] = number(data)?;
     ensure!(
-        bits <= if v6 { 128 } else { 32 },
+        bits <= if v6 { IPV6_BITS } else { IPV4_BITS },
         "prefix exceeds address width"
     );
-    let size = usize::from(bits).div_ceil(8);
-    let mut bytes = [0; 16];
+    let size = usize::from(bits).div_ceil(OCTET_BITS);
+    let mut bytes = [0; IPV6_LEN];
     bytes[..size].copy_from_slice(take(data, size)?);
     Nlri::ip(ip(&mut bytes.as_slice(), v6)?, bits)?
         .prefix
@@ -225,14 +239,16 @@ impl Qp {
         let (mut dqpn, mut dqpn_bits, mut network) = (None, None, None);
         while !data.is_empty() {
             let [kind] = number(&mut data)?;
-            if kind == 2 {
+            if kind == qp::PREFIX {
                 network = Some(prefix(&mut data, v6)?);
             } else {
                 let [bits] = number(&mut data)?;
-                let value = take(&mut data, usize::from(bits).div_ceil(8))?;
-                if kind == 1 {
-                    ensure!(bits <= 24, "DQPN exceeds 24 bits");
-                    let n = value.iter().fold(0u32, |n, &b| (n << 8) | u32::from(b));
+                let value = take(&mut data, usize::from(bits).div_ceil(OCTET_BITS))?;
+                if kind == qp::DQPN {
+                    ensure!(bits <= qp::MAX_DQPN_BITS, "DQPN exceeds 24 bits");
+                    let n = value
+                        .iter()
+                        .fold(0u32, |n, &b| (n << u8::BITS) | u32::from(b));
                     dqpn = Some(n & ((1 << bits) - 1));
                     dqpn_bits = Some(bits);
                 }
@@ -264,20 +280,20 @@ impl Unreachability {
         let mut reporters = vec![];
         while !data.is_empty() {
             let (kind, mut value) = tlv(&mut data)?;
-            if kind != 1 || value.len() < 8 {
+            if kind != report::REPORTER || value.len() < report::REPORTER_LEN {
                 continue;
             }
-            let router_id = Ipv4Addr::from(number::<4>(&mut value)?);
+            let router_id = Ipv4Addr::from(number::<IPV4_LEN>(&mut value)?);
             let asn = u32::from_be_bytes(number(&mut value)?);
             let mut reason = None;
             let mut timestamp = None;
             while !value.is_empty() {
                 let (kind, mut sub) = tlv(&mut value)?;
                 match (kind, sub.len()) {
-                    (1, 2) if reason.is_none() => {
+                    (report::REASON, report::REASON_LEN) if reason.is_none() => {
                         reason = Some(u16::from_be_bytes(number(&mut sub)?))
                     }
-                    (2, 8) if timestamp.is_none() => {
+                    (report::TIMESTAMP, report::TIMESTAMP_LEN) if timestamp.is_none() => {
                         timestamp = Some(u64::from_be_bytes(number(&mut sub)?).to_string())
                     }
                     _ => {}
@@ -300,13 +316,17 @@ impl Unreachability {
 
 impl Nlri {
     pub fn detail(&self) -> Option<NlriDetail> {
-        let v6 = self.family.afi == 2;
+        let v6 = self.family.afi == afi::IPV6;
         Some(match (self.family.afi, self.family.safi) {
-            (1 | 2, 5) => NlriDetail::Mvpn(Mvpn::decode(&self.raw, v6).ok()?),
-            (1, 66) => NlriDetail::Mdt(Mdt::decode(&self.raw).ok()?),
-            (1 | 2, 73) => NlriDetail::SrPolicy(self.sr_policy()?),
-            (1 | 2, 81) => NlriDetail::Unreachability(Unreachability::decode(&self.raw, v6).ok()?),
-            (1 | 2, 241) => NlriDetail::Qp(Qp::decode(&self.raw, v6).ok()?),
+            (afi::IPV4 | afi::IPV6, safi::MVPN) => {
+                NlriDetail::Mvpn(Mvpn::decode(&self.raw, v6).ok()?)
+            }
+            (afi::IPV4, safi::MDT) => NlriDetail::Mdt(Mdt::decode(&self.raw).ok()?),
+            (afi::IPV4 | afi::IPV6, safi::SR_POLICY) => NlriDetail::SrPolicy(self.sr_policy()?),
+            (afi::IPV4 | afi::IPV6, safi::UNREACHABILITY) => {
+                NlriDetail::Unreachability(Unreachability::decode(&self.raw, v6).ok()?)
+            }
+            (afi::IPV4 | afi::IPV6, safi::QP) => NlriDetail::Qp(Qp::decode(&self.raw, v6).ok()?),
             _ => return None,
         })
     }

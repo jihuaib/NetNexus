@@ -1,0 +1,24 @@
+{
+    "EVPN": {
+        "AUTO_DISCOVERY": 1,
+        "MAC_IP": 2,
+        "INCLUSIVE_MULTICAST": 3,
+        "ETHERNET_SEGMENT": 4,
+        "IP_PREFIX": 5,
+        "SELECTIVE_MULTICAST": 6,
+        "MEMBERSHIP_REPORT": 7,
+        "LEAVE_SYNC": 8,
+        "PER_REGION_I_PMSI_AD": 9,
+        "S_PMSI_AD": 10,
+        "LEAF_AD": 11
+    },
+    "MVPN": {
+        "INTRA_AS_I_PMSI_AD": 1,
+        "INTER_AS_I_PMSI_AD": 2,
+        "S_PMSI_AD": 3,
+        "LEAF_AD": 4,
+        "SOURCE_ACTIVE_AD": 5,
+        "SHARED_TREE_JOIN": 6,
+        "SOURCE_TREE_JOIN": 7
+    }
+}

@@ -26,6 +26,12 @@ const BgpRouteAssurance = () => import('../view/bmp/BgpRouteAssurance.vue');
 const BgpRouteLens = () => import('../view/bmp/BgpRouteLens.vue');
 const BmpClientMonitor = () => import('../view/bmp/BmpClientMonitor.vue');
 
+const RpkiMain = () => import('../view/rpki/RpkiMain.vue');
+const RpkiConfig = () => import('../view/rpki/RpkiConfig.vue');
+const RpkiRoaConfig = () => import('../view/rpki/RpkiRoaConfig.vue');
+const RpkiRouterKeyConfig = () => import('../view/rpki/RpkiRouterKeyConfig.vue');
+const RpkiAspaConfig = () => import('../view/rpki/RpkiAspaConfig.vue');
+
 export const bmpMonitors = [
     {
         path: 'bmp-client',
@@ -231,6 +237,40 @@ export const bmpModule = {
         {
             path: 'bgp-loc-rib-statis-report',
             redirect: '/bmp/bmp-config'
+        }
+    ]
+};
+
+export const rpkiModule = {
+    path: '/rpki',
+    name: 'RpkiMain',
+    component: RpkiMain,
+    meta: { keepAlive: true },
+    redirect: '/rpki/rpki-config',
+    children: [
+        {
+            path: 'rpki-config',
+            name: 'RpkiConfig',
+            component: RpkiConfig,
+            meta: { keepAlive: true }
+        },
+        {
+            path: 'rpki-roa-config',
+            name: 'RpkiRoaConfig',
+            component: RpkiRoaConfig,
+            meta: { keepAlive: true }
+        },
+        {
+            path: 'rpki-router-key-config',
+            name: 'RpkiRouterKeyConfig',
+            component: RpkiRouterKeyConfig,
+            meta: { keepAlive: true }
+        },
+        {
+            path: 'rpki-aspa-config',
+            name: 'RpkiAspaConfig',
+            component: RpkiAspaConfig,
+            meta: { keepAlive: true }
         }
     ]
 };

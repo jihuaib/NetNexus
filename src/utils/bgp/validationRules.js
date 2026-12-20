@@ -9,7 +9,10 @@ import {
     BGP_ADDR_FAMILY
 } from '../../const/bgpConst';
 import ipaddr from 'ipaddr.js';
-import { REGEX, validators } from '../validationCommon';
+import { MAX_PORT, REGEX, validators } from '../validationCommon';
+
+const RD_MAX_SHORT_FIELD = 0xffff;
+const RD_MAX_LONG_FIELD = 0xffffffff;
 
 export const isValidMplsLabel = value => {
     if (!REGEX.number.test(`${value}`)) {
@@ -51,7 +54,7 @@ export const isValidRd = value => {
     // part1 是 IPv4 地址
     if (REGEX.ipv4.test(part1)) {
         // nn 必须是 0-65535
-        return num2 >= 0 && num2 <= 65535;
+        return num2 >= 0 && num2 <= RD_MAX_SHORT_FIELD;
     }
 
     // 情况 2: AS:nn (Type 0) 或 AS4:nn (Type 2)
@@ -60,13 +63,13 @@ export const isValidRd = value => {
     const num1 = Number(part1);
 
     // AS2:nn (Type 0) -> AS (0-65535) : nn (0-4294967295)
-    if (num1 >= 0 && num1 <= 65535) {
-        return num2 >= 0 && num2 <= 4294967295;
+    if (num1 >= 0 && num1 <= RD_MAX_SHORT_FIELD) {
+        return num2 >= 0 && num2 <= RD_MAX_LONG_FIELD;
     }
 
     // AS4:nn (Type 2) -> AS (0-4294967295) : nn (0-65535)
-    if (num1 > 65535 && num1 <= 4294967295) {
-        return num2 >= 0 && num2 <= 65535;
+    if (num1 > RD_MAX_SHORT_FIELD && num1 <= RD_MAX_LONG_FIELD) {
+        return num2 >= 0 && num2 <= RD_MAX_SHORT_FIELD;
     }
 
     return false;
@@ -120,7 +123,7 @@ export const createBgpConfigValidationRules = () => {
                         return false;
                     }
                     const port = Number(normalized);
-                    return port >= 1 && port <= 65535;
+                    return port >= 1 && port <= MAX_PORT;
                 },
                 message: '端口范围 1-65535'
             }

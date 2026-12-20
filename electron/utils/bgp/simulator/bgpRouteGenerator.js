@@ -583,7 +583,7 @@ function normalizeMvpnTreeInput(input, addressFamily) {
     }
     if ([2, 6, 7].includes(routeType)) {
         const sourceAs = Number(input.sourceAs);
-        if (input.sourceAs === undefined || !Number.isInteger(sourceAs) || sourceAs < 0 || sourceAs > 0xffffffff)
+        if (input.sourceAs === undefined || !Number.isInteger(sourceAs) || sourceAs < 0 || sourceAs > MAX_ASN)
             throw new Error('MVPN Source AS范围为0~4294967295');
         route.sourceAs = sourceAs;
     }

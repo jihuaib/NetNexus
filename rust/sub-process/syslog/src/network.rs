@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "ci_ipv6.rs"]
+mod ci_ipv6;
+
 use crate::{
     framing::{Decoder, Outcome},
     history::Sink,
@@ -18,6 +22,10 @@ use tokio::{
 };
 use tracing::warn;
 
+const DUAL_STACK_LISTENERS: usize = 2;
+const LISTEN_BACKLOG: i32 = 128;
+const UDP_BUFFER_BYTES: usize = u16::MAX as usize;
+const TCP_READ_BYTES: usize = 8 * 1024;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CLIENTS_PER_LISTENER: usize = 128;
 const RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -38,7 +46,7 @@ fn bind(address: SocketAddr, kind: Type) -> io::Result<Socket> {
 
 fn bind_tcp(address: SocketAddr) -> io::Result<TcpListener> {
     let socket = bind(address, Type::STREAM)?;
-    socket.listen(128)?;
+    socket.listen(LISTEN_BACKLOG)?;
     TcpListener::from_std(socket.into())
 }
 
@@ -100,8 +108,8 @@ impl Sockets {
     pub fn run(self, sink: &Sink) -> Runtime {
         let (shutdown, _) = watch::channel(());
         let mut runtime = Runtime {
-            udp6: self.udp.len() == 2,
-            tcp6: self.tcp.len() == 2,
+            udp6: self.udp.len() == DUAL_STACK_LISTENERS,
+            tcp6: self.tcp.len() == DUAL_STACK_LISTENERS,
             tasks: JoinSet::new(),
             shutdown,
         };
@@ -143,7 +151,7 @@ impl Runtime {
 
 async fn receive_udp(socket: UdpSocket, sink: Sink, mut shutdown: watch::Receiver<()>) {
     // Always receive the full datagram so byteLength survives display truncation.
-    let mut buffer = vec![0; 65535];
+    let mut buffer = vec![0; UDP_BUFFER_BYTES];
     loop {
         tokio::select! {
             biased;
@@ -193,7 +201,7 @@ async fn accept_tcp(listener: TcpListener, sink: Sink, mut shutdown: watch::Rece
 
 async fn read_tcp(mut stream: TcpStream, peer: SocketAddr, sink: Sink, idle: Duration) {
     let mut decoder = Decoder::new(sink.limit);
-    let mut buffer = [0; 8192];
+    let mut buffer = [0; TCP_READ_BYTES];
     loop {
         let bytes = match timeout(idle, stream.read(&mut buffer)).await {
             Ok(Ok(0)) | Err(_) => break,

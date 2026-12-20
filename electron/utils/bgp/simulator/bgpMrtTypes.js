@@ -1,0 +1,17 @@
+// RFC 6396 TABLE_DUMP records and RFC 8050 ADD-PATH subtypes.
+const { BGP_AFI_TYPE: AFI, BGP_SAFI_TYPE: SAFI } = require('../../../const/bgpConst');
+
+const TYPE = { TABLE_DUMP: 12, TABLE_DUMP_V2: 13 };
+const SUBTYPE = {
+    PEER_INDEX_TABLE: 1,
+    RIB_IPV4_UNICAST: 2,
+    RIB_IPV6_UNICAST: 4,
+    RIB_GENERIC: 6,
+    RIB_IPV4_UNICAST_ADDPATH: 8,
+    RIB_IPV6_UNICAST_ADDPATH: 10,
+    RIB_GENERIC_ADDPATH: 12
+};
+const PEER_FLAGS = { IPV6: 0x01, AS4: 0x02 };
+const HEADER_BYTES = 12;
+
+module.exports = { TYPE, SUBTYPE, PEER_FLAGS, HEADER_BYTES, AFI, SAFI };

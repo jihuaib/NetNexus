@@ -21,6 +21,17 @@ use tokio::{
     task::JoinHandle,
 };
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+
+// RIB IDs in both external interfaces are one-based, in this order.
+const RIB_NAMES: &[&str; 5] = &[
+    "pre-adj-rib-in",
+    "adj-rib-in",
+    "as-path",
+    "adj-rib-out",
+    "post-adj-rib-out",
+];
+
 const HOST: &str = "127.0.0.1";
 
 pub struct ExternalAccess(Arc<Mutex<State>>);
@@ -82,7 +93,7 @@ impl Active {
 
     async fn stop(mut self) {
         self.cancel.send_replace(true);
-        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+        if tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut self.task)
             .await
             .is_err()
         {

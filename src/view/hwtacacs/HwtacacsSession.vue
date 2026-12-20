@@ -47,14 +47,13 @@
 </template>
 
 <script setup>
-    import { ref, onActivated, onDeactivated, onUnmounted } from 'vue';
-    import { notify } from '../../utils/notify';
-    import EventBus from '../../utils/eventBus';
+    import { useService } from '../../platform/services';
+    import { ref, onDeactivated, onUnmounted } from 'vue';
+    import { useListenerList } from '../../platform/listenerList';
     import { HWTACACS_EVENT_PAGE_ID, HWTACACS_SUB_EVT_TYPES } from '../../const/hwtacacsConst';
 
     defineOptions({ name: 'HwtacacsSession' });
-    const loading = ref(false);
-    const sessionList = ref([]);
+    const { api } = useService('hwtacacs');
     const drawerOpen = ref(false);
     const selected = ref(null);
     const drawerTitle = ref('');
@@ -84,37 +83,30 @@
         drawerOpen.value = false;
         selected.value = null;
     };
-    const loadList = async () => {
-        loading.value = true;
-        try {
-            const result = await window.hwtacacsApi.getSessionList();
-            if (result.status === 'success') sessionList.value = result.data || [];
-            else notify.error(result.msg || '获取 HWTACACS+ 会话列表失败');
-        } catch (error) {
-            notify.error(`获取 HWTACACS+ 会话列表失败: ${error.message}`);
-        } finally {
-            loading.value = false;
-        }
-    };
     const handleEvent = response => {
         if (response?.status !== 'success' || !response.data) return;
         const event = response.data;
-        if (event.type === HWTACACS_SUB_EVT_TYPES.SESSION_UPDATED) sessionList.value = event.data.sessions || [];
-        else if (event.type === HWTACACS_SUB_EVT_TYPES.SERVER_STATUS && event.data.status === 'stopped') {
+        if (event.type === HWTACACS_SUB_EVT_TYPES.SESSION_UPDATED) {
+            if (event.data.sessions) sessionList.value = event.data.sessions;
+            else return false;
+        } else if (event.type === HWTACACS_SUB_EVT_TYPES.SERVER_STATUS && event.data.status === 'stopped') {
             sessionList.value = [];
             closeDetail();
         }
     };
-    onActivated(async () => {
-        EventBus.on('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.SESSION, handleEvent);
-        await loadList();
-    });
-    const deactivate = () => {
-        EventBus.off('hwtacacs:event', HWTACACS_EVENT_PAGE_ID.SESSION);
-        closeDetail();
-    };
-    onDeactivated(deactivate);
-    onUnmounted(deactivate);
+    const {
+        rows: sessionList,
+        loading,
+        refresh: loadList
+    } = useListenerList(
+        'hwtacacs',
+        HWTACACS_EVENT_PAGE_ID.SESSION,
+        api.getSessionList,
+        handleEvent,
+        '获取会话列表失败'
+    );
+    onDeactivated(closeDetail);
+    onUnmounted(closeDetail);
 </script>
 
 <style scoped>

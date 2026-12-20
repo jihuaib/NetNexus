@@ -20,6 +20,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+const WRITE_QUEUE_CAPACITY: usize = 1;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
@@ -55,6 +56,10 @@ struct Socket {
     status: Mutex<Status>,
 }
 
+fn next_sequence(cursor: &AtomicU64) -> u64 {
+    cursor.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Socket {
     fn change(&self, state: &'static str, message: &str, address: Option<SocketAddr>) {
         let mut status = self.status.lock().unwrap();
@@ -64,7 +69,7 @@ impl Socket {
             // A reconnect may only see the final closed snapshot.
             status.last_error = Some(message.into());
         }
-        status.seq = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        status.seq = next_sequence(&self.cursor);
         let event = match self.protocol {
             Protocol::Tcp => {
                 if let Some(addr) = address {
@@ -88,7 +93,7 @@ impl Socket {
     fn received(&self, bytes: &[u8], source: Option<SocketAddr>) {
         let mut status = self.status.lock().unwrap();
         status.bytes_received += bytes.len() as u64;
-        status.seq = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        status.seq = next_sequence(&self.cursor);
         if !self.events.subscribed() {
             return;
         }
@@ -113,7 +118,7 @@ impl Socket {
     fn sent(&self, length: usize) -> Value {
         let mut status = self.status.lock().unwrap();
         status.bytes_sent += length as u64;
-        status.seq = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        status.seq = next_sequence(&self.cursor);
         json!({"id":status.id,"length":length,"bytesSent":status.bytes_sent})
     }
 }
@@ -136,7 +141,7 @@ impl Connection {
             Protocol::Tcp => ("tcp", "connecting", "正在连接"),
             Protocol::Udp => ("udp", "opening", "正在打开"),
         };
-        let seq = cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        let seq = next_sequence(&cursor);
         let socket = Arc::new(Socket {
             protocol,
             events,
@@ -145,8 +150,8 @@ impl Connection {
                 id: format!("{name}-{seq}"),
                 host: options.host.clone(),
                 port: options.port,
-                timeout: options.timeout.filter(|t| *t > 0).unwrap_or(10000),
-                requested_local_port: options.local_port.unwrap_or(0),
+                timeout: options.connect_timeout_ms(),
+                requested_local_port: options.bind_port(),
                 local_address: None,
                 local_port: None,
                 remote_address: None,
@@ -163,7 +168,7 @@ impl Connection {
         // A local peer may already have failed before the request returns. Always
         // acknowledge the opening state, so later events (including errors) take precedence.
         let initial = json!(*socket.status.lock().unwrap());
-        let (writer, mut rx) = mpsc::channel(1);
+        let (writer, mut rx) = mpsc::channel(WRITE_QUEUE_CAPACITY);
         let (stop, cancel) = oneshot::channel();
         let worker = socket.clone();
         let task = tokio::spawn(async move {

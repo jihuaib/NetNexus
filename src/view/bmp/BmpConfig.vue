@@ -263,8 +263,8 @@
                                     >
                                         <nn-input-number
                                             v-model:value="bmpConfig.pathMarkingTlvType"
-                                            :min="1"
-                                            :max="16383"
+                                            :min="MIN_PATH_MARKING_TLV_TYPE"
+                                            :max="MAX_PATH_MARKING_TLV_TYPE"
                                             :precision="0"
                                             style="width: 100%"
                                             :status="validationErrors.pathMarkingTlvType ? 'error' : ''"
@@ -298,7 +298,7 @@
                                             v-model:value="bmpConfig.sourceInstanceTlvType"
                                             data-testid="bmp-source-instance-tlv-type-input"
                                             :min="0"
-                                            :max="65535"
+                                            :max="MAX_INITIATION_TLV_TYPE"
                                             :precision="0"
                                             style="width: 100%"
                                             :status="validationErrors.sourceInstanceTlvType ? 'error' : ''"
@@ -495,7 +495,8 @@
     import { inject, computed, ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, watch } from 'vue';
     import ipaddr from 'ipaddr.js';
     import { notify } from '../../utils/notify';
-    import { FormValidator } from '../../utils/validationCommon';
+    import bmpLimits from '../../../shared/bmpLimits.json';
+    import { FormValidator, MAX_PORT } from '../../utils/validationCommon';
     import { createBmpConfigValidationRules } from '../../utils/bmp/validationRules';
     import { formatBmpClientLabel } from '../../utils/bmp/bmpClientLabel';
     import {
@@ -529,8 +530,14 @@
     const TCP_MD5_SETTINGS_LISTENER_ID = 'bmp-config-tcp-md5-settings';
     const MAX_TCP_AO_PROFILE_COUNT = 32;
     const MAX_TCP_MD5_PROFILE_COUNT = 32;
-    const DEFAULT_BMP_THREAD_COUNT = 4;
-    const MAX_BMP_THREAD_COUNT = 16;
+    const {
+        DEFAULT_BMP_THREAD_COUNT,
+        MAX_BMP_THREAD_COUNT,
+        MIN_PATH_MARKING_TLV_TYPE,
+        MAX_PATH_MARKING_TLV_TYPE,
+        MAX_INITIATION_TLV_TYPE
+    } = bmpLimits;
+    const MAX_CONNECTION_PART_CHARS = 128;
 
     const labelCol = { style: { width: '100px' } };
     const wrapperCol = { span: 40 };
@@ -820,7 +827,9 @@
 
     const normalizePathMarkingTlvType = (value, draft) => {
         const type = Number(value);
-        return Number.isInteger(type) && type >= 1 && type <= 0x3fff ? type : getDefaultPathMarkingTlvType(draft);
+        return Number.isInteger(type) && type >= MIN_PATH_MARKING_TLV_TYPE && type <= MAX_PATH_MARKING_TLV_TYPE
+            ? type
+            : getDefaultPathMarkingTlvType(draft);
     };
 
     // Initiation messages list
@@ -967,7 +976,9 @@
                 applyTcpAoProfiles([]);
                 return;
             }
-            const result = await settingsApi.loadTcpAoSettings();
+            const result = rustSession
+                ? await settingsApi.loadTcpAoSettings({ readOnly: true })
+                : await settingsApi.loadTcpAoSettings();
             if (result?.status === 'success') {
                 applyTcpAoProfiles(result.data?.profiles);
             } else {
@@ -1000,7 +1011,9 @@
                 applyTcpMd5Profiles([]);
                 return;
             }
-            const result = await settingsApi.loadTcpMd5Settings();
+            const result = rustSession
+                ? await settingsApi.loadTcpMd5Settings({ readOnly: true })
+                : await settingsApi.loadTcpMd5Settings();
             if (result?.status === 'success') {
                 applyTcpMd5Profiles(Array.isArray(result.data) ? result.data : result.data?.profiles);
             } else {
@@ -1231,10 +1244,12 @@
         const [localIp, localPort, remoteIp, remotePort, ...extra] = clientKey.slice('connection:'.length).split('|');
         return (
             extra.length === 0 &&
-            [localIp, localPort, remoteIp, remotePort].every(part => part.length > 0 && part.length <= 128) &&
+            [localIp, localPort, remoteIp, remotePort].every(
+                part => part.length > 0 && part.length <= MAX_CONNECTION_PART_CHARS
+            ) &&
             [localPort, remotePort].every(port => {
                 const value = Number(port);
-                return Number.isInteger(value) && value >= 1 && value <= 65535;
+                return Number.isInteger(value) && value >= 1 && value <= MAX_PORT;
             })
         );
     };

@@ -1,3 +1,4 @@
+import { NO_EVENT_SEQUENCE } from '../transport/events';
 import { TCP_TOOL_EVT_TYPES, UDP_TOOL_EVT_TYPES } from '../const/toolsConst';
 import EventBus from '../utils/eventBus';
 
@@ -5,7 +6,7 @@ const types = { tcp: TCP_TOOL_EVT_TYPES, udp: UDP_TOOL_EVT_TYPES };
 
 export function createSocketTools(request) {
     const current = { tcp: null, udp: null };
-    const cursors = { tcp: -1, udp: -1 };
+    const cursors = { tcp: NO_EVENT_SEQUENCE, udp: NO_EVENT_SEQUENCE };
     const getRuntime = () => request('/tools/sockets');
 
     // HTTP and WS delivery can race, including a greeting or error from a fast peer.
@@ -66,7 +67,7 @@ export function createSocketTools(request) {
     function reset() {
         for (const protocol of Object.keys(types)) {
             current[protocol] = null;
-            cursors[protocol] = -1;
+            cursors[protocol] = NO_EVENT_SEQUENCE;
             EventBus.emit(types[protocol].STATE_CHANGE, null);
         }
     }

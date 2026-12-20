@@ -1,3 +1,5 @@
+import { NO_EVENT_SEQUENCE } from '../transport/events';
+import { isRevisionConflict } from '../transport/session';
 import { shallowRef } from 'vue';
 import EventBus from '../utils/eventBus';
 import { TFTP_SUB_EVT_TYPES } from '../const/tftpConst';
@@ -19,7 +21,7 @@ function revisionedDocument(request, path, conflict) {
             revision = saved.revision;
             return saved;
         } catch (error) {
-            if (error.status === 409 || error.status === 412) EventBus.emit(conflict);
+            if (isRevisionConflict(error)) EventBus.emit(conflict);
             throw error;
         }
     }
@@ -33,7 +35,7 @@ function createServer(request, protocol, statusType) {
     const config = revisionedDocument(request, '/' + protocol + '/config', protocol + ':config-conflict');
     const runtime = shallowRef(null);
     const path = '/' + protocol + '/runtime';
-    let snapshotSeq = -1;
+    let snapshotSeq = NO_EVENT_SEQUENCE;
 
     function apply(state) {
         if (state.seq < snapshotSeq) return;
@@ -51,7 +53,7 @@ function createServer(request, protocol, statusType) {
             apply(state);
             return state;
         } catch (error) {
-            if (error.status === 409 || error.status === 412) {
+            if (isRevisionConflict(error)) {
                 EventBus.emit(protocol + ':config-conflict');
                 apply(await request(path));
             }
@@ -73,14 +75,14 @@ function createServer(request, protocol, statusType) {
             if (frame.data?.status !== 'success') return;
             const payload = frame.data.data;
             if (payload.type === statusType) refresh();
-            else if (payload.stats && frame.seq > (runtime.value?.seq ?? -1)) {
+            else if (payload.stats && frame.seq > (runtime.value?.seq ?? NO_EVENT_SEQUENCE)) {
                 runtime.value = { ...runtime.value, stats: payload.stats, seq: frame.seq };
             }
             EventBus.emit(frame.type, frame.data);
         },
         reset() {
             config.reset();
-            snapshotSeq = -1;
+            snapshotSeq = NO_EVENT_SEQUENCE;
             runtime.value = null;
         }
     };

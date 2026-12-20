@@ -4,6 +4,14 @@ NETCONF / YANG 工作台用于连接支持 NETCONF over SSH 的网络设备，�
 
 这里的“YANG 操作”覆盖模型的发现、下载、导入、解析、依赖检查、编译、源码查看、Schema 浏览和诊断；设备配置的读取与修改由 NETCONF RPC 完成。
 
+## Tauri 桌面版与无界面服务
+
+两个 Rust 入口共用原有工作台。在“NETCONF/YANG”中保存 Profile 并连接设备后，可在“模型列表”中下载设备模型或导入本机文件、目录，再进行编译、浏览 Schema、执行 RPC 或建立订阅。断开最后一个会话后，YANG 进程停止，模型列表和工作区显示为空。重新连接时会恢复已保存的模型和 Schema。关闭编辑器或通知窗口会保留 SSH 会话。
+
+连接设备后，“设置 → 运行时”显示静态链接的 libyang 版本。Rust 使用与 Electron 相同的模型导出器和 IANA 模块，运行时无需另装 Node、yanglint 或动态库。第三方声明可在登录后从 `GET /api/v2/yang/licenses` 读取。构建方式见仓库中的 `rust/shared/yang-native/README.md`。
+
+浏览器或桌面窗口通过文件选择器读取本机文件并提交内容。选择私钥时请使用“选择文件”，服务端不会按输入路径打开文件。浏览器将完整 RPC 响应下载为 XML，桌面版会打开保存对话框。断开设备后仍能保存近期响应，删除 Profile 会让对应下载令牌失效。
+
 ## 已实现能力
 
 - 保存多个 NETCONF 连接 Profile。
@@ -175,7 +183,7 @@ Terminal leaf and leaf-list nodes expose libyang-derived type, enumeration, and 
 
 正式安装包应携带当前平台对应的 libyang/`yanglint` 运行时和 `netnexus-libyang-schema` 元数据及 effective-schema 导出工具。“设置 → 运行时”会展示实际使用的引擎、版本和路径；任一内置程序缺失、损坏或与当前系统架构不兼容时，模型列表中的编译按钮会停用并给出修复提示。元数据解析也依赖原生运行时，不使用 JavaScript 回退解析。
 
-打包运行时按平台和 CPU 架构隔离在应用资源目录的 `libyang/<platform>-<arch>/` 下，包括 `bin/yanglint`、`bin/netnexus-libyang-schema` 和配套的 libyang 内置模块。两个程序均静态链接同一个固定版本的 libyang；Worker 使用 Schema 导出工具一次完成权威编译和结构化 JSON 导出。
+Electron 版打包运行时按平台和 CPU 架构隔离在应用资源目录的 `libyang/<platform>-<arch>/` 下，包括 `bin/yanglint`、`bin/netnexus-libyang-schema` 和配套的 libyang 内置模块。两个程序均静态链接同一个固定版本的 libyang；Worker 使用 Schema 导出工具一次完成权威编译和结构化 JSON 导出。
 
 正常执行 `npm install` 或 `npm ci` 时，安装生命周期会自动确保当前平台和 CPU 架构对应的 bundled libyang 运行时可用。已有运行时通过完整性、版本和构建输入指纹校验时会直接复用，不会重复编译；运行时缺失或构建输入已变化时会自动重新编译，并在完成后再次验证。
 
@@ -302,9 +310,10 @@ RPC 等待回复期间会锁定操作切换和工作区清空，避免重复下�
 ## 安全设计
 
 - 密码和私钥口令不会回传给渲染页面。
-- 勾选“保存凭据”后，Windows/macOS 由 Electron `safeStorage` 加密；Linux 使用自动创建的本地主密钥文件生成 AES-256-GCM 密文，不需要额外服务或手工解锁。
+- Electron 版勾选“保存凭据”后，Windows/macOS 由 Electron `safeStorage` 加密；Linux 使用自动创建的本地主密钥文件生成 AES-256-GCM 密文，不需要额外服务或手工解锁。
 - 未勾选保存凭据时，密码只保留在当前主进程内存中，重启后需要重新输入。
-- 私钥路径可以持久化，私钥文件在 NETCONF Worker 中按需读取；只接受普通文件，拒绝符号链接和超过 1 MiB 的私钥文件。
+- Rust 版将 Profile 和勾选保存的凭据加密写入实例目录的 `netconf-profiles.enc`。请同时保护实例目录和 `credentials.key`。未保存的私钥在重启后需要重新选择。
+- Electron 版私钥路径可以持久化，私钥文件在 NETCONF Worker 中按需读取；只接受普通文件，拒绝符号链接和超过 1 MiB 的私钥文件。
 - 建议固定设备 SSH Host Key 的 `SHA256:` 指纹。更换设备密钥后，应先通过可信渠道核对新指纹，再更新 Profile。
 - 原始 RPC 和所有 XML fragment 会拒绝 `DOCTYPE`/`ENTITY`，并限制消息大小，降低 XML 实体扩展和超大消息风险。
 - 模型下载、导入和编译均在 Worker 中执行；任务带有超时保护，应用退出时会关闭 NETCONF 会话和 Worker。
@@ -317,11 +326,11 @@ RPC 等待回复期间会锁定操作切换和工作区清空，避免重复下�
 | 单个 `get-schema` YANG 内容 | 8 MiB |
 | 原始 RPC XML | 8 MiB |
 | 默认连接超时 | 15 秒 |
-| 默认 RPC 超时 | 30 秒 |
+| 默认 RPC 超时 | 300 秒 |
 
 ## 本地数据
 
-YANG 仓库位于 Electron `userData/yang` 下，主要包含：
+Rust 版使用当前实例数据目录下的 `yang/`，不会读取或迁移 Electron 的模型和凭据。Electron 版使用 `userData/yang`。工作区按 Profile 隔离，主要保存以下内容。
 
 - 按内容哈希保存的 YANG Blob。
 - 模块、工作区和可选设备下载快照的 manifest。
@@ -356,6 +365,14 @@ YANG 仓库位于 Electron `userData/yang` 下，主要包含：
 工作台会保留完整的 error-type、error-tag、error-path、error-message 和原始回复。根据 error-path 检查命名空间和节点路径，根据 error-tag 检查 datastore、锁状态、权限和参数约束。
 
 ## 开发测试
+
+Rust 版可在仓库根目录运行以下检查。最后一条命令在随机回环端口启动临时服务和 SSH 模拟设备，验证认证、模型发现与依赖下载、编译、校验、通知、断开重连及清理，退出后删除临时数据。
+
+```bash
+npm run test:rust
+npm run test:rust-e2e
+python3 scripts/manual/check-rust-yang.py
+```
 
 NETCONF framing、XML、RPC client、模型发现、仓库和 libyang 编译集成都有独立 CI 测试。浏览器 E2E 的设备与 RPC 控制面使用可变状态 mock，但 Schema 必须由测试前构建的真实 bundled libyang helper 生成，不存在手写成功树；测试覆盖连接、发现、下载、编译器状态门控、Schema 树和 RPC 基本流程：
 

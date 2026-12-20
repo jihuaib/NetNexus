@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::net::IpAddr;
 
+const MAX_ROUTE_METRIC: u32 = 999_999;
+
 #[derive(Default)]
 pub(super) struct Interface {
     pub name: String,
@@ -98,7 +100,11 @@ fn family(input: &Value) -> Result<bool, String> {
 fn field<'a>(input: &'a Value, name: &str) -> Result<&'a str, String> {
     match &input[name] {
         Value::Null => Ok(""),
-        Value::String(s) if !s.contains(char::is_control) && s.len() <= 256 => Ok(s.trim()),
+        Value::String(s)
+            if !s.contains(char::is_control) && s.len() <= crate::MAX_INTERFACE_FIELD_BYTES =>
+        {
+            Ok(s.trim())
+        }
         _ => Err(format!("{name} 参数格式无效")),
     }
 }
@@ -175,7 +181,7 @@ pub async fn manage_route(input: Value) -> Result<Value, String> {
     };
     if !metric.is_empty()
         && (!metric.bytes().all(|b| b.is_ascii_digit())
-            || !matches!(metric.parse::<u32>(), Ok(0..=999999)))
+            || !matches!(metric.parse::<u32>(), Ok(0..=MAX_ROUTE_METRIC)))
     {
         return Err("Metric 必须是 0-999999 的整数".into());
     }

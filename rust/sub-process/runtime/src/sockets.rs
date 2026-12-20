@@ -14,12 +14,14 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
+const SOCKET_EVENT_CAPACITY: usize = 128;
+
 pub(super) async fn serve(kind: Kind, generation: u64) {
-    let (tx, rx) = broadcast::channel(128);
+    let (tx, rx) = broadcast::channel(SOCKET_EVENT_CAPACITY);
     let state = Arc::new(SocketTools::with_events(generation, move |owner, frame| {
         let _ = tx.send(json!({"owner":owner.to_string(),"frame":frame}));
     }));
-    netnexus_transport::server::serve(resources(kind, state.clone()), rx).await;
+    super::serve(resources(kind, state.clone()), rx).await;
     state.shutdown().await;
 }
 

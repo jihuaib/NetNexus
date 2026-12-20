@@ -1,7 +1,7 @@
 use crate::{
     history::Record,
-    network::Server,
-    wire::{header, Direction, Error, Request, ACK, DATA, ERROR},
+    network::{Server, DATAGRAM_BUFFER_BYTES},
+    wire::{header, Direction, Error, Request, ACK, DATA, ERROR, HEADER_BYTES, INITIAL_ACK_BLOCK},
 };
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
@@ -10,6 +10,9 @@ use tokio::{
     sync::watch,
     time::{timeout, Instant},
 };
+
+const DALLY_GRACE: Duration = Duration::from_millis(500);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 enum Failure {
     Reject(Error),
@@ -87,10 +90,10 @@ impl Channel {
                 continue;
             }
             if number == block {
-                if op == ACK && size != 4 {
+                if op == ACK && size != HEADER_BYTES {
                     return Err(Failure::Reject(Error::Illegal));
                 }
-                return Ok(size - 4);
+                return Ok(size - HEADER_BYTES);
             }
             if op == DATA && number == block.wrapping_sub(1) {
                 self.send(sent).await?;
@@ -113,7 +116,7 @@ pub async fn serve(
         shutdown,
         wait: Duration::from_secs(request.timeout.unwrap_or(server.config.timeout).into()),
         retries: server.config.retries,
-        incoming: vec![0; 65535],
+        incoming: vec![0; DATAGRAM_BUFFER_BYTES],
     };
     let mut session = Session {
         server,
@@ -162,7 +165,7 @@ pub async fn serve(
             let last = session.record.blocks as u16;
             let channel = &mut session.channel;
             let _ = timeout(
-                channel.wait + Duration::from_millis(500),
+                channel.wait + DALLY_GRACE,
                 channel.receive(&header(ACK, last), DATA, last.wrapping_add(1)),
             )
             .await;
@@ -178,11 +181,16 @@ struct Session {
 }
 
 impl Session {
+    // DATA starts at block one and wraps at the 16-bit wire boundary.
+    fn next_block(&self) -> u16 {
+        (self.record.blocks as u16).wrapping_add(1)
+    }
+
     async fn progress(&mut self, size: usize) {
         self.record.bytes += size as u64;
         self.record.blocks += 1;
         // Bound event frequency independently of the block size and local link speed.
-        if self.last_progress.elapsed() >= Duration::from_millis(100) {
+        if self.last_progress.elapsed() >= PROGRESS_INTERVAL {
             self.server.history.update(&self.record).await;
             self.last_progress = Instant::now();
         }
@@ -209,20 +217,20 @@ impl Session {
         self.record.total_size = size;
         self.server.history.update(&self.record).await;
         if let Some(oack) = request.oack(size) {
-            self.channel.exchange(&oack, ACK, 0).await?;
+            self.channel.exchange(&oack, ACK, INITIAL_ACK_BLOCK).await?;
         }
         let mut reader = BufReader::new(file);
-        let mut packet = vec![0; self.record.block_size + 4];
+        let mut packet = vec![0; HEADER_BYTES + self.record.block_size];
         loop {
-            let block = (self.record.blocks + 1) as u16;
+            let block = self.next_block();
             let len = (size - self.record.bytes).min(self.record.block_size as u64) as usize;
-            packet[..4].copy_from_slice(&header(DATA, block));
+            packet[..HEADER_BYTES].copy_from_slice(&header(DATA, block));
             reader
-                .read_exact(&mut packet[4..4 + len])
+                .read_exact(&mut packet[HEADER_BYTES..HEADER_BYTES + len])
                 .await
                 .map_err(|_| Failure::Reject(Error::Access))?;
             self.channel
-                .exchange(&packet[..4 + len], ACK, block)
+                .exchange(&packet[..HEADER_BYTES + len], ACK, block)
                 .await?;
             self.progress(len).await;
             if len < self.record.block_size {
@@ -241,15 +249,15 @@ impl Session {
         let mut writer = BufWriter::new(&mut upload.file);
         let mut reply = request
             .oack(self.record.total_size)
-            .unwrap_or_else(|| header(ACK, 0).to_vec());
+            .unwrap_or_else(|| header(ACK, INITIAL_ACK_BLOCK).to_vec());
         loop {
-            let block = (self.record.blocks + 1) as u16;
+            let block = self.next_block();
             let len = self.channel.exchange(&reply, DATA, block).await?;
             if len > self.record.block_size {
                 return Err(Failure::Reject(Error::Illegal));
             }
             writer
-                .write_all(&self.channel.incoming[4..4 + len])
+                .write_all(&self.channel.incoming[HEADER_BYTES..HEADER_BYTES + len])
                 .await
                 .map_err(write_error)?;
             self.progress(len).await;

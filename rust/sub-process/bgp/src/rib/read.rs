@@ -1,16 +1,20 @@
 //! Local routes come first, then inbound paths in arrival order. Resolve the
 //! requested slice in each partition before decoding any attributes.
 use super::{
-    record::{Reader, Source},
+    record::{column, Reader, Source, WIRE_COLUMNS},
     selected,
 };
 use crate::{
-    config::num_or,
+    config::{self, num_or},
     route::{Route, Wire},
 };
 use anyhow::Result;
+use netnexus_bgp_codec::safi;
 use rusqlite::{params, params_from_iter, types::Value as Sql, Connection};
 use serde_json::{json, Value};
+
+const DEFAULT_PAGE_SIZE: u32 = 20;
+const MAX_PAGE_SIZE: u32 = 10_000;
 
 pub fn count(db: &Connection, family: u8) -> Result<usize> {
     Ok(db.query_row(
@@ -69,7 +73,7 @@ impl Partition {
             Source::Local => "extra,NULL",
             Source::Received => "NULL,peer",
         };
-        format!("SELECT nlri,flags,attr,{extra},id{}", self.clause)
+        format!("SELECT {WIRE_COLUMNS},{extra},id{}", self.clause)
     }
 
     fn total(
@@ -110,10 +114,11 @@ impl Partition {
 }
 
 pub fn page(db: &Connection, family: u8, args: &[Value]) -> Result<Value> {
-    let page = num_or(args.get(1).unwrap_or(&Value::Null), 1)?.max(1);
-    let size = num_or(args.get(2).unwrap_or(&Value::Null), 20)?.clamp(1, 10000);
+    let [_family, page, size, options] =
+        std::array::from_fn(|i| args.get(i).unwrap_or(&Value::Null));
+    let page = num_or(page, 1)?.max(1);
+    let size = num_or(size, DEFAULT_PAGE_SIZE)?.clamp(1, MAX_PAGE_SIZE);
     let mut offset = u64::from(page - 1) * u64::from(size);
-    let options = args.get(3).unwrap_or(&Value::Null);
     let (group, kind) = selected(options)?;
     let peer = options["peerIp"].as_str();
     let mut total = 0;
@@ -149,7 +154,7 @@ pub fn page(db: &Connection, family: u8, args: &[Value]) -> Result<Value> {
 pub fn local_routes(db: &Connection, family: u8, group: Option<&str>) -> Result<Vec<Wire>> {
     let part = Partition::local(family, group);
     let mut stmt = db.prepare(&format!(
-        "SELECT nlri,flags,attr{} ORDER BY seq",
+        "SELECT {WIRE_COLUMNS}{} ORDER BY seq",
         part.clause
     ))?;
     let mut rows = stmt.query(params_from_iter(&part.args))?;
@@ -166,16 +171,31 @@ pub fn local_routes(db: &Connection, family: u8, group: Option<&str>) -> Result<
 pub(super) fn key(family: u8, route: &Value) -> Result<Option<String>> {
     if route["routeKey"].is_string()
         || route["rawNlri"].is_string()
-        || matches!(family, 1 | 2 | 4 | 5 | 12 | 13 | 16 | 17)
+        || config::is_prefix_family(config::family(family)?)
     {
         return Ok(Some(Route::lookup(family, route)?));
+    }
+    if config::family(family)?.safi == safi::QP {
+        // A QP lookup needs only its prefix and optional DQPN. Encode its
+        // canonical key directly to use the route table's unique index.
+        let input = json!({"ip":route["ip"], "prefix":route["prefix"], "mask":route["mask"], "dqpn":route["dqpn"]});
+        let mut fields = json!({"dqpn":route["dqpn"]});
+        let n = crate::special::generate(
+            config::family(family)?,
+            &input,
+            0,
+            &mut fields,
+            &mut Default::default(),
+            None,
+        )?;
+        return Ok(Some(crate::route::route_key(&n)));
     }
     Ok(None)
 }
 
 fn matches_identity(family: u8, route: &Value, body: &Value) -> Result<bool> {
-    let keys: &[&str] = match family {
-        3 => &[
+    let keys: &[&str] = match config::family(family)?.safi {
+        safi::EVPN => &[
             "routeType",
             "rd",
             "esi",
@@ -186,7 +206,7 @@ fn matches_identity(family: u8, route: &Value, body: &Value) -> Result<bool> {
             "ip",
             "mask",
         ],
-        6 | 7 => &[
+        safi::MVPN => &[
             "rd",
             "routeType",
             "sourceAs",
@@ -195,10 +215,10 @@ fn matches_identity(family: u8, route: &Value, body: &Value) -> Result<bool> {
             "originatingRouterIp",
             "leafRouteKey",
         ],
-        8 | 9 => &["ip", "mask", "dqpn"],
-        18 | 19 => &["distinguisher", "color", "endpoint"],
-        20 => &["rd", "originatingRouterIp", "groupIp"],
-        21 | 22 => &["ip", "mask"],
+        safi::QP => &["ip", "mask", "dqpn"],
+        safi::SR_POLICY => &["distinguisher", "color", "endpoint"],
+        safi::MDT => &["rd", "originatingRouterIp", "groupIp"],
+        safi::UNREACHABILITY => &["ip", "mask"],
         _ => anyhow::bail!("缺少路由标识"),
     };
     Ok(keys.iter().all(|&key| {
@@ -233,7 +253,7 @@ pub(super) fn find(
         while let Some(row) = rows.next()? {
             let body = reader.describe(row)?;
             if key.is_some() || matches_identity(family, route, &body)? {
-                return Ok((row.get(5)?, body));
+                return Ok((row.get(column::ROUTE_ID)?, body));
             }
         }
     }
@@ -243,4 +263,22 @@ pub(super) fn find(
 pub fn detail(db: &Connection, family: u8, route: &Value) -> Result<Value> {
     let key = key(family, route)?;
     Ok(find(db, family, route, route["peerIp"].as_str(), key.as_deref())?.1)
+}
+
+// Keep the paginated view free of dictionary metadata. The references are
+// maintained transactionally by the RIB, including replacement and deletion.
+pub fn detail_with_attributes(db: &Connection, family: u8, route: &Value) -> Result<Value> {
+    let mut body = detail(db, family, route)?;
+    let key = body["routeKey"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("缺少路由标识"))?;
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
+    let (id, refs) = if let Some(peer) = body["peerIp"].as_str() {
+        db.query_row("SELECT a.id,a.refs FROM received r JOIN received_attributes a ON r.attr=a.id WHERE r.peer=? AND r.family=? AND r.id=?",params![peer,family,key],read)?
+    } else {
+        db.query_row(&format!("SELECT a.id,a.refs FROM routes_{family} r JOIN attributes a ON r.attr=a.id WHERE r.id=?"),[key],read)?
+    };
+    body["attrId"] = json!(id.to_string());
+    body["attrRefCount"] = json!(refs);
+    Ok(body)
 }

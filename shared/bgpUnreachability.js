@@ -1,5 +1,9 @@
 const identifiers = require('./bgpRouterIdentifiers.js');
 
+const MAX_ASN = 0xffffffff;
+const MAX_REASON = 0xffff;
+const MAX_TIMESTAMP = 0xffffffffffffffffn;
+
 function assertNoAddPath(config) {
     if (
         Number(config.pathId ?? 0) !== 0 ||
@@ -36,11 +40,11 @@ function normalizeReporters(reporters, { allowLocal = false, local } = {}) {
             const routerId = index === 0 && isBlank(input.routerId) ? local?.routerId : input.routerId;
             const asn = index === 0 && isBlank(input.asn) ? local?.localAs : input.asn;
             if (!placeholder || !isBlank(routerId)) reporter.routerId = identifiers.normalizeRouterId(routerId);
-            if (!placeholder || !isBlank(asn)) reporter.asn = Number(decimal(asn, 1, 0xffffffff, 'ASN'));
-            if (!isBlank(input.reason)) reporter.reason = Number(decimal(input.reason, 0, 0xffff, 'Reason'));
+            if (!placeholder || !isBlank(asn)) reporter.asn = Number(decimal(asn, 1, MAX_ASN, 'ASN'));
+            if (!isBlank(input.reason)) reporter.reason = Number(decimal(input.reason, 0, MAX_REASON, 'Reason'));
             // Decimal strings preserve all 64 bits through IPC, JSON and SQLite.
             if (!isBlank(input.timestamp))
-                reporter.timestamp = decimal(input.timestamp, 0, 0xffffffffffffffffn, 'Timestamp').toString();
+                reporter.timestamp = decimal(input.timestamp, 0, MAX_TIMESTAMP, 'Timestamp').toString();
         } catch (error) {
             throw new Error(`Reporter ${index + 1} ${error.message}`);
         }

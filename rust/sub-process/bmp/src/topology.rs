@@ -2,33 +2,54 @@
 //! peer owners may each have multiple address families and policy stages.
 use crate::{store::id, Emit};
 use anyhow::{Context, Result};
-use netnexus_bgp_codec::AddressFamily;
-use netnexus_bmp_codec::{Peer, Tlv};
+use netnexus_bgp_codec::{afi, rd_type, safi, AddressFamily, RD_LEN};
+use netnexus_bmp_codec::{peer_flags, peer_type, tlv_type, Peer, Tlv, ENTERPRISE_FLAG, GROUP_FLAG};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes
-        .iter()
-        .fold(String::with_capacity(2 * bytes.len()), |mut out, b| {
-            let _ = write!(out, "{b:02x}");
-            out
-        })
+// Stored RIB identifiers also appear in the route and statistics APIs.
+pub(crate) mod rib_type {
+    pub const LOCAL: u8 = 0;
+    pub const PRE_IN: u8 = 1;
+    pub const POST_IN: u8 = 2;
+    pub const PRE_OUT: u8 = 4;
+    pub const POST_OUT: u8 = 5;
 }
 
-pub(crate) fn rd(bytes: &[u8; 8]) -> String {
+pub(crate) mod route_update {
+    pub const DELETE: u8 = 0;
+    pub const UPDATE: u8 = 1;
+    pub const STALE: u8 = 2;
+}
+
+const PEER_UP: u8 = 0;
+pub(crate) const INDEX_MASK: u16 = !GROUP_FLAG;
+
+pub(crate) const HEX_DIGITS_PER_BYTE: usize = 2;
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(
+        String::with_capacity(HEX_DIGITS_PER_BYTE * bytes.len()),
+        |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        },
+    )
+}
+
+pub(crate) fn rd(bytes: &[u8; RD_LEN]) -> String {
     let [a, b, c, d, e, f, g, h] = *bytes;
     let last = u16::from_be_bytes([g, h]);
-    match u16::from_be_bytes([a, b]) {
-        0 => format!(
+    match (a, b) {
+        (0, rd_type::TWO_OCTET_AS) => format!(
             "{}:{}",
             u16::from_be_bytes([c, d]),
             u32::from_be_bytes([e, f, g, h])
         ),
-        1 => format!("{}:{last}", Ipv4Addr::new(c, d, e, f)),
-        2 => format!("{}:{last}", u32::from_be_bytes([c, d, e, f])),
+        (0, rd_type::IPV4) => format!("{}:{last}", Ipv4Addr::new(c, d, e, f)),
+        (0, rd_type::FOUR_OCTET_AS) => format!("{}:{last}", u32::from_be_bytes([c, d, e, f])),
         _ => hex(bytes),
     }
 }
@@ -41,10 +62,75 @@ pub(crate) fn text(tlv: &Tlv) -> String {
 }
 
 pub(crate) fn tlv_info(tlv: &Tlv) -> Value {
-    json!({"type":tlv.kind,"length":tlv.value.len(),"enterprise":tlv.enterprise.is_some(),
-        "enterpriseNumber":tlv.enterprise,"rawIndex":tlv.index.map(|n|n|if tlv.group{32768}else{0}),"index":tlv.index.map(|v|v&32767),
-        "group":tlv.group,"valueHex":hex(&tlv.value),
+    let value = hex(&tlv.value);
+    let (raw_type, raw_value, length) = if let Some(pen) = tlv.enterprise {
+        (
+            tlv.kind | ENTERPRISE_FLAG,
+            format!("{pen:08x}{value}"),
+            tlv.value.len() + size_of::<u32>(),
+        )
+    } else {
+        (tlv.kind, value.clone(), tlv.value.len())
+    };
+    json!({"type":tlv.kind,"rawType":raw_type,"length":length,"enterprise":tlv.enterprise.is_some(),
+        "enterpriseNumber":tlv.enterprise,"rawIndex":tlv.index.map(|n|n|if tlv.group{GROUP_FLAG}else{0}),"index":tlv.index.map(|v|v&INDEX_MASK),
+        "group":tlv.group,"valueHex":value, "rawValueHex":raw_value,
         "valueText":std::str::from_utf8(&tlv.value).ok().filter(|s| !s.chars().any(char::is_control))})
+}
+
+pub(crate) fn counter_value(count: u64) -> Value {
+    const JS_MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    if count > JS_MAX_SAFE_INTEGER {
+        json!(count.to_string())
+    } else {
+        json!(count)
+    }
+}
+
+pub(crate) fn common_fields(tlv: &Tlv, data: &mut Value) {
+    if let Some(seq) = tlv.sequence_number() {
+        data["name"] = json!("Sequence Number");
+        data["decoded"] = json!({"sequenceNumber":counter_value(seq)});
+    } else if let Some((ty, seconds, micros)) = tlv.timestamp() {
+        data["name"] = json!("Timestamp");
+        data["decoded"] = json!({"seconds":seconds,"microseconds":micros});
+        if let Some(kind) = ty {
+            data["decoded"]["timestampType"] = json!(kind);
+        }
+    } else if let Some(flags) = tlv.extended_peer_flags() {
+        data["name"] = json!("Extended Flags");
+        data["decoded"] = json!({"flags":flags,"flagsHex":format!("0x{flags:02x}")});
+    }
+}
+
+pub(crate) fn is_table_name(tlv: &Tlv) -> bool {
+    !tlv.value.is_empty()
+        && tlv.value.len() <= usize::from(u8::MAX)
+        && tlv.value.iter().all(|v| !v.is_ascii_control())
+}
+
+pub(crate) fn peer_vrf(tlv: &Tlv) -> bool {
+    tlv.enterprise.is_none()
+        && tlv.index.is_none()
+        && is_table_name(tlv)
+        && matches!(tlv.kind, tlv_type::PEER_VRF_NAME | tlv_type::VRF_NAME)
+}
+
+pub(crate) fn peer_up_tlvs(items: &[Tlv]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|t| {
+                let mut data = tlv_info(t);
+                if t.index.is_some() {
+                    common_fields(t, &mut data);
+                } else if peer_vrf(t) {
+                    data["name"] = json!("VRF/Table Name");
+                }
+                data
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn tlvs(items: &[Tlv]) -> Value {
@@ -54,8 +140,8 @@ pub(crate) fn tlvs(items: &[Tlv]) -> Value {
 pub(crate) fn key(peer: &Peer) -> String {
     let kind = peer.peer_type;
     let rd = format!("raw:{}", hex(&peer.distinguisher));
-    if kind == 3 {
-        format!("3|{rd}|")
+    if kind == peer_type::LOC_RIB {
+        format!("{kind}|{rd}|")
     } else {
         format!("{kind}|{rd}|{}|{}", peer.address, peer.asn)
     }
@@ -63,7 +149,7 @@ pub(crate) fn key(peer: &Peer) -> String {
 
 pub(crate) fn owner(peer: &Peer, af: AddressFamily) -> String {
     let prefix = key(peer);
-    if peer.peer_type == 3 {
+    if peer.peer_type == peer_type::LOC_RIB {
         format!("{prefix}{}|{}", af.afi, af.safi)
     } else {
         prefix
@@ -71,20 +157,21 @@ pub(crate) fn owner(peer: &Peer, af: AddressFamily) -> String {
 }
 
 pub(crate) fn rib(peer: &Peer) -> u8 {
-    if peer.peer_type == 3 {
-        return 0;
+    if peer.peer_type == peer_type::LOC_RIB {
+        return rib_type::LOCAL;
     }
-    let outgoing = peer.flags & 0x10 != 0;
-    let post = peer.flags & 0x40 != 0;
-    if outgoing {
-        4 + u8::from(post)
-    } else {
-        1 + u8::from(post)
+    let outgoing = peer.flags & peer_flags::ADJ_RIB_OUT != 0;
+    let post = peer.flags & peer_flags::POST_POLICY != 0;
+    match (outgoing, post) {
+        (false, false) => rib_type::PRE_IN,
+        (false, true) => rib_type::POST_IN,
+        (true, false) => rib_type::PRE_OUT,
+        (true, true) => rib_type::POST_OUT,
     }
 }
 
 pub(crate) fn rib_value(rib: u8) -> Value {
-    if rib == 0 {
+    if rib == rib_type::LOCAL {
         json!("loc-rib")
     } else {
         json!(rib)
@@ -94,9 +181,19 @@ pub(crate) fn rib_value(rib: u8) -> Value {
 pub(crate) fn peer_info(peer: &Peer) -> Value {
     let timestamp = peer.timestamp_seconds;
     let micros = peer.timestamp_microseconds;
-    let ms = u64::from(timestamp) * 1000 + u64::from(micros) / 1000;
+    const MILLIS_PER_SECOND: u64 = 1_000;
+    const MICROS_PER_MILLI: u64 = 1_000;
+    let fractional = u64::from(micros) / MICROS_PER_MILLI;
+    // Keep the raw subsecond field for diagnostics. A malformed fraction
+    // must not carry into the timestamp of the following second.
+    let ms = u64::from(timestamp) * MILLIS_PER_SECOND
+        + if fractional < MILLIS_PER_SECOND {
+            fractional
+        } else {
+            0
+        };
     let mut value = json!({"isOnline":true,"peerUpTlvs":[],"peerDownTlvs":[],"vrfTableNames":[]});
-    let prefix = if peer.peer_type == 3 {
+    let prefix = if peer.peer_type == peer_type::LOC_RIB {
         "instance"
     } else {
         "session"
@@ -112,11 +209,11 @@ pub(crate) fn peer_info(peer: &Peer) -> Value {
         ("Timestamp", json!(timestamp)),
         ("TimestampMicroseconds", json!(micros)),
         ("TimestampMs", json!(ms)),
-        ("State", json!(0)),
+        ("State", json!(PEER_UP)),
     ] {
         value[format!("{prefix}{suffix}")] = v;
     }
-    value[if peer.peer_type == 3 {
+    value[if peer.peer_type == peer_type::LOC_RIB {
         "rawInstanceFlags"
     } else {
         "rawSessionFlags"
@@ -174,23 +271,35 @@ pub(crate) fn entity(db: &Connection, client: &Value, owner: &str) -> Result<Val
     let mut ribs = Vec::new();
     let mut active = 0;
     let mut stale = 0;
+    mod column {
+        pub(super) const SCOPE: usize = 0;
+        pub(super) const AFI: usize = 1;
+        pub(super) const SAFI: usize = 2;
+        pub(super) const RIB: usize = 3;
+        pub(super) const ACTIVE: usize = 4;
+        pub(super) const STALE: usize = 5;
+        pub(super) const EPOCH: usize = 6;
+        pub(super) const EOR_EPOCH: usize = 7;
+        pub(super) const STATE: usize = 8;
+        pub(super) const REASON: usize = 9;
+    }
     let mut st = db.prepare_cached(
         "SELECT s.id,s.afi,s.safi,s.rib,s.active,s.stale,e.epoch,e.eor,e.state,e.reason
          FROM scopes s JOIN epochs e ON e.scope=s.id WHERE s.src=? AND s.owner=? ORDER BY s.af,s.rib",
     )?;
     let mut rows = st.query(params![src, owner])?;
     while let Some(row) = rows.next()? {
-        let scope: String = row.get(0)?;
+        let scope: String = row.get(column::SCOPE)?;
         let af = AddressFamily {
-            afi: row.get(1)?,
-            safi: row.get(2)?,
+            afi: row.get(column::AFI)?,
+            safi: row.get(column::SAFI)?,
         };
-        let rib = rib_value(row.get(3)?);
-        let a: u64 = row.get(4)?;
-        let s: u64 = row.get(5)?;
-        active += a;
-        stale += s;
-        let mut info = json!({"afi":af.afi,"safi":af.safi,"addrFamilyType":af.app_id(),"addrFamilyName":match (af.afi,af.safi){(1,7)=>"IPv4 Encap",(2,7)=>"IPv6 Encap",_=>af.name()}});
+        let rib = rib_value(row.get(column::RIB)?);
+        let scope_active: u64 = row.get(column::ACTIVE)?;
+        let scope_stale: u64 = row.get(column::STALE)?;
+        active += scope_active;
+        stale += scope_stale;
+        let mut info = json!({"afi":af.afi,"safi":af.safi,"addrFamilyType":af.app_id(),"addrFamilyName":match (af.afi,af.safi){(afi::IPV4,safi::ENCAP)=>"IPv4 Encap",(afi::IPV6,safi::ENCAP)=>"IPv6 Encap",_=>af.name()}});
         if !families.contains(&info) {
             families.push(info.clone());
             types.push(af.app_id());
@@ -198,10 +307,10 @@ pub(crate) fn entity(db: &Connection, client: &Value, owner: &str) -> Result<Val
         if !ribs.contains(&rib) {
             ribs.push(rib.clone());
         }
-        info["currentEpoch"] = json!(row.get::<_, u64>(6)?);
-        info["eorEpoch"] = json!(row.get::<_, Option<u64>>(7)?);
-        info["scopeState"] = json!(row.get::<_, String>(8)?);
-        info["staleReason"] = json!(row.get::<_, Option<String>>(9)?);
+        info["currentEpoch"] = json!(row.get::<_, u64>(column::EPOCH)?);
+        info["eorEpoch"] = json!(row.get::<_, Option<u64>>(column::EOR_EPOCH)?);
+        info["scopeState"] = json!(row.get::<_, String>(column::STATE)?);
+        info["staleReason"] = json!(row.get::<_, Option<String>>(column::REASON)?);
         if instance {
             result
                 .as_object_mut()
@@ -214,7 +323,7 @@ pub(crate) fn entity(db: &Connection, client: &Value, owner: &str) -> Result<Val
         info.as_object_mut().unwrap().extend(json!({
             "scopeId":scope,"persistentScopeId":scope,"persistentOwnerKey":owner,"ownerKey":owner,
             "persistentSourceId":src,"sourceId":src,"isOnline":online,"connectionState":state,
-            "ribType":rib,"routeSummary":summary(a,s)
+            "ribType":rib,"routeSummary":summary(scope_active,scope_stale)
         }).as_object().unwrap().clone());
         scopes.push(info);
     }
@@ -276,18 +385,13 @@ pub(crate) fn changed(
     kind: u8,
     count: usize,
 ) -> Result<()> {
-    let (owner, af, rib, raw) = db
+    let (owner, af, rib, raw): (String, u8, u8, String) = db
         .prepare_cached(
             "SELECT s.owner,s.af,s.rib,o.data FROM scopes s JOIN owners o USING(src,owner)
          WHERE s.id=? AND s.src=?",
         )?
         .query_row(params![scope, client["sourceId"].as_str()], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u8>(1)?,
-                r.get::<_, u8>(2)?,
-                r.get::<_, String>(3)?,
-            ))
+            r.try_into()
         })?;
     let mut metadata: Value = serde_json::from_str(&raw)?;
     metadata
@@ -317,11 +421,15 @@ pub(crate) fn changed(
         metadata[field] = data[field].clone();
     }
     metadata["addrFamilyType"] = json!(af);
-    data[if rib == 0 { "instance" } else { "session" }] = metadata;
+    data[if rib == rib_type::LOCAL {
+        "instance"
+    } else {
+        "session"
+    }] = metadata;
     event(
         emit,
         client,
-        if rib == 0 {
+        if rib == rib_type::LOCAL {
             "bmp:instanceRouteUpdate"
         } else {
             "bmp:routeUpdate"

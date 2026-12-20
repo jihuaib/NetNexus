@@ -22,6 +22,20 @@ const {
     DEFAULT_HWTACACS_CONFIG
 } = C;
 
+const VERSION = { DEFAULT: 0xc0, PAP_CHAP: 0xc1 };
+const FIRST_REQUEST_SEQUENCE = 1;
+const REQUEST_SEQUENCE_INTERVAL = 2;
+const MAX_SEQUENCE = 255;
+const CONTINUE_ABORT = 0x01;
+const REPLY_NO_ECHO = 0x01;
+const MAX_USERNAME_RETRIES = 3;
+const MAX_PRIVILEGE_LEVEL = 15;
+const MAX_IDLE_TIMEOUT_MS = 0x7fffffff;
+const MAX_PORT = 65535;
+const CHAP_ID_BYTES = 1;
+const CHAP_RESPONSE_BYTES = 16;
+const ARGUMENT = { COMMAND: 'cmd=', COMMAND_ARG: 'cmd-arg=', SERVICE: 'service=', TASK_ID: 'task_id=' };
+
 const MAX_PENDING_AUTHENTICATIONS = 4096;
 const MAX_AUTHENTICATIONS_PER_CONNECTION = 64;
 const MAX_ACCOUNTING_SESSIONS = 10000;
@@ -113,7 +127,7 @@ class HwtacacsWorker {
                 username: safeText(user.username),
                 password: String(user.password ?? ''),
                 enabled: user.enabled !== false,
-                privilegeLevel: Number(user.privilegeLevel ?? 15),
+                privilegeLevel: Number(user.privilegeLevel ?? MAX_PRIVILEGE_LEVEL),
                 permitCommands: asArray(user.permitCommands).map(String),
                 denyCommands: asArray(user.denyCommands).map(String),
                 authorizationArgs: asArray(user.authorizationArgs).map(String)
@@ -124,18 +138,26 @@ class HwtacacsWorker {
 
     validateConfig(config) {
         const minimum = process.env.NODE_ENV === 'test' ? 0 : 1;
-        if (!Number.isInteger(config.port) || config.port < minimum || config.port > 65535)
+        if (!Number.isInteger(config.port) || config.port < minimum || config.port > MAX_PORT)
             throw new Error(`监听端口范围应为 ${minimum}-65535`);
         if (!config.sharedSecret) throw new Error('共享密钥不能为空');
         if (!Number.isInteger(config.maxHistory) || config.maxHistory < 1) throw new Error('最大日志数必须为正整数');
-        if (!Number.isInteger(config.idleTimeoutMs) || config.idleTimeoutMs < 1 || config.idleTimeoutMs > 0x7fffffff)
+        if (
+            !Number.isInteger(config.idleTimeoutMs) ||
+            config.idleTimeoutMs < 1 ||
+            config.idleTimeoutMs > MAX_IDLE_TIMEOUT_MS
+        )
             throw new Error('连接超时必须为 1-2147483647 毫秒的整数');
         config.clients.forEach(client => {
             if (!ipaddr.isValid(client.ipAddress)) throw new Error(`客户端 ${client.name} 的 IP 地址无效`);
         });
         config.users.forEach(user => {
             if (!user.password) throw new Error(`用户 ${user.username} 的密码不能为空`);
-            if (!Number.isInteger(user.privilegeLevel) || user.privilegeLevel < 0 || user.privilegeLevel > 15)
+            if (
+                !Number.isInteger(user.privilegeLevel) ||
+                user.privilegeLevel < 0 ||
+                user.privilegeLevel > MAX_PRIVILEGE_LEVEL
+            )
                 throw new Error(`用户 ${user.username} 的权限等级必须为 0-15 的整数`);
             [...user.permitCommands, ...user.denyCommands].forEach(pattern => {
                 try {
@@ -266,15 +288,15 @@ class HwtacacsWorker {
             return;
         }
         const packet = T.parsePacket(rawPacket, client.secret);
-        if (packet.sequence % 2 === 0) throw new Error('客户端请求的序列号必须为奇数');
-        if (packet.sequence === 255) throw new Error('HWTACACS+ 序列号不能回绕，请重新建立认证会话');
+        if (packet.sequence % REQUEST_SEQUENCE_INTERVAL === 0) throw new Error('客户端请求的序列号必须为奇数');
+        if (packet.sequence === MAX_SEQUENCE) throw new Error('HWTACACS+ 序列号不能回绕，请重新建立认证会话');
         if (socket._hwtacacsSingleConnect === null)
             socket._hwtacacsSingleConnect = Boolean(packet.flags & HWTACACS_FLAGS.SINGLE_CONNECT);
         for (const [key, state] of this.authStates) {
             if (Date.now() - state.lastActivityMs >= this.config.idleTimeoutMs) this.authStates.delete(key);
         }
         if (packet.type !== HWTACACS_PACKET_TYPES.AUTHENTICATION) {
-            if (packet.sequence !== 1 || packet.version !== 0xc0)
+            if (packet.sequence !== FIRST_REQUEST_SEQUENCE || packet.version !== VERSION.DEFAULT)
                 throw new Error('授权和计费请求必须使用版本 0xc0、序列号 1');
             if (this.authStates.has(this.authKey(socket, packet.sessionId)))
                 throw new Error('HWTACACS+ 会话不能在认证期间改变类型');
@@ -290,10 +312,11 @@ class HwtacacsWorker {
 
     handleAuthentication(socket, packet, client) {
         const key = this.authKey(socket, packet.sessionId);
-        if (packet.sequence === 1) {
+        if (packet.sequence === FIRST_REQUEST_SEQUENCE) {
             if (this.authStates.has(key)) throw new Error('HWTACACS+ 认证会话已存在');
             const request = T.parseAuthenticationStart(packet.body);
-            const expectedVersion = request.authenType === HWTACACS_AUTHEN_TYPES.ASCII ? 0xc0 : 0xc1;
+            const expectedVersion =
+                request.authenType === HWTACACS_AUTHEN_TYPES.ASCII ? VERSION.DEFAULT : VERSION.PAP_CHAP;
             if (
                 request.action !== HWTACACS_AUTHEN_ACTIONS.LOGIN ||
                 ![HWTACACS_AUTHEN_TYPES.ASCII, HWTACACS_AUTHEN_TYPES.PAP, HWTACACS_AUTHEN_TYPES.CHAP].includes(
@@ -343,7 +366,7 @@ class HwtacacsWorker {
                 username: request.user,
                 stage: 'start',
                 version: packet.version,
-                expectedSequence: 3,
+                expectedSequence: FIRST_REQUEST_SEQUENCE + REQUEST_SEQUENCE_INTERVAL,
                 lastActivityMs: Date.now(),
                 usernameRetries: 0
             };
@@ -386,10 +409,10 @@ class HwtacacsWorker {
             );
         if (packet.version !== state.version || packet.sequence !== state.expectedSequence)
             throw new Error('HWTACACS+ 认证会话版本或序列号不连续');
-        state.expectedSequence = packet.sequence + 2;
+        state.expectedSequence = packet.sequence + REQUEST_SEQUENCE_INTERVAL;
         state.lastActivityMs = Date.now();
         const request = T.parseAuthenticationContinue(packet.body);
-        if (request.flags & 0x01) {
+        if (request.flags & CONTINUE_ABORT) {
             this.authStates.delete(key);
             return this.sendAuthentication(
                 socket,
@@ -402,7 +425,7 @@ class HwtacacsWorker {
             );
         }
         if (state.stage === 'username') {
-            if (!request.userMessage && ++state.usernameRetries >= 3) {
+            if (!request.userMessage && ++state.usernameRetries >= MAX_USERNAME_RETRIES) {
                 return this.sendAuthentication(
                     socket,
                     packet,
@@ -452,7 +475,7 @@ class HwtacacsWorker {
                 'Password: ',
                 HWTACACS_REQUEST_STATUS.PENDING,
                 '',
-                0x01
+                REPLY_NO_ECHO
             );
         }
         if (state.authenType === HWTACACS_AUTHEN_TYPES.PAP)
@@ -489,10 +512,10 @@ class HwtacacsWorker {
         const user = this.users.get(state.username);
         const data = Buffer.from(state.dataBuffer || []);
         let passed = false;
-        if (user && data.length >= 17) {
-            const identifier = data.subarray(0, 1);
-            const challenge = data.subarray(1, data.length - 16);
-            const response = data.subarray(data.length - 16);
+        if (user && data.length >= CHAP_ID_BYTES + CHAP_RESPONSE_BYTES) {
+            const identifier = data.subarray(0, CHAP_ID_BYTES);
+            const challenge = data.subarray(CHAP_ID_BYTES, data.length - CHAP_RESPONSE_BYTES);
+            const response = data.subarray(data.length - CHAP_RESPONSE_BYTES);
             const expected = crypto
                 .createHash('md5')
                 .update(Buffer.concat([identifier, Buffer.from(user.password), challenge]))
@@ -524,10 +547,10 @@ class HwtacacsWorker {
     }
 
     commandFromArgs(args) {
-        const command = args.find(arg => arg.startsWith('cmd='))?.slice(4) || '';
+        const command = args.find(arg => arg.startsWith(ARGUMENT.COMMAND))?.slice(ARGUMENT.COMMAND.length) || '';
         const commandArgs = args
-            .filter(arg => arg.startsWith('cmd-arg='))
-            .map(arg => arg.slice(8))
+            .filter(arg => arg.startsWith(ARGUMENT.COMMAND_ARG))
+            .map(arg => arg.slice(ARGUMENT.COMMAND_ARG.length))
             .filter(arg => arg !== '<cr>');
         return [command, ...commandArgs].filter(Boolean).join(' ');
     }
@@ -545,7 +568,8 @@ class HwtacacsWorker {
         const request = T.parseAuthorizationRequest(packet.body);
         const user = this.users.get(request.user);
         const command = this.commandFromArgs(request.arguments);
-        const service = request.arguments.find(arg => arg.startsWith('service='))?.slice(8) || '';
+        const service =
+            request.arguments.find(arg => arg.startsWith(ARGUMENT.SERVICE))?.slice(ARGUMENT.SERVICE.length) || '';
         const passed = this.commandAllowed(user, command) && (!user.service || user.service === service);
         const args = passed ? [...(user.authorizationArgs || [])] : [];
         if (passed && !args.some(arg => arg.startsWith('priv-lvl='))) args.push(`priv-lvl=${user.privilegeLevel}`);
@@ -604,9 +628,13 @@ class HwtacacsWorker {
                 clientPort: socket.remotePort,
                 remoteAddress: request.remoteAddress,
                 port: request.port,
-                service: request.arguments.find(arg => arg.startsWith('service='))?.slice(8) || '',
+                service:
+                    request.arguments.find(arg => arg.startsWith(ARGUMENT.SERVICE))?.slice(ARGUMENT.SERVICE.length) ||
+                    '',
                 command: this.commandFromArgs(request.arguments),
-                taskId: request.arguments.find(arg => arg.startsWith('task_id='))?.slice(8) || '',
+                taskId:
+                    request.arguments.find(arg => arg.startsWith(ARGUMENT.TASK_ID))?.slice(ARGUMENT.TASK_ID.length) ||
+                    '',
                 lastStatusText: flagName,
                 lastUpdateAt: now,
                 arguments: request.arguments
@@ -630,7 +658,7 @@ class HwtacacsWorker {
     }
 
     sessionKey(request, packet, socket) {
-        const taskId = request.arguments.find(arg => arg.startsWith('task_id='))?.slice(8);
+        const taskId = request.arguments.find(arg => arg.startsWith(ARGUMENT.TASK_ID))?.slice(ARGUMENT.TASK_ID.length);
         return taskId
             ? `${normalizeAddress(socket.remoteAddress)}:${taskId}`
             : `${normalizeAddress(socket.remoteAddress)}:${request.user}:${request.port || packet.sessionId}`;

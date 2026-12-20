@@ -162,12 +162,14 @@
 
 <script setup>
     import { computed, ref, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue';
+    import { useGrpc } from '../../platform/grpc';
     import { notify } from '../../utils/notify';
-    import { GRPC_SUB_EVT_TYPES, GRPC_EVENT_PAGE_ID } from '../../const/grpcConst';
+    import { GRPC_RESYNC_EVENT, GRPC_SUB_EVT_TYPES, GRPC_EVENT_PAGE_ID } from '../../const/grpcConst';
     import EventBus from '../../utils/eventBus';
     import { formatJson, messageStatusColor, messageStatusText, methodKindColor, methodKindLabel } from './grpcUtils';
 
     defineOptions({ name: 'GrpcMessageLog' });
+    const { grpcApi } = useGrpc();
 
     const loading = ref(false);
     const clearLoading = ref(false);
@@ -209,7 +211,7 @@
     const loadMessageList = async (page = pagination.value.current, pageSize = pagination.value.pageSize) => {
         try {
             loading.value = true;
-            const result = await window.grpcApi.getMessageList({
+            const result = await grpcApi.getMessageList({
                 page,
                 pageSize,
                 role: filters.value.role || '',
@@ -241,7 +243,7 @@
     const clearHistory = async () => {
         try {
             clearLoading.value = true;
-            const result = await window.grpcApi.clearMessageHistory();
+            const result = await grpcApi.clearMessageHistory();
             if (result.status === 'success') {
                 messageList.value = [];
                 pagination.value = { ...pagination.value, current: 1, total: 0 };
@@ -263,7 +265,7 @@
         detailDrawerVisible.value = true;
         detailLoading.value = true;
         try {
-            const result = await window.grpcApi.getMessageDetail(record.id);
+            const result = await grpcApi.getMessageDetail(record.id);
             if (result.status === 'success') {
                 selectedMessage.value = result.data;
             } else {
@@ -317,6 +319,10 @@
             return;
         }
         pageActive = true;
+        EventBus.on(GRPC_RESYNC_EVENT, GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_MESSAGE_LOG, () => {
+            closeDetailDrawer();
+            void loadMessageList();
+        });
         EventBus.on('grpc:event', GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_MESSAGE_LOG, handleGrpcEvent);
         await loadMessageList();
     };
@@ -326,6 +332,7 @@
             return;
         }
         pageActive = false;
+        EventBus.off(GRPC_RESYNC_EVENT, GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_MESSAGE_LOG);
         EventBus.off('grpc:event', GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_MESSAGE_LOG);
     };
 

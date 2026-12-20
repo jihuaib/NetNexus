@@ -5,9 +5,10 @@ export function createRoutingApi(request, protocol) {
     const api = {};
     function document(name) {
         const path = name === protocol + 'Config' ? root + '/config' : root + '/config/' + name;
-        api['load' + name] = async () => {
+        api['load' + name] = async options => {
             const { config, revision } = await request(path);
-            revisions.set(name, revision);
+            // Reading profile choices or usage never updates an open editor's revision.
+            if (!options?.readOnly) revisions.set(name, revision);
             return config;
         };
         api['save' + name] = async config => {
@@ -15,7 +16,10 @@ export function createRoutingApi(request, protocol) {
             const result = await request(path, 'PUT', config, { 'If-Match': String(revisions.get(name)) });
             revisions.set(name, result.revision);
             // Return only redacted credentials to the settings view.
-            if (name === 'TcpAoSettings' || name === 'TcpMd5Settings') return api['load' + name]();
+            if (name === 'TcpAoSettings' || name === 'TcpMd5Settings') {
+                const saved = await api['load' + name]();
+                return result.runtimeReload ? { ...saved, runtimeReload: result.runtimeReload } : saved;
+            }
             return config;
         };
     }

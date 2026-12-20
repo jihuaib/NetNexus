@@ -250,7 +250,7 @@
         const { platform } = snapshot.value.runtime;
         const result = [...COMMON_COLUMNS];
         if (platform === 'win32') result.push(PRIVATE_MEMORY_COLUMN);
-        else if (!session || platform === 'darwin') result.push(WAKEUPS_COLUMN);
+        else result.push(WAKEUPS_COLUMN);
         result.push(CREATED_AT_COLUMN);
         return result;
     });

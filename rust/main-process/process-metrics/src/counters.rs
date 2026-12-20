@@ -11,7 +11,8 @@ pub fn augment(pid: u32, counters: &mut Counters) {
     unsafe {
         let mut usage = MaybeUninit::<libc::rusage_info_v2>::uninit();
         if libc::proc_pid_rusage(pid as _, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) == 0 {
-            counters.wakeups = Some(usage.assume_init().ri_pkg_idle_wkups);
+            // Chromium reports all interrupt wakeups, including those that did not wake the CPU package.
+            counters.wakeups = Some(usage.assume_init().ri_interrupt_wkups);
         }
         if pid == std::process::id() {
             let mut host = MaybeUninit::<libc::rusage>::uninit();
@@ -27,16 +28,21 @@ pub fn augment(pid: u32, counters: &mut Counters) {
 #[cfg(target_os = "linux")]
 pub fn augment(pid: u32, counters: &mut Counters) {
     if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
-        let peak = status.lines().find_map(|line| {
-            line.strip_prefix("VmHWM:")?
-                .split_whitespace()
-                .next()?
-                .parse::<u64>()
-                .ok()
-        });
-        if let Some(kib) = peak {
-            counters.peak = counters.peak.max(kib.saturating_mul(1024));
+        const KIB_BYTES: u64 = 1024;
+        let field = |prefix: &str| {
+            status.lines().find_map(|line| {
+                line.strip_prefix(prefix)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+        };
+        if let Some(kib) = field("VmHWM:") {
+            counters.peak = counters.peak.max(kib.saturating_mul(KIB_BYTES));
         }
+        // Chromium's Linux GetIdleWakeupsPerSecond uses voluntary context switches.
+        counters.wakeups = field("voluntary_ctxt_switches:");
     }
 }
 

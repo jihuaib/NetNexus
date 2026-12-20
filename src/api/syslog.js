@@ -1,3 +1,5 @@
+import { NO_EVENT_SEQUENCE } from '../transport/events';
+import { isRevisionConflict } from '../transport/session';
 import { shallowRef } from 'vue';
 import { SYSLOG_SUB_EVT_TYPES as types } from '../const/syslogConst';
 import EventBus from '../utils/eventBus';
@@ -8,11 +10,11 @@ const success = data => ({ status: 'success', data });
 export function createSyslog(request) {
     const runtime = shallowRef(null);
     let revision;
-    let snapshotSeq = -1;
+    let snapshotSeq = NO_EVENT_SEQUENCE;
 
     function reset(state = null) {
         revision = undefined;
-        snapshotSeq = state?.seq ?? -1;
+        snapshotSeq = state?.seq ?? NO_EVENT_SEQUENCE;
         runtime.value = state;
     }
 
@@ -53,7 +55,7 @@ export function createSyslog(request) {
         try {
             return await request(path, 'PUT', body, headers);
         } catch (error) {
-            if (error.status === 409 || error.status === 412) {
+            if (isRevisionConflict(error)) {
                 EventBus.emit('syslog:config-conflict');
             }
             throw error;
@@ -63,7 +65,9 @@ export function createSyslog(request) {
     async function setRunning(running) {
         const state = await change('/syslog/runtime', { running, revision });
         applySnapshot(state);
-        return success(state.stats);
+        const response = success(state.stats);
+        if (!running) response.msg = 'Syslog服务器已停止';
+        return response;
     }
 
     const api = {

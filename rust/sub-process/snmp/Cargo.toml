@@ -1,0 +1,22 @@
+[package]
+name = "netnexus-snmp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+async-snmp.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+mib-rs = "0.10"
+netnexus-snmp-codec.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = "0.6"
+subtle = "2"
+tokio = { version = "1", features = ["net", "rt", "sync", "time", "macros"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -20,7 +20,12 @@ use tokio::{
 };
 
 const MAX_SESSIONS: usize = 128;
+const CLOSED_CHANNEL_CAPACITY: usize = 1;
+const SESSION_EVENT_CAPACITY: usize = 16;
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(5);
 const RECONNECT_GRACE: Duration = Duration::from_secs(60);
+/// Renew the operator lease three times per reconnect window.
+pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(RECONNECT_GRACE.as_secs() / 3);
 
 // Reserve a separate range for each worker lifetime. The boundary also identifies
 // the empty snapshot after a crash, so old connection IDs cannot reach a new socket.
@@ -82,7 +87,7 @@ impl Registry {
             return Err("网络工具会话过多".into());
         }
         let session = self.sessions.entry(owner).or_insert_with(|| Session {
-            events: broadcast::channel(16).0,
+            events: broadcast::channel(SESSION_EVENT_CAPACITY).0,
             last_active: Instant::now(),
             tcp: None,
             udp: None,
@@ -125,7 +130,7 @@ impl SocketTools {
         let cursor = sequence.clone();
         let cleanup = tokio::spawn(async move {
             loop {
-                sleep(Duration::from_secs(5)).await;
+                sleep(CLEANUP_INTERVAL).await;
                 sessions.lock().unwrap().sessions.retain(|_, session| {
                     if session.events.receiver_count() > 0 {
                         session.last_active = Instant::now();
@@ -158,7 +163,7 @@ impl SocketTools {
     pub fn subscribe(&self, owner: u128) -> broadcast::Receiver<Value> {
         match self.registry.lock().unwrap().session(owner) {
             Ok(session) => session.events.subscribe(),
-            Err(_) => broadcast::channel(1).1,
+            Err(_) => broadcast::channel(CLOSED_CHANNEL_CAPACITY).1,
         }
     }
 

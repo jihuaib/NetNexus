@@ -4,6 +4,10 @@
  * Parses ARP (Address Resolution Protocol) packets from raw buffers and returns structured data.
  * Based on RFC 826.
  */
+const { U16_BYTES, ETH_MAC_LEN, IPV4_BYTES, IPV6_BYTES } = require('./wireFields');
+const { ETH_TYPE } = require('./ethernetPacketParser');
+const ARP_FIXED_LEN = 8;
+const ARP_ENDPOINTS = 2;
 
 const ARP_HEADER_LEN = 28; // Standard Ethernet ARP packet length
 
@@ -22,8 +26,8 @@ const ARP_HARDWARE_TYPE = {
 
 // ARP Protocol Types (same as Ethernet types)
 const ARP_PROTOCOL_TYPE = {
-    IPV4: 0x0800,
-    IPV6: 0x86dd
+    IPV4: ETH_TYPE.IPV4,
+    IPV6: ETH_TYPE.IPV6
 };
 
 // ARP Operations
@@ -98,7 +102,7 @@ function getOperationName(operation) {
  * @returns {string} Formatted MAC address
  */
 function formatMacAddress(buffer) {
-    if (buffer.length !== 6) {
+    if (buffer.length !== ETH_MAC_LEN) {
         return buffer.toString('hex').toUpperCase();
     }
     return Array.from(buffer)
@@ -113,7 +117,7 @@ function formatMacAddress(buffer) {
  * @returns {string} Formatted IP address
  */
 function formatIPv4Address(buffer) {
-    if (buffer.length !== 4) {
+    if (buffer.length !== IPV4_BYTES) {
         return buffer.toString('hex').toUpperCase();
     }
     return Array.from(buffer)
@@ -129,12 +133,12 @@ function formatIPv4Address(buffer) {
  * @returns {string} Formatted protocol address
  */
 function formatProtocolAddress(buffer, protocolType, protocolLength) {
-    if (protocolType === ARP_PROTOCOL_TYPE.IPV4 && protocolLength === 4) {
+    if (protocolType === ARP_PROTOCOL_TYPE.IPV4 && protocolLength === IPV4_BYTES) {
         return formatIPv4Address(buffer);
-    } else if (protocolType === ARP_PROTOCOL_TYPE.IPV6 && protocolLength === 16) {
+    } else if (protocolType === ARP_PROTOCOL_TYPE.IPV6 && protocolLength === IPV6_BYTES) {
         // Format IPv6 address
         const groups = [];
-        for (let i = 0; i < 16; i += 2) {
+        for (let i = 0; i < IPV6_BYTES; i += U16_BYTES) {
             groups.push(buffer.readUInt16BE(i).toString(16).padStart(4, '0'));
         }
         return groups.join(':');
@@ -154,7 +158,7 @@ function formatProtocolAddress(buffer, protocolType, protocolLength) {
 function parseArpPacket(buffer, tree, offset = 0) {
     try {
         // Check if buffer is valid
-        if (!Buffer.isBuffer(buffer) || buffer.length < offset + 8) {
+        if (!Buffer.isBuffer(buffer) || buffer.length < offset + ARP_FIXED_LEN) {
             return {
                 valid: false,
                 error: 'Invalid buffer or buffer too small for ARP header'
@@ -178,11 +182,11 @@ function parseArpPacket(buffer, tree, offset = 0) {
         const hardwareTypeNode = {
             name: 'Hardware Type',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `${hardwareType} (${getHardwareTypeName(hardwareType)})`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(hardwareTypeNode);
 
         // Parse Protocol Type
@@ -190,11 +194,11 @@ function parseArpPacket(buffer, tree, offset = 0) {
         const protocolTypeNode = {
             name: 'Protocol Type',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `0x${protocolType.toString(16).padStart(4, '0')} (${getProtocolTypeName(protocolType)})`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(protocolTypeNode);
 
         // Parse Hardware Address Length
@@ -222,7 +226,7 @@ function parseArpPacket(buffer, tree, offset = 0) {
         headerNode.children.push(protocolLengthNode);
 
         // Calculate total header length
-        const totalHeaderLength = 8 + hardwareLength * 2 + protocolLength * 2;
+        const totalHeaderLength = ARP_FIXED_LEN + ARP_ENDPOINTS * (hardwareLength + protocolLength);
 
         // Check if buffer has enough data for the complete ARP packet
         if (buffer.length < offset + totalHeaderLength) {
@@ -240,11 +244,11 @@ function parseArpPacket(buffer, tree, offset = 0) {
         const operationNode = {
             name: 'Operation',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `${operation} (${getOperationName(operation)})`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(operationNode);
 
         // Parse Sender Hardware Address

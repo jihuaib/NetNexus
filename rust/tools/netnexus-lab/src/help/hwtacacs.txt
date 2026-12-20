@@ -1,0 +1,7 @@
+Usage: npm run mock:hwtacacs -- [options]
+  --host <ip>          server address (default 127.0.0.1)
+  --port <port>        TCP port (default 49)
+  --secret <secret>    shared secret (default testing123)
+  --username <name>    login user (default demo)
+  --password <value>   login password (default demo)
+  --command <command>  command to authorize (default "display version")

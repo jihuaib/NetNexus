@@ -1,12 +1,22 @@
 //! One writer per BMP Route Monitoring frame. Its statement handles and
 //! dictionary IDs never outlive the transaction that allocated them.
-use crate::{routes, topology};
+use crate::{
+    routes::{self, route_flags},
+    topology,
+};
 use anyhow::{Context as _, Result};
 use netnexus_bgp_codec::{AddressFamily, Attributes, BgpUpdate, Context, Nlri};
-use netnexus_bmp_codec::Tlv;
+use netnexus_bmp_codec::{Tlv, COMMON_TLV_INDEX};
 use netnexus_route_storage::{encode, Dictionary, Interner};
 use rusqlite::{params, CachedStatement, Connection};
 use serde_json::Value;
+
+const PROJECTION_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+// Estimate the fixed JSON fields and the decimal representation of each label.
+const ROUTE_OVERHEAD_BYTES: usize = 512;
+const OPAQUE_ROUTE_OVERHEAD_BYTES: usize = 96;
+const TOUCH_PARAMETERS: usize = 8;
+const LABEL_TEXT_BYTES: usize = 11;
 
 #[derive(Clone)]
 pub(crate) struct Scope {
@@ -19,7 +29,7 @@ impl Scope {
     pub fn load(db: &Connection, id: String) -> Result<Self> {
         let (seq, generation) = db
             .prepare_cached("SELECT seq,generation FROM scopes WHERE id=?")?
-            .query_row([&id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            .query_row([&id], |r| r.try_into())?;
         Ok(Self {
             id,
             seq,
@@ -42,6 +52,9 @@ pub(crate) struct Writer<'a> {
     attrs: Interner<'a>,
     meta: Interner<'a, Value>,
     pending: Option<([i64; 3], usize)>,
+    // One writer per BMP frame. Indexed TLVs count announcements across
+    // UPDATEs, regardless of BGP Message TLV boundaries.
+    nlri_index: usize,
     remaining: usize,
     replay: bool,
 }
@@ -62,7 +75,8 @@ impl<'a> Writer<'a> {
             attrs: Interner::new(db, Dictionary::Attributes)?,
             meta: Interner::new(db, Dictionary::Annotations)?,
             pending: None,
-            remaining: 64 * 1024 * 1024,
+            nlri_index: 0,
+            remaining: PROJECTION_BUDGET_BYTES,
             replay: false,
         })
     }
@@ -106,8 +120,9 @@ impl<'a> Writer<'a> {
         mut resolve: impl FnMut(AddressFamily, usize) -> Result<Scope>,
     ) -> Result<()> {
         let seen = chrono::Utc::now().timestamp_millis();
-        let indexed = tlvs.iter().any(|t| t.group || t.index.unwrap_or(0) != 0);
-        let mut index = 0;
+        let indexed = tlvs
+            .iter()
+            .any(|t| t.group || t.index.is_some_and(|index| index != COMMON_TLV_INDEX));
         let mut common = None;
         for group in update.announced.chunk_by(|a, b| a.family == b.family) {
             let family = group[0].family;
@@ -121,11 +136,11 @@ impl<'a> Writer<'a> {
             };
             let negotiated = context.add_path.contains(&family);
             for n in group {
-                index += 1;
+                self.nlri_index += 1;
                 let annotation = match common {
                     Some(entry) if !indexed => entry,
                     _ => {
-                        let entry = self.annotations(tlvs, index, marking)?;
+                        let entry = self.annotations(tlvs, self.nlri_index, marking)?;
                         common = Some(entry);
                         entry
                     }
@@ -154,7 +169,15 @@ impl<'a> Writer<'a> {
     ) -> Result<()> {
         let key = routes::key(n);
         let nlri = encode(n)?;
-        let flags = u8::from(n.path_id.is_some()) | (u8::from(inferred) << 1);
+        let flags = (if n.path_id.is_some() {
+            route_flags::ADD_PATH
+        } else {
+            0
+        }) | (if inferred {
+            route_flags::INFERRED_ADD_PATH
+        } else {
+            0
+        });
         let (prefix, ip, mask, rd, bytes) = if let Some((ip, bits)) = n.prefix {
             let ip = ip.to_string();
             let prefix = format!("{ip}/{bits}");
@@ -162,7 +185,12 @@ impl<'a> Writer<'a> {
                 n.rd.as_ref()
                     .map(topology::rd)
                     .unwrap_or_else(|| "0:0".into());
-            let bytes = 512 + key.len() + prefix.len() + ip.len() + rd.len() + n.labels.len() * 11;
+            let bytes = ROUTE_OVERHEAD_BYTES
+                + key.len()
+                + prefix.len()
+                + ip.len()
+                + rd.len()
+                + n.labels.len() * LABEL_TEXT_BYTES;
             (prefix, Some(ip), Some(u64::from(bits)), rd, bytes)
         } else {
             let fields = routes::opaque_fields(n);
@@ -174,7 +202,7 @@ impl<'a> Writer<'a> {
                 fields["ip"].as_str().map(str::to_owned),
                 fields["mask"].as_u64(),
                 fields["rd"].as_str().unwrap_or("0:0").to_owned(),
-                fields.to_string().len() + 96,
+                fields.to_string().len() + OPAQUE_ROUTE_OVERHEAD_BYTES,
             )
         };
         // Keep bounding the expanded data of a whole frame, even for values
@@ -199,7 +227,7 @@ impl<'a> Writer<'a> {
         ];
         // A refresh typically replays an entire run of identical routes.
         // Compare all stored payload fields before taking the timestamp-only path.
-        if self.replay && self.touch.execute(&args[..8])? != 0 {
+        if self.replay && self.touch.execute(&args[..TOUCH_PARAMETERS])? != 0 {
             return Ok(());
         }
         if self.insert.execute(args)? != 0 {
@@ -209,7 +237,7 @@ impl<'a> Writer<'a> {
                 self.flush()?;
             }
             self.pending.get_or_insert((ids, 0)).1 += 1;
-        } else if !self.replay && self.touch.execute(&args[..8])? != 0 {
+        } else if !self.replay && self.touch.execute(&args[..TOUCH_PARAMETERS])? != 0 {
             self.replay = true;
         } else {
             self.replay = false;

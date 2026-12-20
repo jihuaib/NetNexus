@@ -1,3 +1,7 @@
+const MAX_COMMUNITY = 0xffffffff;
+const COMMUNITY_FIELD_BITS = 16;
+const COMMUNITY_FIELD_MASK = 0xffff;
+
 // Keep ordered attributes (label stacks, AS paths, Prefix-SID structures)
 // ordered. Only COMMUNITIES has set semantics. BMP DTOs carry communities as
 // a space-separated string; legacy adapters also use arrays or parser objects.
@@ -17,8 +21,8 @@ function communityValue(value) {
         if (value.formatted !== undefined) return String(value.formatted);
         return communityValue(value.value);
     }
-    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff) {
-        return `${value >>> 16}:${value & 0xffff}`;
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_COMMUNITY) {
+        return `${value >>> COMMUNITY_FIELD_BITS}:${value & COMMUNITY_FIELD_MASK}`;
     }
     return String(value ?? '').trim();
 }

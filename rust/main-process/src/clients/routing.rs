@@ -1,6 +1,6 @@
 //! Per-protocol ownership. Reads share a lease, while start/stop drains all
 //! in-flight requests before handing the settings files to their next owner.
-use super::{Worker, Workers};
+use super::{Worker, Workers, TRANSITION_LIMIT};
 use axum::http::Method;
 use netnexus_contracts::{process::ROUTING_RUNTIME, Kind};
 use netnexus_core::{Protocol, Routing, RoutingRevisions};
@@ -11,13 +11,11 @@ use netnexus_protocol_http::{
     Reply,
 };
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{
     sync::{OwnedRwLockReadGuard, RwLock, RwLockWriteGuard},
     time::timeout,
 };
-
-const TRANSITION_LIMIT: Duration = Duration::from_secs(30);
 
 // True only after the listener has successfully bound and until it is reaped.
 pub(super) type Owner = Arc<RwLock<bool>>;
@@ -78,8 +76,19 @@ impl Workers {
             .await
             .map_err(|_| bad(format!("{} 仍在处理请求，请稍后重试", worker.kind.label())))?;
         if *live && worker.pid().is_none() {
+            // An authenticated collector reports a terminal error only after
+            // draining. Its configuration was immutable, and profiles stayed
+            // on the host, so current editors can safely fix and restart it.
+            if protocol == Protocol::Bmp && local.bmp_stopped_with_error() {
+                *live = false;
+                return Ok(live);
+            }
             // A crashed child cannot return its latest document versions.
             // Fence stale editors without starting a replacement.
+            tracing::warn!(
+                protocol = worker.kind.name(),
+                "协议进程已丢失，正在重置配置版本"
+            );
             worker.invalidate(local, protocol).await?;
             *live = false;
         }
@@ -119,6 +128,12 @@ impl Workers {
                     Ok(None) => (),
                     Ok(Some(updated)) => local.restore_revisions(protocol, updated).await?,
                     Err(error) => {
+                        tracing::error!(
+                            protocol = worker.kind.name(),
+                            running = change.running,
+                            revision = change.revision,
+                            "路由协议启停失败，正在回收子进程"
+                        );
                         worker.close().await;
                         if *live {
                             worker.invalidate(&local, protocol).await?;
@@ -129,6 +144,12 @@ impl Workers {
                     }
                 }
                 *live = change.running;
+                tracing::info!(
+                    protocol = worker.kind.name(),
+                    running = *live,
+                    revision = change.revision,
+                    "路由协议运行状态已变更"
+                );
             }
             ok(json!({"running":*live,"revision":change.revision}))
         })

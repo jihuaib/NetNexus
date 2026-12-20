@@ -3,6 +3,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+const EPHEMERAL_PORT: u16 = 0;
+const MAX_HOST_BYTES: usize = 255;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 10_000;
+const MAX_CONNECT_TIMEOUT_MS: u64 = 600_000;
+const INVALID_PORT: &str = "端口范围为 1 ~ 65535";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
@@ -13,14 +19,24 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn bind_port(&self) -> u16 {
+        self.local_port.unwrap_or(EPHEMERAL_PORT)
+    }
+
+    pub fn connect_timeout_ms(&self) -> u64 {
+        self.timeout
+            .filter(|&t| t > 0)
+            .unwrap_or(DEFAULT_CONNECT_TIMEOUT_MS)
+    }
+
     pub fn parse(input: Value) -> Result<Self, String> {
         let mut options: Self = serde_json::from_value(input).map_err(|_| "地址或端口参数无效")?;
         options.host = host(&options.host)?;
-        if options.port == 0 {
-            return Err("端口范围为 1 ~ 65535".into());
+        if options.port == EPHEMERAL_PORT {
+            return Err(INVALID_PORT.into());
         }
-        if options.timeout.is_some_and(|t| t > 600_000) {
-            return Err("超时时间不能超过 600000 毫秒".into());
+        if options.timeout.is_some_and(|t| t > MAX_CONNECT_TIMEOUT_MS) {
+            return Err(format!("超时时间不能超过 {MAX_CONNECT_TIMEOUT_MS} 毫秒"));
         }
         Ok(options)
     }
@@ -28,7 +44,7 @@ impl Options {
 
 fn host(value: &str) -> Result<String, String> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 255 || value.contains('\0') {
+    if value.is_empty() || value.len() > MAX_HOST_BYTES || value.contains('\0') {
         return Err("请输入有效的目标地址".into());
     }
     Ok(value.to_owned())
@@ -77,8 +93,9 @@ impl Write {
             Some(
                 input["port"]
                     .as_u64()
-                    .filter(|p| (1..=65535).contains(p))
-                    .ok_or("端口范围为 1 ~ 65535")? as u16,
+                    .and_then(|port| u16::try_from(port).ok())
+                    .filter(|&port| port != EPHEMERAL_PORT)
+                    .ok_or(INVALID_PORT)?,
             )
         };
         Ok(Self {

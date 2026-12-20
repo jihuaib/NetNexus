@@ -242,6 +242,7 @@
 </template>
 
 <script setup>
+    import { useSnmp } from '../../platform/snmp';
     import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
     import { MIB_COMPILE_PROGRESS_EVENT, SNMP_EVENT_PAGE_ID } from '../../const/snmpConst';
     import {
@@ -258,6 +259,8 @@
     import EventBus from '../../utils/eventBus';
     import { notify } from '../../utils/notify';
     import { useSnmpRuntime } from './useSnmpRuntime';
+
+    const { snmpApi, mibRevision } = useSnmp();
 
     defineOptions({ name: 'SnmpMibCompiler' });
 
@@ -404,6 +407,7 @@
     const snmpRuntime = useSnmpRuntime();
     const runtimeReady = computed(() => snmpRuntime.ready);
     let mibStatusLoaded = false;
+    let displayedRevision = 0;
     let mibStatusLoadPromise = null;
     let mibStatusRequestRevision = 0;
     let mibSourceRequestRevision = 0;
@@ -476,6 +480,8 @@
     };
 
     const setMibStatus = payload => {
+        if (mibRevision && payload?.mibRevision < mibRevision.value) return;
+        displayedRevision = payload?.mibRevision ?? 0;
         mibStatus.value = normalizeMibStatus(payload);
         mibFiles.value = [
             ...mibStatus.value.loadedFiles.map(file => normalizeFileRecord(file, 'compiled')),
@@ -487,6 +493,7 @@
     };
 
     const clearRuntimeDataset = () => {
+        displayedRevision = 0;
         mibStatusRequestRevision += 1;
         mibSourceRequestRevision += 1;
         mibStatusLoaded = false;
@@ -604,7 +611,7 @@
         mibSourceText.value = '';
 
         try {
-            const result = await window.snmpApi.getMibSource({ filePath: record.filePath });
+            const result = await snmpApi.getMibSource({ filePath: record.filePath });
             if (result?.status !== 'success') {
                 throw new Error(result?.msg || 'MIB 源码读取失败');
             }
@@ -642,7 +649,7 @@
         pending = (async () => {
             try {
                 statusLoading.value = true;
-                const result = await window.snmpApi.getMibStatus();
+                const result = await snmpApi.getMibStatus();
                 if (requestRevision !== mibStatusRequestRevision || !isCurrentRuntime(runtimeRevision)) return;
                 if (result.status === 'success') {
                     setMibStatus(result.data?.summary || result.data);
@@ -677,7 +684,7 @@
         try {
             mibCompileLoading.value = true;
             mibCompileProgress.value = null;
-            const result = await window.snmpApi.compileMibs([...plainFilePaths], { force });
+            const result = await snmpApi.compileMibs([...plainFilePaths], { force });
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status === 'success') {
                 setMibStatus(result.data?.summary || result.data);
@@ -695,7 +702,7 @@
         if (!runtimeReady.value) return;
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
-            const result = await window.snmpApi.selectMibFiles();
+            const result = await snmpApi.selectMibFiles();
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || '选择MIB文件失败');
@@ -717,7 +724,7 @@
         if (!runtimeReady.value) return;
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
-            const result = await window.snmpApi.selectMibDirectory();
+            const result = await snmpApi.selectMibDirectory();
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || '选择MIB目录失败');
@@ -795,7 +802,7 @@
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
             projectSaving.value = true;
-            const result = await window.snmpApi.saveMibProject({ name });
+            const result = await snmpApi.saveMibProject({ name });
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || '保存MIB工程失败');
@@ -822,7 +829,7 @@
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
             projectLoading.value = true;
-            const result = await window.snmpApi.listMibProjects();
+            const result = await snmpApi.listMibProjects();
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || '获取MIB工程列表失败');
@@ -856,7 +863,7 @@
             projectImporting.value = true;
             mibCompileLoading.value = true;
             importingProjectName.value = projectName;
-            const result = await window.snmpApi.importMibProject({ name: projectName });
+            const result = await snmpApi.importMibProject({ name: projectName });
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status !== 'success') {
                 notify.error(result.msg || '导入MIB工程失败');
@@ -881,7 +888,7 @@
         if (!runtimeReady.value) return;
         const runtimeRevision = snmpRuntime.runtimeRevision;
         try {
-            const result = await window.snmpApi.clearMibs();
+            const result = await snmpApi.clearMibs();
             if (!isCurrentRuntime(runtimeRevision)) return;
             if (result.status === 'success') {
                 setMibStatus(result.data);
@@ -948,6 +955,19 @@
             if (runtimeReady.value && pageActive) void loadMibStatus();
         }
     );
+
+    if (mibRevision) {
+        watch([mibRevision, mibCompileLoading], ([revision, compiling]) => {
+            if (revision <= displayedRevision) return;
+            // A change can arrive over WebSocket before our own HTTP reply.
+            // Invalidate older loads and use the returned report when available.
+            mibStatusRequestRevision += 1;
+            mibStatusLoadPromise = null;
+            mibStatusLoaded = false;
+            statusLoading.value = false;
+            if (runtimeReady.value && pageActive && !compiling) void loadMibStatus();
+        });
+    }
 
     onMounted(() => {
         EventBus.on(MIB_COMPILE_PROGRESS_EVENT, SNMP_EVENT_PAGE_ID.PAGE_ID_SNMP_MIB_COMPILER, handleMibCompileProgress);

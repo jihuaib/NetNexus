@@ -1,0 +1,80 @@
+ci/bgp_as_path_grouping.js	covered	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_as_path_grouping|rust/sub-process/bgp/tests/ci_bgp_parity.rs#interleaved_as_paths_pack_once_in_first_seen_order	原四条交错前缀及乱序输入，经真实 TCP 按 AS_PATH 首次出现顺序各发两包，逐条核对路径及前缀。
+ci/bgp_attribute_rules.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_attribute_rules	MED、LOCAL_PREF、团体、下一跳、聚合属性规则与非法输入。缺原编辑器全量校验及兼容格式。
+ci/bgp_bmp_utils_boundary.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_bmp_utils_boundary	比对 BGP 与 BMP 解码的路径编号、四字节 AS、截断拒绝和恢复。缺依赖扫描与实际调用次数断言。
+ci/bgp_bulk_delete.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_bulk_delete	离线撤销和清空 2051 条 IPv4 路由，保留 IPv6。缺在线撤销与非 Add-Path 邻居的多路径抑制。
+ci/bgp_common_community_parsing.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_common_community_parsing	验证标准团体数量与 24 个扩展团体的字节、文本和偏移。缺损坏数组边界及 BMP 快照还原。
+ci/bgp_community_decoding.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_community_decoding	标准团体名称、数值边界、显示与非法输入。缺扩展团体命名空间、异常带宽值及浏览器加载。
+ci/bgp_confederation.js	partial	rust/sub-process/bgp/src/ci_bgp.rs#bgp_confederation|rust/sub-process/bgp/tests/ci_bgp_parity.rs#confed_validation_and_export_to_internal_member_external|rust/sub-process/bgp/tests/ci_bgp_parity.rs#confed_ipv6_update_budget_is_checked_before_replacement	核对非法成员、已配置会话保护及三类邻居。IPv6 联盟间实发 1000 跳，1001 跳按原 4096 字节预算拒绝并保留旧组。缺多邻居同时在线。
+ci/bgp_confederation_open.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_confederation_open|rust/sub-process/bgp/tests/ci_bgp_parity.rs#confed_as4_rejection_and_coalesced_keepalive	三类联盟身份、AS4 拒绝数据、黏包、连接关闭和重连均经真实 TCP 验证。计时器和缓冲区随会话释放，未直接检查原对象字段。
+ci/bgp_confederation_update.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_confederation_update|rust/sub-process/bgp/tests/ci_bgp_parity.rs#confed_validation_and_export_to_internal_member_external	三类联盟会话双栈核对 AS 段、MED、LOCAL_PREF 保留及外部剥离。缺手工重复 AS_PATH、自定义 AS4_PATH 及 255 项分段边界。
+ci/bgp_configured_attribute_encoding_cache.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_configured_attribute_encoding_cache	重复编码一致、结果相互独立、更新 MED 或编码上下文产生新结果。未统计缓存命中与失效次数。
+ci/bgp_database_delete_app.js	partial	rust/sub-process/bgp/tests/ci_bgp.rs#bgp_database_delete_app	运行中禁止删除，停止后核对主库和附属文件、计数、回收字节及备份保护。未复现导出竞争及 Electron IPC。
+ci/bgp_database_version_check.js	partial	rust/sub-process/bgp/src/ci_bgp.rs#bgp_database_version_check	无库检查、拒绝不兼容版本并保留原文件、当前版本重开与备份保护。未复现 Electron 旧版模式迁移。
+ci/bgp_ebgp_local_as.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_ebgp_local_as	真实会话开关本地 AS 前置并核对四字节路径与原始存储。未穷举各地址族与手动段组合。
+ci/bgp_evpn_srv6_generation.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_evpn_srv6_generation	类型 1、2、5 的 L2 和 L3 SID 合并属性、顺序和错误地址。缺持久化及 1500 条通告撤销。
+ci/bgp_evpn_srv6_parser.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_evpn_srv6_parser	类型 1 标签、SID、定位块与功能位长度及截断。缺 MAC/IP 双标签撤销及其他路由变体。
+ci/bgp_extended_communities.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_extended_communities	三种 RT 和 SOO、十六进制编码、展示与非法输入。缺旧版描述符及颜色规则兼容场景。
+ci/bgp_family_route_group_store.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_family_route_group_store	双栈 QP 区分空 DQPN 与零、共享属性、跨组冲突和撤销。缺 MVPN 叶路由身份与撤销快照。
+ci/bgp_family_tree_generation.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_family_tree_generation	十个族验证 SRv6 SID、策略优先级、权重与标签段。缺多播、MVPN 和 QP 随机增长矩阵。
+ci/bgp_family_tree_model.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_family_tree_model	可生成族核对规则 ID、顺序、零值、配置不变及策略段。缺编辑器分组重叠和大范围交集。
+ci/bgp_four_octet_as.js	covered	rust/sub-process/bgp/src/ci_bgp.rs#bgp_four_octet_as|rust/sub-process/bgp/tests/ci_bgp_parity.rs#four_octet_as_handshake_matrix	28 组真实握手逐一核对四字节能力、My AS、AS_TRANS、协商优先级、邻居类型和会话状态。
+ci/bgp_hold_timer.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_hold_timer|rust/sub-process/bgp/tests/ci_bgp_parity.rs#hold_expiry_sends_notification_then_closes_socket	核对协商、续期、禁用、计时到期后真实 NOTIFICATION 4/0、连接关闭及 Idle。缺 JS 计时器引用置空和 refreshHoldTimer 调用次数。
+ci/bgp_ipv4_attribute_model.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_ipv4_attribute_model	默认 AS 段、四类段类型与非法段拒绝。缺完整属性树、持久化和历史规则兼容。
+ci/bgp_ipv4_mp_encoding.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_ipv4_mp_encoding	传统 IPv4 NLRI 与 MP_REACH 的通告、撤销和原始字节。缺多邻居协商与混合路径矩阵。
+ci/bgp_ipv4_route_workspace.js	partial	rust/sub-process/bgp/src/ci_bgp.rs#bgp_ipv4_route_workspace	IPv4 单播和标签配置独立保存，非法输入不覆盖已保存内容。缺旧混合工作区迁移与分组编辑。
+ci/bgp_ipv6_sr_policy_codec.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_ipv6_sr_policy_codec	双栈端点、NLRI 和隧道属性精确字节及非法地址。未覆盖所有错误子 TLV 和可选参数。
+ci/bgp_ipv6_sr_policy_session.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_ipv6_sr_policy_session	双栈 SR Policy 协商、NLRI 长度、查询、非法标签及整组撤销。缺全量属性与刷新场景。
+ci/bgp_label_add_path.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_label_add_path	IPv4 标签族单向协商、能力缺失回退、路径编号与标签编码往返。缺全部批量发送和撤销场景。
+ci/bgp_link_state_session.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_link_state_session	BGP-LS 和 VPN 协商、节点递增、名称属性字节及撤销。尚缺路由刷新和其他节点类型的会话验证。
+ci/bgp_listen_error.js	partial	rust/sub-process/bgp/tests/ci_bgp.rs#bgp_listen_error	真实监听端口冲突、失败回滚、释放后重试和重复启动。未覆盖 Linux 权限与 Windows 错误文案。
+ci/bgp_ls_codec.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_ls_codec	节点、VPN、双栈前缀、指标和 64 位标识的精确编码与截断。缺完整链路描述符及错误矩阵。
+ci/bgp_ls_policy.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_ls_policy	双栈端点与发起者的策略描述符、固定字节、颜色和截断拒绝。缺完整策略属性与生成约束。
+ci/bgp_ls_srv6_parser.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_ls_srv6_parser	普通和 VPN 两种 SRv6 SID 报文、RD、标识与 TLV 边界。未复刻完整解析树和错误定位。
+ci/bgp_ls_storage.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_ls_storage	两个 LS 族前缀更新保持键不变，验证冲突、回滚和撤销。缺策略重开恢复与协商后报文长度边界。
+ci/bgp_ls_workspace.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_ls_workspace	两族工作区保存、读取、路由器 ID 递增与非法类型。缺完整编辑及跨组恢复场景。
+ci/bgp_mixed_as_path.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_mixed_as_path	四种 AS 段的多模式生成、双宽度编码、AS_TRANS、AS4_PATH 及截断。未复现全部展示与邻居组合。
+ci/bgp_mrt_encoder.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_mrt_encoder	三族的对端表、RIB 子类型、前缀、Add-Path 与下一跳字节。缺异常参数及序列号边界。
+ci/bgp_mrt_export.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_mrt_export	按组及全量导出、中文组名、序列号、空结果与非法参数。未验证文件对话框、并发导出及清理。
+ci/bgp_mrt_import_parser.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_mrt_import_parser	首对端选择、多路径、gzip、截断回滚、非法索引及条数限制。缺大规模扩展团体与其他输入格式。
+ci/bgp_mrt_roundtrip.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_mrt_roundtrip	三族开关 Add-Path 各四条往返，核对属性及时间戳以外的记录体。缺原大文件校验。
+ci/bgp_new_addr_family_parser.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_new_addr_family_parser	18 个扩展族的 MP_REACH 标识、NLRI 往返及截断。缺未知 LS 类型、规范排序错误与摘要。
+ci/bgp_nlri_sequence.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_nlri_sequence	前缀归一、重复与周期、Add-Path、标签列表及溢出。另测种子预览与 MVPN 递增，缺负步长与超大惰性序列。
+ci/bgp_ordered_attributes.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_ordered_attributes	存储覆盖字段顺序、重复团体、反射与同编号自定义属性线序。未逐一验证标准属性的完整报文顺序。
+ci/bgp_packet_parser_addr_family_consistency.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_packet_parser_addr_family_consistency	可生成族通告和撤销的 AFI、SAFI 与树边界。缺 Add-Path 组合及 MVPN 叶路由身份细节。
+ci/bgp_packet_parser_consistency.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_packet_parser_consistency	五种报文编解码、摘要、树节点类型长度与截断拒绝。缺 AS_PATH 跨属性边界和无状态推断场景。
+ci/bgp_packet_tree_parser.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_packet_tree_parser	空 UPDATE、TCP 连续两帧和残帧偏移、错误标记及属性长度。未覆盖原完整属性树。
+ci/bgp_process_route_ownership.js	partial	rust/sub-process/bgp/tests/ci_bgp.rs#bgp_process_route_ownership	启停权限、同目录互斥、跨实例恢复、路由查询与地址族限制。未验证 Electron 进程间调用链。
+ci/bgp_qp_bsid_grouping.js	covered	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_qp_bsid_grouping|rust/sub-process/bgp/tests/ci_bgp_parity.rs#adjacent_and_interleaved_bsids_pack_once	真实 TCP 核对连续及交错 BSID 均发送两包、下一跳和 DQPN 顺序，用 KEEPALIVE 确认无多余 UPDATE。
+ci/bgp_qp_generation_modes.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_qp_generation_modes|rust/sub-process/bgp/tests/ci_bgp_parity.rs#legacy_qp_generation_and_identity_delete|rust/sub-process/bgp/tests/ci_bgp_parity.rs#qp_dictionary_changes_follow_real_groups	双栈旧模式、DQPN 和 BSID 递增、无 BSID 撤销。详情逐条对照 SQLite 属性编号及引用数，覆盖跨组、替换、删除、重启。缺旧 JS 路由对象自有属性与回调次数。
+ci/bgp_qp_range_increment.js	covered	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_qp_range_increment|rust/sub-process/bgp/tests/ci_bgp_parity.rs#qp_range_windows_and_validation|rust/sub-process/bgp/tests/ci_bgp_parity.rs#qp_range_snapshot_reopen_and_withdraw|rust/sub-process/bgp/tests/ci_bgp_parity.rs#qp_entire_sixteen_bit_window	验证五种低位窗口的地址进位和溢出、非法参数、保存重开和按快照撤销，逐个检查低 16 位全部 65536 个地址。
+ci/bgp_random_as_path_generation.js	covered	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_random_as_path_generation|rust/sub-process/bgp/src/route/random_path.rs#random_as_path_samples_and_invalid_ranges	注入原四个随机样本，核对路径长度、ASN 顺序、禁用结果及两类非法范围错误文案。
+ci/bgp_raw_packet.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_raw_packet	未连接与非法输入拒绝、65 帧限制、含未知属性的 UPDATE 与 KEEPALIVE 原样发送。缺全部异常状态及并发矩阵。
+ci/bgp_route_detail_attributes.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_detail_attributes	路由详情核对零值、空路径、聚合器、重复属性顺序和自定义标志。未覆盖 Vue 详情卡片及 EVPN 展示。
+ci/bgp_route_group_bulk_delete.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_group_bulk_delete	分组隔离、属性引用、元数据删除失败回滚和空组名拒绝。未复现工作进程分页撤销与离线读取限制。
+ci/bgp_route_group_bulk_replace.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_group_bulk_replace	触发器核实增删改次数、重复替换零写入、属性引用及故障回滚。缺大批量压缩和对象共享验证。
+ci/bgp_route_group_snapshots.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_group_snapshots	Add-Path 快照、结果列、幂等替换、变更缩组和按原快照撤销。缺超大路径编号及工作进程场景。
+ci/bgp_route_group_store.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_group_store	组元数据、前缀归一、组内外冲突回滚、按键删除和整组撤销。缺重开持久化与旧库处理。
+ci/bgp_route_info_fields.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_info_fields|rust/sub-process/bgp/tests/ci_bgp_parity.rs#route_info_fields_by_family	核对 IPv4、QP 和 MVPN 原输入的所有查询必备与省略字段和默认值。Rust 使用枚举存储，未直接断言旧 JS 对象的自有字段。
+ci/bgp_route_packetization.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_route_packetization	六个地址族各 2051 条通告与撤销，每帧不超过 4096 字节并核对 NLRI。缺其他族和属性边界矩阵。
+ci/bgp_route_prefix_display.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_route_prefix_display	双封装五类 EVPN、SR Policy 和 MVPN 前缀。EVPN 类型 5 显示归一前缀，未覆盖历史字段回退。
+ci/bgp_route_runtime_cache.js	covered	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_route_runtime_cache|scripts/rust-e2e/shared-views.spec.js	复用 Vue 运行时缓存与读取次数原断言，并核对 Rust 会话启停、读取和状态事件。
+ci/bgp_route_sqlite_store.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_sqlite_store	验证 22 个族的表和 20 个可生成族的写入、列表、详情与引用清理。缺旧库重建与跨连接验证。
+ci/bgp_route_storage.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_route_storage	验证本地与接收路由并存、禁止手删接收路由、重开后仅保留本地路由。缺启停失败清理。
+ci/bgp_route_workspace_persistence_app.js	partial	rust/sub-process/bgp/src/ci_bgp.rs#bgp_route_workspace_persistence_app	22 个地址族的路由组配置保存、局部更新与磁盘重载。未覆盖原 Electron IPC 和历史配置格式。
+ci/bgp_session_disconnect_lifecycle.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_session_disconnect_lifecycle	两轮 TCP 残帧断连和重连验证 Idle、地址和计时参数恢复，未直接观测旧回调幂等及计时器销毁。
+ci/bgp_sr_policy_mpls_segments.js	covered	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_sr_policy_mpls_segments|rust/sub-process/bgp/tests/ci_bgp_parity.rs#sr_policy_segment_validation_and_exact_tunnel_bytes	验证 MPLS 和 SRv6 段、Binding SID、隧道属性字节与子 TLV，拒绝混合、非法标签、权重和段类型。
+ci/bgp_sr_policy_sequence.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_sr_policy_sequence	双栈区分符默认递增、端点进位、独立重复和周期、超宽步长与越界。未遍历全部非对齐周期冲突。
+ci/bgp_srv6_packetization.js	partial	rust/sub-process/bgp/src/ci_bgp/inspection.rs#bgp_srv6_packetization	拆分 2051 条 MP_REACH，逐帧验证长度、下一跳、属性与前缀顺序。未验证不同 SID 的分组。
+ci/bgp_tree_node_presence.js	partial	rust/sub-process/bgp/src/ci_bgp/generation.rs#bgp_tree_node_presence	区分旧默认、空属性树、显式零值与空 AS_PATH。未覆盖每个可选节点与跨地址族组合。
+ci/bgp_unreachability_codec.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_unreachability_codec	报告者、精确字节、双栈前缀归一、撤销及截断拒绝。未覆盖全部报告者与未知 TLV。
+ci/bgp_unreachability_routes.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_unreachability_routes	双栈报告者和原因更新、路由键稳定、非法掩码与删除。缺重复报告者重开顺序和完整报文超限。
+ci/bgp_unreachability_session.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_unreachability_session	双栈不可达能力、冲突编号、禁用 Add-Path、默认报告者及撤销。未验证全部能力组合及错误输入。
+ci/bgp_vpn_evpn_generation.js	partial	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_vpn_evpn_generation	三类 RD 编码、双栈 VPN 标签上下界及 EVPN 五种路由。缺全量递增规则、封装和属性组合。
+ci/bgp_vpn_evpn_schema.js	covered	rust/sub-process/bgp/src/ci_bgp/families.rs#bgp_vpn_evpn_schema|scripts/rust-e2e/shared-views.spec.js	复用共享 Vue 的配置、迁移、默认值和表单校验原断言，另有 Rust EVPN 字段边界、VNI 和封装校验。
+ci/bgp_vpn_evpn_session.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_vpn_evpn_session	VPNv4、VPNv6 和 EVPN 协商、扩展下一跳、RT、通告与撤销。未覆盖全部 EVPN 类型和刷新矩阵。
+ci/bgp_vpn_evpn_storage.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#bgp_vpn_evpn_storage	五种 EVPN 类型、字段、冲突与过滤清理，双栈 VPN 的 RD 和标签更新。缺旧版及残缺库处理。
+ci/bgp_withdraw_backpressure.js	partial	rust/sub-process/bgp/tests/ci_bgp/session.rs#bgp_withdraw_backpressure	真实 TCP 撤销 4097 条路由，检查分包完整性与后续通告顺序。未模拟 JS 写缓冲区与 drain 事件。
+ci/evpn_bgp_route_report.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#evpn_bgp_route_report	EVPN 类型 1 至 5 的双解码、接收入库、详情和断开清理。缺类型 6、大批分页与会话及本地路由表对照。
+ci/flowspec_ls_bgp_route_report.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#flowspec_ls_bgp_route_report	双栈 FlowSpec 前缀及 LS 两族节点和前缀的接收查询、详情与清理。缺完整场景和大批分页。
+ci/route_views_streaming.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#route_views_streaming|rust/sub-process/bgp/tests/ci_bgp_parity.rs#explicit_zero_mrt_limit_never_mutates_rib	普通及 gzip 限量、截断和损坏尾部提前停止。对外接口限量为零时按原应用拒绝且不写入，底层恢复函数保留原 Rust 零值全批语义。缺进度回调及迭代取消。
+ci/vpnv4_bgp_route_report.js	partial	rust/sub-process/bgp/src/ci_bgp/storage.rs#vpnv4_bgp_route_report	五种 RD、掩码及标签组合的解码、接收查询、详情与清理。缺批量分页和会话及本地路由表对照。

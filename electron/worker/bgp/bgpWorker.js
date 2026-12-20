@@ -1,7 +1,12 @@
 const net = require('net');
 const ipaddr = require('ipaddr.js');
 const util = require('util');
+const { OPTIONAL_TRANSITIVE, MAX_AS2, NO_ADVERTISE } = require('../../utils/bgp/bgpWire');
 const BgpConst = require('../../const/bgpConst');
+const MAX_PORT = 65535;
+const COMMUNITY_HALF_BITS = 16;
+const COMMUNITY_HALF_MASK = 0xffff;
+const NO_ADVERTISE_TEXT = `${NO_ADVERTISE >>> COMMUNITY_HALF_BITS}:${NO_ADVERTISE & COMMUNITY_HALF_MASK}`;
 const {
     forEachGeneratedRouteIp,
     validateQpIpGenerationMode
@@ -55,7 +60,7 @@ const { normalizeConfederation, normalizeConfederationAsn } = require('../../../
 
 // RFC 6793 §7: a four-octet member ASN requires AS4 throughout the confederation.
 function membersRequireAs4(localAs, confederation) {
-    return Number(localAs) > 65535 || confederation.peers.some(asn => asn > 65535);
+    return Number(localAs) > MAX_AS2 || confederation.peers.some(asn => asn > MAX_AS2);
 }
 
 function resolvePeerIdentity(config, peerAs, capabilities) {
@@ -84,7 +89,7 @@ function resolvePeerIdentity(config, peerAs, capabilities) {
     const advertisedAs = external ? identifier : member;
     const requiresConfedAs4 = !external && membersRequireAs4(member, confederation);
     if (
-        (requiresConfedAs4 || advertisedAs > 65535 || remote > 65535) &&
+        (requiresConfedAs4 || advertisedAs > MAX_AS2 || remote > MAX_AS2) &&
         !capabilities.includes(BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS)
     ) {
         throw new Error('使用四字节 AS 时请启用邻居的 AS4 能力');
@@ -205,7 +210,10 @@ function decodeCustomRouteAttributes(routeInfo) {
             const parsed = parsePathAttributes(bytes, 0, bytes.length);
             let offset = 0;
             const attributes = parsed.pathAttributes.map(({ value: raw, ...attribute }) => {
-                const end = offset + ((attribute.flags & 0x10) !== 0 ? 4 : 3) + attribute.length;
+                const end =
+                    offset +
+                    ((attribute.flags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) !== 0 ? 4 : 3) +
+                    attribute.length;
                 const encodedHex = bytes.subarray(offset, end).toString('hex');
                 offset = end;
                 return { ...attribute, rawValueHex: raw.toString('hex'), encodedHex };
@@ -244,14 +252,21 @@ function applySrPolicyPathAttributes(attr, path) {
         if (parsed.errors.length) throw new Error(`SR Policy 自定义属性无效: ${parsed.errors.join(', ')}`);
         let start = 0;
         for (const raw of parsed.pathAttributes) {
-            const end = start + (raw.flags & 0x10 ? 4 : 3) + raw.length;
+            const end = start + (raw.flags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH ? 4 : 3) + raw.length;
             if ([types.MP_REACH_NLRI, types.MP_UNREACH_NLRI, types.TUNNEL_ENCAPSULATION].includes(raw.typeCode))
                 throw new Error(`SR Policy 自动生成路径属性 ${raw.typeCode}，请移除重复的自定义属性`);
             if (raw.typeCode === types.COMMUNITY) {
                 if (!raw.communities) throw new Error('SR Policy 自定义 Community 长度无效');
                 entries.push({ type: 'communities', value: raw.communities.map(community => community.formatted) });
             } else {
-                if (raw.extCommunities?.some(value => value.type === 1 && value.subType === 2)) hasHeadendRt = true;
+                if (
+                    raw.extCommunities?.some(
+                        value =>
+                            value.type === BgpConst.EXT_COMMUNITY_TYPE.IP &&
+                            value.subType === BgpConst.EXT_COMMUNITY_SUB_TYPE.RT
+                    )
+                )
+                    hasHeadendRt = true;
                 entries.push({ type: 'custom', value: bytes.subarray(start, end).toString('hex') });
             }
             rawTypes.add(raw.typeCode);
@@ -259,14 +274,14 @@ function applySrPolicyPathAttributes(attr, path) {
         }
     }
     if (!rawTypes.has(types.ORIGIN) && !entries.some(entry => entry.type === 'origin')) {
-        attr.origin = 0;
-        entries.unshift({ type: 'origin', value: 0 });
+        attr.origin = BgpConst.BGP_ORIGIN_TYPE.IGP;
+        entries.unshift({ type: 'origin', value: BgpConst.BGP_ORIGIN_TYPE.IGP });
     }
     if (!rawTypes.has(types.AS_PATH) && !entries.some(entry => entry.type === 'asPath'))
         entries.push({ type: 'asPath', value: '' });
     const communityEntries = entries.filter(entry => entry.type === 'communities');
     const values = communityEntries.flatMap(entry => entry.value);
-    if (!hasHeadendRt && !values.includes('65535:65282')) values.push('65535:65282');
+    if (!hasHeadendRt && !values.includes(NO_ADVERTISE_TEXT)) values.push(NO_ADVERTISE_TEXT);
     if (values.length) {
         attr.communities = values;
         if (communityEntries.length) communityEntries[0].value = values;
@@ -525,7 +540,7 @@ class BgpWorker {
 
     getListenPort() {
         const port = Number(this.bgpConfigData?.port);
-        if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+        if (Number.isInteger(port) && port >= 1 && port <= MAX_PORT) {
             return port;
         }
         return BgpConst.BGP_DEFAULT_PORT;
@@ -1406,7 +1421,7 @@ class BgpWorker {
             const pmsiValues = [];
             const encapsulations = [];
             for (let offset = 0; offset + 3 <= custom.length; ) {
-                const extended = (custom[offset] & 0x10) !== 0;
+                const extended = (custom[offset] & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) !== 0;
                 const headerLength = extended ? 4 : 3;
                 if (offset + headerLength > custom.length) break;
                 const length = extended ? custom.readUInt16BE(offset + 2) : custom[offset + 2];
@@ -1502,7 +1517,11 @@ class BgpWorker {
                           : input.label * 16;
                 const value = Buffer.from([0, 6, (label >>> 16) & 255, (label >>> 8) & 255, label & 255]);
                 const pmsi = Buffer.concat([
-                    Buffer.from([0xc0, BgpConst.BGP_PATH_ATTR.PMSI_TUNNEL, value.length + tunnelId.length]),
+                    Buffer.from([
+                        OPTIONAL_TRANSITIVE,
+                        BgpConst.BGP_PATH_ATTR.PMSI_TUNNEL,
+                        value.length + tunnelId.length
+                    ]),
                     value,
                     tunnelId
                 ]).toString('hex');

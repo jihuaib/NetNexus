@@ -44,6 +44,16 @@ impl Client {
     }
 
     pub async fn json(self, method: Method, path: &str, input: Value) -> Result<Value> {
+        self.json_with_limit(method, path, input, JSON_LIMIT).await
+    }
+
+    pub async fn json_with_limit(
+        self,
+        method: Method,
+        path: &str,
+        input: Value,
+        limit: usize,
+    ) -> Result<Value> {
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -55,7 +65,7 @@ impl Client {
             })?;
         let response = self.send(request).await?;
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), JSON_LIMIT).await?;
+        let bytes = to_bytes(response.into_body(), limit).await?;
         let value: Value = serde_json::from_slice(&bytes)?;
         if !status.is_success() {
             return Err(anyhow!(
@@ -88,9 +98,19 @@ pub struct Events<R> {
 
 impl<R: AsyncBufRead + Unpin> Events<R> {
     pub async fn receive(&mut self) -> Result<Value> {
+        self.receive_bounded(EVENT_LIMIT).await
+    }
+
+    // A NETCONF notification can contain up to 2 MiB of XML before JSON escaping.
+    pub async fn receive_large_xml(&mut self) -> Result<Value> {
+        const XML_EVENT_BYTES: u64 = 16 * 1024 * 1024;
+        self.receive_bounded(XML_EVENT_BYTES).await
+    }
+
+    async fn receive_bounded(&mut self, limit: u64) -> Result<Value> {
         self.line.clear();
         let size = (&mut self.reader)
-            .take(EVENT_LIMIT)
+            .take(limit)
             .read_until(b'\n', &mut self.line)
             .await?;
         ensure!(

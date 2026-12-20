@@ -102,8 +102,10 @@ function normalizeBmpConfig(config = {}) {
             ? BmpConst.BMP_ROUTE_MONITORING_TLV_TYPE_LEGACY.PATH_MARKING
             : BmpConst.BMP_ROUTE_MONITORING_TLV_TYPE.PATH_MARKING;
     const pathMarkingTlvType = Number(config.pathMarkingTlvType ?? defaultPathMarkingTlvType);
-    if (!Number.isInteger(pathMarkingTlvType) || pathMarkingTlvType < 1 || pathMarkingTlvType > 0x3fff) {
-        throw new Error('BMP Path TLV类型必须是1-16383之间的整数');
+    if (!BmpConst.isPathMarkingTlvType(pathMarkingTlvType)) {
+        throw new Error(
+            `BMP Path TLV类型必须是${BmpConst.MIN_PATH_MARKING_TLV_TYPE}-${BmpConst.MAX_PATH_MARKING_TLV_TYPE}之间的整数`
+        );
     }
     return {
         port: String(port),

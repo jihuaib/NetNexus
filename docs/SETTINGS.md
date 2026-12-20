@@ -2,6 +2,16 @@
 
 设置页用于管理界面主题、全局运行选项、工具历史数量、FTP 用户数量、外部接入和更新行为。
 
+在 Rust 桌面版中，点击左下角“更多选项 → 设置”，也可以从系统菜单打开。浏览器登录后从侧栏打开设置。两种模式分别使用当前实例的数据目录。
+
+## 关于与开发人员选项
+
+在 Rust 桌面版中，“更多选项 → 关于”和系统菜单的“关于 NetNexus”打开同一个弹窗。按 Esc、点击“确定”或右上角的关闭按钮即可回到原来的工作区，未保存的输入会保留。浏览器侧栏的“关于”也使用这个弹窗，原有的 `#/about` 书签仍可用。
+
+弹窗显示服务版本、作者、联系方式、许可证、构建环境、操作系统、CPU 架构、Rust 编译器、服务地址和实例 ID。桌面版另显示 Tauri 和 WebView 版本。点击“查看更新日志”可离线阅读当前版本的说明。
+
+浏览器中的“关于”显示所连接服务的系统与架构。需要检查桌面主窗口时，在“更多选项”或系统菜单选择“开发人员选项”。该入口打开本机 WebView 的开发工具，只针对主窗口。macOS 需要 10.15 或更高版本。
+
 ## 通用设置
 
 ![设置界面](images/setting/setting.png)
@@ -75,6 +85,12 @@
 - 字符串生成历史最大条数。
 - 报文解析历史最大条数。
 
+### Wireshark 插件
+
+桌面版的“工具”页可以检测、安装、更新或卸载 BMP v4 TLV draft-20 Lua 插件，也可以打开插件目录。安装或卸载后请重启 Wireshark。浏览器不提供本机插件管理。
+
+Rust 桌面版先通过 `tshark -G folders` 查询个人 Lua 插件目录。可用环境变量 `WIRESHARK_TSHARK_PATH` 指定 TShark 的绝对路径。未检测到目录时，Windows 使用 `%APPDATA%\Wireshark\plugins`，macOS 和 Linux 使用 `~/.local/lib/wireshark/plugins`。若发现链接、超出个人目录或同名文件来自其他插件，操作会停止并保留原文件。
+
 ## FTP 设置
 
 ![FTP 设置](images/setting/setting-ftp.png)
@@ -112,11 +128,13 @@
 
 ![YANG 运行时设置](images/setting/setting-runtime.png)
 
-运行时页展示内置 libyang/YANG 编译器的状态、版本、来源、可执行文件和实际路径。点击“重新检测”可再次验证运行时；编译器不可用时，YANG 编译保持停用，不会回退到简化解析器。
+运行时页展示内置 libyang 编译器的状态、版本和来源。Rust 版使用静态链接的 libyang，Electron 版显示可执行文件和实际路径。点击“重新检测”可再次验证运行时。编译器不可用时，YANG 编译保持停用。
 
 ## TCP-AO 设置
 
-TCP-AO 页集中管理 BMP 与 RPKI-RTR 共享的对端 Profile 和轮换密钥。该功能只支持 Ubuntu 24.04+、Linux kernel 6.7+ 且 `CONFIG_TCP_AO=y` 的桌面环境；应用还必须带有与当前 CPU 架构匹配的原生 TCP 认证 helper。
+Rust 桌面版在 macOS 和 Windows 上也可以编辑和加密保存 TCP-AO、TCP MD5 配置。这些系统上无法为 BMP 或 RPKI-RTR 启用 TCP 认证。无界面服务仅在 Linux 提供这两种配置编辑器。
+
+TCP-AO 页集中管理 BMP 与 RPKI-RTR 共享的对端 Profile 和轮换密钥。监听主机需要支持 TCP-AO 的 Linux 内核并启用 `CONFIG_TCP_AO=y`。Electron 需要 Ubuntu 24.04+ 桌面环境和与 CPU 架构匹配的原生 TCP 认证 helper。Rust 桌面版及无界面服务由协议子进程直接执行下文的密钥安装和轮换，支持同一实例内 BMP 与 RPKI 的联合热更新。
 
 最多可保存 32 个 Profile。每个 Profile 包含名称、规范的 IPv4/IPv6 地址或 CIDR，以及最多 16 把密钥。CIDR 必须填写网络地址，主机位应为 0；不接受带 zone/scope 的 IPv6 地址或 IPv4 映射 IPv6 地址。同一 Profile 内每把密钥的 Send ID、Receive ID 必须分别唯一。本端 `SndID` 应对应对端 `RcvID`，本端 `RcvID` 应对应对端 `SndID`。当前支持 `hmac(sha1)`、`hmac(sha256)` 和 `cmac(aes)`（AES-128）三种算法；时间输入按运行 NetNexus 的 Linux 主机本地时区解释。
 
@@ -142,7 +160,7 @@ TCP-AO 页集中管理 BMP 与 RPKI-RTR 共享的对端 Profile 和轮换密钥�
 
 这些时间窗由 NetNexus 在用户态执行，不会通过 TCP-AO 报文自动协商；对端必须配置相同的密钥材料、算法、MAC 长度和对应的 Key ID，并协调轮换时间。
 
-密钥明文只在本次保存时提交，再次打开设置不会回填明文。Windows 和 macOS 使用 Electron `safeStorage`（Windows 为 DPAPI）；Linux 自动在应用数据目录创建权限为 `0600` 的本地主密钥文件，配置中只持久化带认证的 AES-256-GCM 密文。通过 SSH/X11 转发使用时无需初始化或解锁任何额外服务。BMP、RPKI 配置和渲染层启动参数只保存或传递 Profile ID，不包含密钥材料；主进程在启动服务时才解密所选 Profile，并在后续保存时通过父子进程控制通道把变化后的完整计划原子同步给 helper。helper 持续按当前计划执行在线轮换。
+密钥明文只在本次保存时提交，再次打开设置不会回填明文。Rust 版使用独立实例的加密凭据存储，详见 [BMP 与 RPKI 共享认证](./RUST_M1.md#bmp-与-rpki-共享认证)。Electron 版在 Windows 和 macOS 使用 `safeStorage`（Windows 为 DPAPI）；Linux 自动在应用数据目录创建权限为 `0600` 的本地主密钥文件，配置中只持久化带认证的 AES-256-GCM 密文。通过 SSH/X11 转发使用时无需初始化或解锁任何额外服务。BMP、RPKI 配置和渲染层启动参数只保存或传递 Profile ID，不包含密钥材料；主进程在启动服务时才解密所选 Profile，并在后续保存时通过父子进程控制通道把变化后的完整计划原子同步给 helper。helper 持续按当前计划执行在线轮换。
 
 进入“RPKI → RPKI配置”时可选择一个 Profile；进入“BMP → BMP配置”时可选择 1–32 个 Profile。BMP 根据连接对端地址匹配 Profile，因此同一监听器所选的 IPv4/IPv6 地址或 CIDR 不能互相重叠，避免一条连接对应多套密钥。只有落在所选范围内且通过内核 TCP-AO 双向验证的对端才能建立 BMP 会话；未选择的地址、缺失或错误的 Key ID/密钥以及普通 TCP 连接都会被拒绝。
 
@@ -156,7 +174,7 @@ TCP-AO 页集中管理 BMP 与 RPKI-RTR 共享的对端 Profile 和轮换密钥�
 
 TCP MD5 页为 BMP 和 RPKI-RTR 管理独立的对端 Profile。每个 Profile 只包含名称、规范的 IPv4/IPv6 地址或 CIDR，以及一把 1–80 个 UTF-8 字节的共享密钥；不包含 TCP-AO 的算法、Key ID 或时间轮换字段。`authType` 在配置和运行时统一使用 `tcp-md5`。
 
-该功能仅支持启用 Linux TCP MD5 Signature Option 的系统，并由随应用分发的原生 TCP 认证 helper 在 `bind`/`listen` 前安装密钥。RPKI-RTR 每次选择一个 Profile，BMP 可选择 1–32 个互不重叠的 Profile。对于匹配 Profile 的对端，缺失或错误密钥的连接会被 Linux 内核拒绝。Linux TCP MD5 没有 TCP-AO `ao_required` 对应的全局开关：未匹配任何 Profile 的来源可能完成 TCP 握手，helper 会在 `accept` 后立即关闭，不会将其转发给 BMP 或 RPKI-RTR 协议进程，也不会另行开放普通 TCP 监听器。
+该功能仅支持启用 Linux TCP MD5 Signature Option 的系统。Rust 协议子进程或 Electron 的原生 TCP 认证 helper 在 `bind`/`listen` 前安装密钥。RPKI-RTR 每次选择一个 Profile，BMP 可选择 1–32 个互不重叠的 Profile。对于匹配 Profile 的对端，缺失或错误密钥的连接会被 Linux 内核拒绝。Linux TCP MD5 没有 TCP-AO `ao_required` 对应的全局开关：未匹配任何 Profile 的来源可能完成 TCP 握手，监听端会在 `accept` 后立即关闭，不会将其转发给 BMP 或 RPKI-RTR 协议进程，也不会另行开放普通 TCP 监听器。
 
 TCP MD5 是面向旧设备的兼容方案，新部署应优先使用 TCP-AO。TCP MD5 不支持应用内在线轮换；修改 Profile 后必须停止并重新启动对应服务。密钥与 TCP-AO 一样使用本机安全凭据存储加密，配置页和渲染层启动参数只携带 Profile ID，不回填、不持久化明文。已被 BMP 或 RPKI 引用的 Profile 同样会标记使用方并禁止删除。
 
@@ -166,11 +184,13 @@ TCP MD5 是面向旧设备的兼容方案，新部署应优先使用 TCP-AO。TC
 
 ### 更新日志
 
-每个版本首次启动时，主窗口会自动弹出该版本的更新日志；已展示的版本会保存在本机，后续启动不再自动弹出。随时可以通过“设置 → 更新 → 查看更新日志”重新打开。
+桌面版每个版本首次启动时，主窗口会自动弹出该版本的更新日志。已展示的版本保存在本机，后续启动不再自动弹出。可通过“设置 → 更新 → 查看更新日志”重新打开。Rust 版的“关于”弹窗也提供入口，浏览器登录时不会自动弹窗。
 
 更新日志按 BGP、BMP、CLI、gRPC、设置等模块分组，随应用打包，离线也可查看。应用内日志与发布时的 GitHub Release 说明由同一份内容生成。若当前版本未附带详细日志，窗口会显示提示，并提供前往 GitHub Releases 的入口。
 
 Windows 和 macOS 检查到新版本时，会自动弹出“新版本更新内容”，展示更新源提供的发布说明。右下角更新通知显示期间，可点击通知或其中的“更新内容”再次查看；发布说明缺失时，可通过弹窗中的 GitHub Releases 按钮查看发布页面。
+
+Rust 桌面正式版也可在“设置 → 更新”中查看新版本说明和下载进度。关闭通知不会取消下载。完成签名校验后，点击“安装”或“重启并安装”才会打开系统确认框。选择“取消”会保留正在运行的协议，本次运行中可再次申请安装，无需重复下载。更新包仅保留在当前应用进程中。预览版和未配置签名更新源的版本仅提供手动升级。
 
 更新方式按平台区分：
 

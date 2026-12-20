@@ -32,8 +32,53 @@ const { parseStandardCommunity, parseExtendedCommunity } = require('../../shared
 const { SR_POLICY_TUNNEL_TYPE, parseSrPolicySubTlvs } = require('../utils/bgp/addressFamily/srPolicy');
 const bgpAddressFamily = require('../utils/bgp/addressFamily');
 
+const { TLV: LS_TLV } = require('../../shared/bgpLinkState.json');
+const { U16_BYTES, U32_BYTES, ETH_MAC_LEN, TLV_HEADER_BYTES } = require('./wireFields');
+const {
+    OCTET_BITS,
+    MPLS_ENTRY_BYTES,
+    MPLS_LABEL_SHIFT,
+    MPLS_BOTTOM_OF_STACK,
+    MARKER_BYTE,
+    CAPABILITY_HEADER_BYTES,
+    ADD_PATH_TUPLE_BYTES,
+    UNREACHABILITY_AGGREGATION,
+    PREFIX_SID_TLV,
+    SID_INFORMATION_SUB_TLV,
+    SID_STRUCTURE_SUB_SUB_TLV
+} = require('../utils/bgp/bgpWire');
+
+const BGP_LS_ID_BYTES = 8;
+const ISIS_SYSTEM_ID_BYTES = 6;
+const END_X_FIXED_BYTES = 6;
+const SR_POLICY_FIXED_BYTES = U32_BYTES + U32_BYTES; // distinguisher and color
+const LS_POLICY_ORIGIN_BYTES = 4; // protocol origin and reserved bytes
+const LS_POLICY_COLOR_AS_BYTES = U32_BYTES + U32_BYTES;
+const LS_POLICY_FIXED_BYTES = LS_POLICY_ORIGIN_BYTES + LS_POLICY_COLOR_AS_BYTES + U32_BYTES; // includes discriminator
+const SID_FUNCTION_OFFSET = 2;
+const SID_ARGUMENT_OFFSET = 3;
+const MSD_ENTRY_BYTES = 2;
+const PREFIX_SID_HEADER_BYTES = 1 + U16_BYTES;
+const SID_FLAGS_OFFSET = 1 + BgpConst.IPV6_HOST_BYTE_LEN;
+const SID_BEHAVIOR_OFFSET = SID_FLAGS_OFFSET + 1;
+const SID_RESERVED_OFFSET = SID_BEHAVIOR_OFFSET + U16_BYTES;
+const SID_INFO_FIXED_BYTES = SID_RESERVED_OFFSET + 1;
+const LABEL_INDEX_OFFSET = 1 + U16_BYTES;
+const SRGB_RANGE_BYTES = MPLS_ENTRY_BYTES + MPLS_ENTRY_BYTES;
+const OPEN_PARAMETER_HEADER_BYTES = 2;
+const MP_CAPABILITY_BYTES = 4;
+const EXTENDED_NEXT_HOP_TUPLE_BYTES = 6;
+const AFI_SAFI_BYTES = U16_BYTES + 1;
+const AS_SEGMENT_HEADER_BYTES = 2;
+const EXTENDED_COMMUNITY_BYTES = 8;
+const COMMUNITY_HEADER_BYTES = 2;
+const PMSI_LABEL_OFFSET = 2;
+const PMSI_HEADER_BYTES = PMSI_LABEL_OFFSET + MPLS_ENTRY_BYTES;
+const ATTRIBUTE_LENGTH_OFFSET = 2;
+const ROUTE_REFRESH_BYTES = 4;
+
 function readUint24BE(buffer, position) {
-    return (buffer[position] << 16) | (buffer[position + 1] << 8) | buffer[position + 2];
+    return (buffer[position] << (OCTET_BITS * U16_BYTES)) | (buffer[position + 1] << OCTET_BITS) | buffer[position + 2];
 }
 
 function createTreeNode(name, offset, length, value = '', children = []) {
@@ -62,7 +107,7 @@ function getBgpFrameLength(buffer, offset = 0, endOffset = buffer.length) {
     }
 
     const marker = buffer.subarray(offset, offset + BgpConst.BGP_MARKER_LEN);
-    if (!marker.every(byte => byte === 0xff)) {
+    if (!marker.every(byte => byte === MARKER_BYTE)) {
         return {
             validStart: false,
             complete: false
@@ -100,7 +145,7 @@ function isSimpleIpNlri(afi, safi) {
 }
 
 function formatIpPrefix(buffer, offset, prefixLength, afi) {
-    const prefixBytes = Math.ceil(prefixLength / 8);
+    const prefixBytes = Math.ceil(prefixLength / OCTET_BITS);
     const prefixBuffer = buffer.subarray(offset, offset + prefixBytes);
     if (afi === BgpConst.BGP_AFI_TYPE.AFI_IPV6) {
         return ipv6BufferToString(prefixBuffer, prefixLength);
@@ -121,7 +166,7 @@ function addSimpleNlriNodes(parentNode, buffer, offset, endOffset, afi, nodeName
     const routes = [];
     while (position < endOffset) {
         const prefixLength = buffer[position];
-        const prefixBytes = Math.ceil(prefixLength / 8);
+        const prefixBytes = Math.ceil(prefixLength / OCTET_BITS);
         const routeLength = 1 + prefixBytes;
         if (position + routeLength > endOffset) {
             nlriNode.children.push(
@@ -161,43 +206,73 @@ function addRouteFieldIfPresent(routeNode, name, value) {
 function addBgpLsValue(node, tlv, offset) {
     if (tlv.msds) {
         for (const [index, msd] of tlv.msds.entries()) {
-            addLeafNode(node, `MSD ${msd.type} (${msd.typeName})`, offset + index * 2, 2, msd.value);
+            addLeafNode(
+                node,
+                `MSD ${msd.type} (${msd.typeName})`,
+                offset + index * MSD_ENTRY_BYTES,
+                MSD_ENTRY_BYTES,
+                msd.value
+            );
         }
-    } else if (tlv.type === 554 && tlv.endpoint) {
-        const endpointLength = tlv.endpoint.includes(':') ? 16 : 4;
-        const end = offset + 4 + endpointLength;
+    } else if (tlv.type === LS_TLV.SR_POLICY && tlv.endpoint) {
+        const endpointLength = tlv.endpoint.includes(':') ? BgpConst.IPV6_HOST_BYTE_LEN : BgpConst.IP_HOST_BYTE_LEN;
+        const end = offset + LS_POLICY_ORIGIN_BYTES + endpointLength;
         addLeafNode(node, 'Protocol-Origin', offset, 1, tlv.protocolOrigin);
-        addLeafNode(node, 'Endpoint', offset + 4, endpointLength, tlv.endpoint);
-        addLeafNode(node, 'Policy Color', end, 4, tlv.color);
-        addLeafNode(node, 'Originator ASN', end + 4, 4, tlv.originatorAs);
-        addLeafNode(node, 'Originator Address', end + 8, tlv.length - 16 - endpointLength, tlv.originatorAddress);
-        addLeafNode(node, 'Discriminator', offset + tlv.length - 4, 4, tlv.discriminator);
-    } else if (tlv.type === 1252 && tlv.sidStructure) {
+        addLeafNode(node, 'Endpoint', offset + LS_POLICY_ORIGIN_BYTES, endpointLength, tlv.endpoint);
+        addLeafNode(node, 'Policy Color', end, U32_BYTES, tlv.color);
+        addLeafNode(node, 'Originator ASN', end + U32_BYTES, U32_BYTES, tlv.originatorAs);
+        addLeafNode(
+            node,
+            'Originator Address',
+            end + LS_POLICY_COLOR_AS_BYTES,
+            tlv.length - LS_POLICY_FIXED_BYTES - endpointLength,
+            tlv.originatorAddress
+        );
+        addLeafNode(node, 'Discriminator', offset + tlv.length - U32_BYTES, U32_BYTES, tlv.discriminator);
+    } else if (tlv.type === LS_TLV.SID_STRUCTURE && tlv.sidStructure) {
         const lengths = tlv.sidStructure;
         addLeafNode(node, 'Locator Block Length', offset, 1, lengths.locatorBlockLength);
         addLeafNode(node, 'Locator Node Length', offset + 1, 1, lengths.locatorNodeLength);
-        addLeafNode(node, 'Function Length', offset + 2, 1, lengths.functionLength);
-        addLeafNode(node, 'Argument Length', offset + 3, 1, lengths.argumentLength);
-    } else if (tlv.type === 1038 && tlv.flags !== undefined) {
-        addLeafNode(node, 'Flags', offset, 2, tlv.display);
-    } else if (tlv.type === 1162 && tlv.metric !== undefined) {
+        addLeafNode(node, 'Function Length', offset + SID_FUNCTION_OFFSET, 1, lengths.functionLength);
+        addLeafNode(node, 'Argument Length', offset + SID_ARGUMENT_OFFSET, 1, lengths.argumentLength);
+    } else if (tlv.type === LS_TLV.SRV6_CAPABILITIES && tlv.flags !== undefined) {
+        addLeafNode(node, 'Flags', offset, U16_BYTES, tlv.display);
+    } else if (tlv.type === LS_TLV.SRV6_LOCATOR && tlv.metric !== undefined) {
         addLeafNode(node, 'Flags', offset, 1, tlv.flags);
         addLeafNode(node, 'Algorithm', offset + 1, 1, tlv.algorithm);
-        addLeafNode(node, 'Metric', offset + 4, 4, tlv.metric);
-    } else if (tlv.type === 1251 && tlv.peerBgpId) {
+        addLeafNode(node, 'Metric', offset + U32_BYTES, U32_BYTES, tlv.metric);
+    } else if (tlv.type === LS_TLV.PEER_NODE_SID && tlv.peerBgpId) {
         addLeafNode(node, 'Flags', offset, 1, tlv.flags);
         addLeafNode(node, 'Weight', offset + 1, 1, tlv.weight);
-        addLeafNode(node, 'Peer AS Number', offset + 4, 4, tlv.peerAs);
-        addLeafNode(node, 'Peer BGP Identifier', offset + 8, 4, tlv.peerBgpId);
+        addLeafNode(node, 'Peer AS Number', offset + U32_BYTES, U32_BYTES, tlv.peerAs);
+        addLeafNode(
+            node,
+            'Peer BGP Identifier',
+            offset + U32_BYTES + U32_BYTES,
+            BgpConst.IP_HOST_BYTE_LEN,
+            tlv.peerBgpId
+        );
     } else if (tlv.endpointBehavior !== undefined) {
-        addLeafNode(node, 'Endpoint Behavior', offset, 2, `${tlv.endpointBehavior} (${tlv.endpointBehaviorName})`);
-        addLeafNode(node, 'Flags', offset + 2, 1, tlv.flags);
-        addLeafNode(node, 'Algorithm', offset + 3, 1, tlv.algorithm);
+        addLeafNode(
+            node,
+            'Endpoint Behavior',
+            offset,
+            U16_BYTES,
+            `${tlv.endpointBehavior} (${tlv.endpointBehaviorName})`
+        );
+        addLeafNode(node, 'Flags', offset + U16_BYTES, 1, tlv.flags);
+        addLeafNode(node, 'Algorithm', offset + U16_BYTES + 1, 1, tlv.algorithm);
         if (tlv.sid) {
-            const neighborLength = tlv.type === 1107 ? 6 : tlv.type === 1108 ? 4 : 0;
-            addLeafNode(node, 'Weight', offset + 4, 1, tlv.weight);
-            if (neighborLength) addLeafNode(node, 'Neighbor ID', offset + 6, neighborLength, tlv.neighborId);
-            addLeafNode(node, 'SID', offset + 6 + neighborLength, 16, tlv.sid);
+            const neighborLength =
+                tlv.type === LS_TLV.ISIS_LAN_END_X
+                    ? ISIS_SYSTEM_ID_BYTES
+                    : tlv.type === LS_TLV.OSPF_LAN_END_X
+                      ? BgpConst.IP_HOST_BYTE_LEN
+                      : 0;
+            addLeafNode(node, 'Weight', offset + U32_BYTES, 1, tlv.weight);
+            if (neighborLength)
+                addLeafNode(node, 'Neighbor ID', offset + END_X_FIXED_BYTES, neighborLength, tlv.neighborId);
+            addLeafNode(node, 'SID', offset + END_X_FIXED_BYTES + neighborLength, BgpConst.IPV6_HOST_BYTE_LEN, tlv.sid);
         }
     } else addLeafNode(node, 'Value', offset, tlv.length, tlv.display ?? tlv.value);
     if (tlv.subTlvs && Number.isInteger(tlv.subTlvOffset)) addBgpLsTlvs(node, tlv.subTlvs, offset + tlv.subTlvOffset);
@@ -207,16 +282,16 @@ function addBgpLsTlvs(parent, tlvs, offset) {
     for (const tlv of tlvs) {
         const name = `TLV ${tlv.type} (${tlv.typeName})`;
         const value = tlv.display ?? tlv.value;
-        const node = addLeafNode(parent, name, offset, 4 + tlv.length, tlv.children ? '' : value);
-        addLeafNode(node, 'Type', offset, 2, tlv.type);
-        addLeafNode(node, 'Length', offset + 2, 2, tlv.length);
-        if (tlv.children) addBgpLsTlvs(node, tlv.children, offset + 4);
+        const node = addLeafNode(parent, name, offset, TLV_HEADER_BYTES + tlv.length, tlv.children ? '' : value);
+        addLeafNode(node, 'Type', offset, U16_BYTES, tlv.type);
+        addLeafNode(node, 'Length', offset + U16_BYTES, U16_BYTES, tlv.length);
+        if (tlv.children) addBgpLsTlvs(node, tlv.children, offset + TLV_HEADER_BYTES);
         else {
-            addBgpLsValue(node, tlv, offset + 4);
-            if (tlv.warning) addLeafNode(node, 'Warning', offset + 4, tlv.length, tlv.warning);
-            if (tlv.error) addLeafNode(node, 'Malformed BGP-LS TLV', offset + 4, tlv.length, tlv.error);
+            addBgpLsValue(node, tlv, offset + TLV_HEADER_BYTES);
+            if (tlv.warning) addLeafNode(node, 'Warning', offset + TLV_HEADER_BYTES, tlv.length, tlv.warning);
+            if (tlv.error) addLeafNode(node, 'Malformed BGP-LS TLV', offset + TLV_HEADER_BYTES, tlv.length, tlv.error);
         }
-        offset += 4 + tlv.length;
+        offset += TLV_HEADER_BYTES + tlv.length;
     }
     return offset;
 }
@@ -274,19 +349,25 @@ function addParsedNlriNodes(parentNode, buffer, offset, endOffset, afi, safi, no
         addRouteFieldIfPresent(routeNode, 'Prefix', routeNode.value);
         addRouteFieldIfPresent(routeNode, 'Length', route.length);
         if (route.distinguisher !== undefined && route.endpoint) {
-            addLeafNode(routeNode, 'Distinguisher', routeOffset + 1, 4, route.distinguisher);
-            addLeafNode(routeNode, 'Color', routeOffset + 5, 4, route.color);
-            addLeafNode(routeNode, 'Endpoint', routeOffset + 9, route.nlriBits / 8 - 8, route.endpoint);
+            addLeafNode(routeNode, 'Distinguisher', routeOffset + 1, U32_BYTES, route.distinguisher);
+            addLeafNode(routeNode, 'Color', routeOffset + 1 + U32_BYTES, U32_BYTES, route.color);
+            addLeafNode(
+                routeNode,
+                'Endpoint',
+                routeOffset + 1 + SR_POLICY_FIXED_BYTES,
+                route.nlriBits / OCTET_BITS - SR_POLICY_FIXED_BYTES,
+                route.endpoint
+            );
         }
         if (afi === BgpConst.BGP_AFI_TYPE.AFI_BGP_LS && route.valid && route.identifier) {
-            let start = routeOffset + 4;
+            let start = routeOffset + TLV_HEADER_BYTES;
             if (route.vpn) {
                 addLeafNode(routeNode, 'Route Distinguisher', start, BgpConst.BGP_RD_LEN, route.rd);
                 start += BgpConst.BGP_RD_LEN;
             }
             addLeafNode(routeNode, 'Protocol-ID', start, 1, `${route.protocolId} (${route.protocol})`);
-            addLeafNode(routeNode, 'Identifier', start + 1, 8, route.identifier);
-            addBgpLsTlvs(routeNode, route.descriptors, start + 9);
+            addLeafNode(routeNode, 'Identifier', start + 1, BGP_LS_ID_BYTES, route.identifier);
+            addBgpLsTlvs(routeNode, route.descriptors, start + 1 + BGP_LS_ID_BYTES);
         }
         addRouteFieldIfPresent(routeNode, 'Route Type', route.routeType);
         addRouteFieldIfPresent(routeNode, 'Route Type Name', route.routeTypeName);
@@ -316,8 +397,8 @@ function formatMplsLabel(raw24) {
     if (raw24 === 0) {
         return 'No Label';
     }
-    const label = raw24 >> 4;
-    const bottom = (raw24 & 0x1) === 1;
+    const label = raw24 >> MPLS_LABEL_SHIFT;
+    const bottom = (raw24 & MPLS_BOTTOM_OF_STACK) !== 0;
     return `Label ${label}${bottom ? ' (Bottom)' : ''}`;
 }
 
@@ -331,14 +412,14 @@ function addSrv6SidStructureNode(buffer, sidInfoNode, subSubOffset, length) {
     };
 
     const fields = [
-        ['Locator Block Length', 0],
-        ['Locator Node Length', 1],
-        ['Function Length', 2],
-        ['Argument Length', 3],
-        ['Transposition Length', 4],
-        ['Transposition Offset', 5]
+        'Locator Block Length',
+        'Locator Node Length',
+        'Function Length',
+        'Argument Length',
+        'Transposition Length',
+        'Transposition Offset'
     ];
-    fields.forEach(([name, relativeOffset]) => {
+    fields.forEach((name, relativeOffset) => {
         if (relativeOffset < length) {
             structureNode.children.push({
                 name,
@@ -356,7 +437,7 @@ function addSrv6SidStructureNode(buffer, sidInfoNode, subSubOffset, length) {
 function addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, startOffset, endOffset) {
     let offset = startOffset;
     while (offset < endOffset) {
-        if (offset + 3 > endOffset) {
+        if (offset + PREFIX_SID_HEADER_BYTES > endOffset) {
             sidInfoNode.children.push({
                 name: 'Malformed Sub-Sub-TLV',
                 offset,
@@ -369,11 +450,11 @@ function addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, startOffset, endOffse
 
         const type = buffer[offset];
         const length = buffer.readUInt16BE(offset + 1);
-        const valueOffset = offset + 3;
+        const valueOffset = offset + PREFIX_SID_HEADER_BYTES;
         const subSubNode = {
             name: `Sub-Sub-TLV ${type} (${bgpAddressFamily.getSrv6ServiceDataSubSubTlvTypeName(type)})`,
             offset,
-            length: Math.min(3 + length, endOffset - offset),
+            length: Math.min(PREFIX_SID_HEADER_BYTES + length, endOffset - offset),
             value: '',
             children: [
                 {
@@ -386,7 +467,7 @@ function addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, startOffset, endOffse
                 {
                     name: 'Length',
                     offset: offset + 1,
-                    length: 2,
+                    length: U16_BYTES,
                     value: length,
                     children: []
                 }
@@ -399,7 +480,7 @@ function addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, startOffset, endOffse
             break;
         }
 
-        if (type === 1) {
+        if (type === SID_STRUCTURE_SUB_SUB_TLV) {
             addSrv6SidStructureNode(buffer, subSubNode, valueOffset, length);
         } else {
             subSubNode.value = buffer.subarray(valueOffset, valueOffset + length).toString('hex');
@@ -418,15 +499,15 @@ function addSrv6SidInformationNode(buffer, serviceNode, offset, length) {
     };
     serviceNode.children.push(sidInfoNode);
 
-    if (length < 21) {
-        sidInfoNode.value = 'Malformed: length must be at least 21';
+    if (length < SID_INFO_FIXED_BYTES) {
+        sidInfoNode.value = `Malformed: length must be at least ${SID_INFO_FIXED_BYTES}`;
         return;
     }
 
-    const sid = ipv6BufferToString(buffer.subarray(offset + 1, offset + 17), BgpConst.IPV6_HOST_LEN);
-    const flags = buffer[offset + 17];
-    const behavior = buffer.readUInt16BE(offset + 18);
-    const reserved2 = buffer[offset + 20];
+    const sid = ipv6BufferToString(buffer.subarray(offset + 1, offset + SID_FLAGS_OFFSET), BgpConst.IPV6_HOST_LEN);
+    const flags = buffer[offset + SID_FLAGS_OFFSET];
+    const behavior = buffer.readUInt16BE(offset + SID_BEHAVIOR_OFFSET);
+    const reserved2 = buffer[offset + SID_RESERVED_OFFSET];
 
     sidInfoNode.value = `${sid} ${bgpAddressFamily.getSrv6EndpointBehaviorName(behavior)}`;
     sidInfoNode.children.push(
@@ -440,38 +521,45 @@ function addSrv6SidInformationNode(buffer, serviceNode, offset, length) {
         {
             name: 'SRv6 SID',
             offset: offset + 1,
-            length: 16,
+            length: BgpConst.IPV6_HOST_BYTE_LEN,
             value: sid,
             children: []
         },
         {
             name: 'Flags',
-            offset: offset + 17,
+            offset: offset + SID_FLAGS_OFFSET,
             length: 1,
             value: `0x${flags.toString(16).padStart(2, '0')}`,
             children: []
         },
         {
             name: 'Endpoint Behavior',
-            offset: offset + 18,
-            length: 2,
+            offset: offset + SID_BEHAVIOR_OFFSET,
+            length: U16_BYTES,
             value: `${behavior} (${bgpAddressFamily.getSrv6EndpointBehaviorName(behavior)})`,
             children: []
         },
         {
             name: 'Reserved',
-            offset: offset + 20,
+            offset: offset + SID_RESERVED_OFFSET,
             length: 1,
             value: reserved2,
             children: []
         }
     );
 
-    addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, offset + 21, offset + length);
+    addSrv6ServiceDataSubSubTlvs(buffer, sidInfoNode, offset + SID_INFO_FIXED_BYTES, offset + length);
 }
 
 function addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffset, length) {
-    const serviceName = type === 5 ? 'SRv6 L3' : type === 6 ? 'SRv6 L2' : type === 4 ? 'SRv6 VPN' : 'SRv6';
+    const serviceName =
+        type === PREFIX_SID_TLV.SRV6_L3_SERVICE
+            ? 'SRv6 L3'
+            : type === PREFIX_SID_TLV.SRV6_L2_SERVICE
+              ? 'SRv6 L2'
+              : type === PREFIX_SID_TLV.SRV6_VPN
+                ? 'SRv6 VPN'
+                : 'SRv6';
     if (length >= 1) {
         tlvNode.children.push({
             name: 'Reserved',
@@ -486,7 +574,7 @@ function addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOff
     const endOffset = valueOffset + length;
     const sidSummaries = [];
     while (offset < endOffset) {
-        if (offset + 3 > endOffset) {
+        if (offset + PREFIX_SID_HEADER_BYTES > endOffset) {
             tlvNode.children.push({
                 name: 'Malformed Sub-TLV',
                 offset,
@@ -499,11 +587,11 @@ function addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOff
 
         const subType = buffer[offset];
         const subLength = buffer.readUInt16BE(offset + 1);
-        const subValueOffset = offset + 3;
+        const subValueOffset = offset + PREFIX_SID_HEADER_BYTES;
         const subNode = {
             name: `Sub-TLV ${subType} (${bgpAddressFamily.getSrv6ServiceSubTlvTypeName(subType)})`,
             offset,
-            length: Math.min(3 + subLength, endOffset - offset),
+            length: Math.min(PREFIX_SID_HEADER_BYTES + subLength, endOffset - offset),
             value: '',
             children: []
         };
@@ -514,14 +602,14 @@ function addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOff
             break;
         }
 
-        if (subType === 1) {
+        if (subType === SID_INFORMATION_SUB_TLV) {
             addSrv6SidInformationNode(buffer, subNode, subValueOffset, subLength);
-            if (subLength >= 20) {
+            if (subLength >= SID_RESERVED_OFFSET) {
                 const sid = ipv6BufferToString(
-                    buffer.subarray(subValueOffset + 1, subValueOffset + 17),
+                    buffer.subarray(subValueOffset + 1, subValueOffset + SID_FLAGS_OFFSET),
                     BgpConst.IPV6_HOST_LEN
                 );
-                const behavior = buffer.readUInt16BE(subValueOffset + 18);
+                const behavior = buffer.readUInt16BE(subValueOffset + SID_BEHAVIOR_OFFSET);
                 sidSummaries.push(`${sid} ${bgpAddressFamily.getSrv6EndpointBehaviorName(behavior)}`);
             }
         } else {
@@ -537,7 +625,7 @@ function addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOff
 }
 
 function addPrefixSidTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffset, length) {
-    if (type === 1) {
+    if (type === PREFIX_SID_TLV.LABEL_INDEX) {
         if (length >= 1) {
             tlvNode.children.push({
                 name: 'Reserved',
@@ -547,11 +635,11 @@ function addPrefixSidTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffse
                 children: []
             });
         }
-        if (length >= 3) {
+        if (length >= LABEL_INDEX_OFFSET) {
             tlvNode.children.push({
                 name: 'Flags',
                 offset: valueOffset + 1,
-                length: 2,
+                length: U16_BYTES,
                 value: `0x${buffer
                     .readUInt16BE(valueOffset + 1)
                     .toString(16)
@@ -559,12 +647,12 @@ function addPrefixSidTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffse
                 children: []
             });
         }
-        if (length >= 7) {
-            const labelIndex = buffer.readUInt32BE(valueOffset + 3);
+        if (length >= LABEL_INDEX_OFFSET + U32_BYTES) {
+            const labelIndex = buffer.readUInt32BE(valueOffset + LABEL_INDEX_OFFSET);
             tlvNode.children.push({
                 name: 'Label Index',
-                offset: valueOffset + 3,
-                length: 4,
+                offset: valueOffset + LABEL_INDEX_OFFSET,
+                length: U32_BYTES,
                 value: labelIndex,
                 children: []
             });
@@ -576,47 +664,47 @@ function addPrefixSidTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffse
         return;
     }
 
-    if (type === 3) {
-        if (length >= 2) {
+    if (type === PREFIX_SID_TLV.ORIGINATOR_SRGB) {
+        if (length >= U16_BYTES) {
             tlvNode.children.push({
                 name: 'Flags',
                 offset: valueOffset,
-                length: 2,
+                length: U16_BYTES,
                 value: `0x${buffer.readUInt16BE(valueOffset).toString(16).padStart(4, '0')}`,
                 children: []
             });
         }
 
         const ranges = [];
-        let rangeOffset = valueOffset + 2;
+        let rangeOffset = valueOffset + U16_BYTES;
         let rangeIndex = 1;
-        while (rangeOffset + 6 <= valueOffset + length) {
+        while (rangeOffset + SRGB_RANGE_BYTES <= valueOffset + length) {
             const start = readUint24BE(buffer, rangeOffset);
-            const range = readUint24BE(buffer, rangeOffset + 3);
+            const range = readUint24BE(buffer, rangeOffset + MPLS_ENTRY_BYTES);
             ranges.push(`${start}+${range}`);
             tlvNode.children.push({
                 name: `SRGB Range ${rangeIndex}`,
                 offset: rangeOffset,
-                length: 6,
+                length: SRGB_RANGE_BYTES,
                 value: `${start}+${range}`,
                 children: [
                     {
                         name: 'Start Label',
                         offset: rangeOffset,
-                        length: 3,
+                        length: MPLS_ENTRY_BYTES,
                         value: start,
                         children: []
                     },
                     {
                         name: 'Range Size',
-                        offset: rangeOffset + 3,
-                        length: 3,
+                        offset: rangeOffset + MPLS_ENTRY_BYTES,
+                        length: MPLS_ENTRY_BYTES,
                         value: range,
                         children: []
                     }
                 ]
             });
-            rangeOffset += 6;
+            rangeOffset += SRGB_RANGE_BYTES;
             rangeIndex += 1;
         }
         tlvNode.value = ranges.length > 0 ? `SRGB ${ranges.join(',')}` : 'SRGB';
@@ -627,7 +715,14 @@ function addPrefixSidTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffse
         }
     }
 
-    if (type === 4 || type === 5 || type === 6 || type === 7) {
+    if (
+        [
+            PREFIX_SID_TLV.SRV6_VPN,
+            PREFIX_SID_TLV.SRV6_L3_SERVICE,
+            PREFIX_SID_TLV.SRV6_L2_SERVICE,
+            PREFIX_SID_TLV.SRV6_TRANSPORT
+        ].includes(type)
+    ) {
         addSrv6ServiceTlvDetails(buffer, prefixSidNode, tlvNode, type, valueOffset, length);
     }
 }
@@ -645,7 +740,7 @@ function addPrefixSidAttributeNode(buffer, attrNode, valueOffset, attrLength) {
     let tlvOffset = valueOffset;
     const attrEnd = valueOffset + attrLength;
     while (tlvOffset < attrEnd) {
-        if (tlvOffset + 3 > attrEnd) {
+        if (tlvOffset + PREFIX_SID_HEADER_BYTES > attrEnd) {
             prefixSidNode.children.push({
                 name: 'Malformed TLV',
                 offset: tlvOffset,
@@ -658,12 +753,12 @@ function addPrefixSidAttributeNode(buffer, attrNode, valueOffset, attrLength) {
 
         const type = buffer[tlvOffset];
         const length = buffer.readUInt16BE(tlvOffset + 1);
-        const valueOffsetForTlv = tlvOffset + 3;
+        const valueOffsetForTlv = tlvOffset + PREFIX_SID_HEADER_BYTES;
         const tlvEnd = valueOffsetForTlv + length;
         const tlvNode = {
             name: `TLV ${type} (${bgpAddressFamily.getBgpPrefixSidTlvTypeName(type)})`,
             offset: tlvOffset,
-            length: Math.min(3 + length, attrEnd - tlvOffset),
+            length: Math.min(PREFIX_SID_HEADER_BYTES + length, attrEnd - tlvOffset),
             value: '',
             children: [
                 {
@@ -676,7 +771,7 @@ function addPrefixSidAttributeNode(buffer, attrNode, valueOffset, attrLength) {
                 {
                     name: 'Length',
                     offset: tlvOffset + 1,
-                    length: 2,
+                    length: U16_BYTES,
                     value: length,
                     children: []
                 }
@@ -738,7 +833,7 @@ function parseBgpPacket(buffer, tree, offset = 0) {
 
         // 检查BGP标记是否有效（16字节的0xFF）
         const marker = buffer.subarray(curOffset, curOffset + BgpConst.BGP_MARKER_LEN);
-        if (!marker.every(byte => byte === 0xff)) {
+        if (!marker.every(byte => byte === MARKER_BYTE)) {
             return {
                 valid: false,
                 error: 'Invalid BGP marker',
@@ -752,12 +847,12 @@ function parseBgpPacket(buffer, tree, offset = 0) {
         const lengthNode = {
             name: 'Length',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: length,
             children: []
         };
         headerNode.children.push(lengthNode);
-        curOffset += 2;
+        curOffset += U16_BYTES;
         if (length < BgpConst.BGP_HEAD_LEN || length > BgpConst.BGP_MAX_PKT_SIZE) {
             return {
                 valid: false,
@@ -865,36 +960,36 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
     const asnNode = {
         name: 'ASN',
         offset: curOffset,
-        length: 2,
+        length: U16_BYTES,
         value: asn,
         children: []
     };
     parentNode.children.push(asnNode);
-    curOffset += 2;
+    curOffset += U16_BYTES;
 
     // 保持时间
     const holdTime = buffer.readUInt16BE(curOffset);
     const holdTimeNode = {
         name: 'Hold Time',
         offset: curOffset,
-        length: 2,
+        length: U16_BYTES,
         value: holdTime,
         children: []
     };
     parentNode.children.push(holdTimeNode);
-    curOffset += 2;
+    curOffset += U16_BYTES;
 
     // BGP标识符（路由器ID）
-    const ipStr = ipv4BufferToString(buffer.subarray(curOffset, curOffset + 4));
+    const ipStr = ipv4BufferToString(buffer.subarray(curOffset, curOffset + BgpConst.IP_HOST_BYTE_LEN));
     const bgpIdNode = {
         name: 'BGP Identifier (Router ID)',
         offset: curOffset,
-        length: 4,
+        length: BgpConst.IP_HOST_BYTE_LEN,
         value: ipStr,
         children: []
     };
     parentNode.children.push(bgpIdNode);
-    curOffset += 4;
+    curOffset += BgpConst.IP_HOST_BYTE_LEN;
 
     // 可选参数长度
     const optParamLen = buffer[curOffset];
@@ -922,7 +1017,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
         const optParamsEnd = Math.min(curOffset + optParamLen, messageEndOffset);
 
         while (curOffset < optParamsEnd) {
-            if (curOffset + 2 > optParamsEnd) {
+            if (curOffset + OPEN_PARAMETER_HEADER_BYTES > optParamsEnd) {
                 optParamsNode.children.push(
                     createTreeNode(
                         'Malformed Parameter',
@@ -940,7 +1035,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
             const paramNode = {
                 name: `Parameter (Type: ${paramType})`,
                 offset: curOffset,
-                length: paramLen + 2, // Including type and length fields
+                length: paramLen + OPEN_PARAMETER_HEADER_BYTES, // Including type and length fields
                 value: '',
                 children: []
             };
@@ -966,7 +1061,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
             };
             paramNode.children.push(paramLenNode);
 
-            curOffset += 2;
+            curOffset += OPEN_PARAMETER_HEADER_BYTES;
 
             // Parameter type 2 is capability
             if (paramType === BgpConst.BGP_OPEN_OPT_TYPE.OPT_TYPE) {
@@ -983,7 +1078,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                 const capEndOffset = Math.min(capOffset + paramLen, optParamsEnd);
 
                 while (capOffset < capEndOffset) {
-                    if (capOffset + 2 > capEndOffset) {
+                    if (capOffset + CAPABILITY_HEADER_BYTES > capEndOffset) {
                         capabilitiesNode.children.push(
                             createTreeNode(
                                 'Malformed Capability',
@@ -1001,7 +1096,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                     const capabilityNode = {
                         name: `Capability (Code: ${capCode} - ${getBgpOpenCapabilityName(capCode)})`,
                         offset: capOffset,
-                        length: capLen + 2, // Including code and length fields
+                        length: capLen + CAPABILITY_HEADER_BYTES, // Including code and length fields
                         value: '',
                         children: []
                     };
@@ -1027,7 +1122,7 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                     };
                     capabilityNode.children.push(capLenNode);
 
-                    capOffset += 2;
+                    capOffset += CAPABILITY_HEADER_BYTES;
 
                     // Capability Value
                     if (capLen > 0) {
@@ -1036,17 +1131,17 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                         // Parse capability-specific data
                         switch (capCode) {
                             case BgpConst.BGP_OPEN_CAP_CODE.MULTIPROTOCOL_EXTENSIONS:
-                                if (capLen >= 4) {
+                                if (capLen >= MP_CAPABILITY_BYTES) {
                                     const afi = buffer.readUInt16BE(valueOffset);
                                     const afiNode = {
                                         name: 'AFI',
                                         offset: valueOffset,
-                                        length: 2,
+                                        length: U16_BYTES,
                                         value: `${afi} (${getBgpAfiName(afi)})`,
                                         children: []
                                     };
                                     capabilityNode.children.push(afiNode);
-                                    valueOffset += 2;
+                                    valueOffset += U16_BYTES;
 
                                     const reserved = buffer[valueOffset];
                                     const reservedNode = {
@@ -1078,19 +1173,25 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                                         'Aggregation (A)',
                                         valueOffset,
                                         1,
-                                        buffer[valueOffset] >>> 7
+                                        Number((buffer[valueOffset] & UNREACHABILITY_AGGREGATION) !== 0)
                                     );
-                                    addLeafNode(capabilityNode, 'Reserved', valueOffset, 1, buffer[valueOffset] & 0x7f);
+                                    addLeafNode(
+                                        capabilityNode,
+                                        'Reserved',
+                                        valueOffset,
+                                        1,
+                                        buffer[valueOffset] & ~UNREACHABILITY_AGGREGATION
+                                    );
                                 }
                                 break;
 
                             case BgpConst.BGP_OPEN_CAP_CODE.FOUR_OCTET_AS:
-                                if (capLen >= 4) {
+                                if (capLen >= U32_BYTES) {
                                     const as4 = buffer.readUInt32BE(valueOffset);
                                     const as4Node = {
                                         name: '4-Octet AS Number',
                                         offset: valueOffset,
-                                        length: 4,
+                                        length: U32_BYTES,
                                         value: as4,
                                         children: []
                                     };
@@ -1117,35 +1218,41 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                                 let tupleIndex = 0;
                                 const tupleEnd = valueOffset + capLen;
                                 const tupleSummaries = [];
-                                while (tupleOffset + 6 <= tupleEnd) {
+                                while (tupleOffset + EXTENDED_NEXT_HOP_TUPLE_BYTES <= tupleEnd) {
                                     const afi = buffer.readUInt16BE(tupleOffset);
-                                    const safi = buffer.readUInt16BE(tupleOffset + 2);
-                                    const nextHopAfi = buffer.readUInt16BE(tupleOffset + 4);
+                                    const safi = buffer.readUInt16BE(tupleOffset + U16_BYTES);
+                                    const nextHopAfi = buffer.readUInt16BE(tupleOffset + U32_BYTES);
                                     const tupleNode = createTreeNode(
                                         `Next Hop Tuple ${tupleIndex + 1}`,
                                         tupleOffset,
-                                        6,
+                                        EXTENDED_NEXT_HOP_TUPLE_BYTES,
                                         `${getBgpAfiName(afi)}/${getBgpSafiName(safi)}/${getIpTypeName(nextHopAfi)}`,
                                         []
                                     );
                                     capabilityNode.children.push(tupleNode);
-                                    addLeafNode(tupleNode, 'AFI', tupleOffset, 2, `${afi} (${getBgpAfiName(afi)})`);
+                                    addLeafNode(
+                                        tupleNode,
+                                        'AFI',
+                                        tupleOffset,
+                                        U16_BYTES,
+                                        `${afi} (${getBgpAfiName(afi)})`
+                                    );
                                     addLeafNode(
                                         tupleNode,
                                         'SAFI',
-                                        tupleOffset + 2,
-                                        2,
+                                        tupleOffset + U16_BYTES,
+                                        U16_BYTES,
                                         `${safi} (${getBgpSafiName(safi)})`
                                     );
                                     addLeafNode(
                                         tupleNode,
                                         'Next Hop AFI',
-                                        tupleOffset + 4,
-                                        2,
+                                        tupleOffset + U32_BYTES,
+                                        U16_BYTES,
                                         `${nextHopAfi} (${getIpTypeName(nextHopAfi)})`
                                     );
                                     tupleSummaries.push(tupleNode.value);
-                                    tupleOffset += 6;
+                                    tupleOffset += EXTENDED_NEXT_HOP_TUPLE_BYTES;
                                     tupleIndex += 1;
                                 }
                                 if (tupleOffset < tupleEnd) {
@@ -1168,35 +1275,41 @@ function parseOpenMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
                                 let tupleIndex = 0;
                                 const tupleEnd = valueOffset + capLen;
                                 const tupleSummaries = [];
-                                while (tupleOffset + 4 <= tupleEnd) {
+                                while (tupleOffset + ADD_PATH_TUPLE_BYTES <= tupleEnd) {
                                     const afi = buffer.readUInt16BE(tupleOffset);
-                                    const safi = buffer[tupleOffset + 2];
-                                    const sendReceive = buffer[tupleOffset + 3];
+                                    const safi = buffer[tupleOffset + U16_BYTES];
+                                    const sendReceive = buffer[tupleOffset + AFI_SAFI_BYTES];
                                     const tupleNode = createTreeNode(
                                         `ADD-PATH Tuple ${tupleIndex + 1}`,
                                         tupleOffset,
-                                        4,
+                                        ADD_PATH_TUPLE_BYTES,
                                         `${getBgpAfiName(afi)}/${getBgpSafiName(safi)}: ${getBgpAddPathTypeName(sendReceive)}`,
                                         []
                                     );
                                     capabilityNode.children.push(tupleNode);
-                                    addLeafNode(tupleNode, 'AFI', tupleOffset, 2, `${afi} (${getBgpAfiName(afi)})`);
+                                    addLeafNode(
+                                        tupleNode,
+                                        'AFI',
+                                        tupleOffset,
+                                        U16_BYTES,
+                                        `${afi} (${getBgpAfiName(afi)})`
+                                    );
                                     addLeafNode(
                                         tupleNode,
                                         'SAFI',
-                                        tupleOffset + 2,
+                                        tupleOffset + U16_BYTES,
                                         1,
                                         `${safi} (${getBgpSafiName(safi)})`
                                     );
                                     addLeafNode(
                                         tupleNode,
                                         'Send/Receive',
-                                        tupleOffset + 3,
+                                        tupleOffset + AFI_SAFI_BYTES,
                                         1,
                                         `${sendReceive} (${getBgpAddPathTypeName(sendReceive)})`
                                     );
                                     tupleSummaries.push(tupleNode.value);
-                                    tupleOffset += 4;
+                                    tupleOffset += ADD_PATH_TUPLE_BYTES;
                                     tupleIndex += 1;
                                 }
                                 if (tupleOffset < tupleEnd) {
@@ -1254,7 +1367,7 @@ function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, typeCode) {
 
     const { segments, asnSize, errors } = parseAsPath(
         buffer.subarray(valueOffset, attrValueEnd),
-        typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH ? 4 : undefined
+        typeCode === BgpConst.BGP_PATH_ATTR.AS4_PATH ? U32_BYTES : undefined
     );
     let offset = valueOffset;
     const summaries = [];
@@ -1263,13 +1376,13 @@ function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, typeCode) {
         const segmentNode = createTreeNode(
             `Segment ${summaries.length + 1} (${typeName})`,
             offset,
-            2 + asNumbers.length * asnSize,
+            AS_SEGMENT_HEADER_BYTES + asNumbers.length * asnSize,
             summary
         );
         asPathNode.children.push(segmentNode);
         addLeafNode(segmentNode, 'Type', offset, 1, `${type} (${typeName})`);
         addLeafNode(segmentNode, 'Length', offset + 1, 1, asNumbers.length);
-        offset += 2;
+        offset += AS_SEGMENT_HEADER_BYTES;
         asNumbers.forEach((asn, i) => {
             addLeafNode(segmentNode, `AS${i + 1}`, offset, asnSize, asn);
             offset += asnSize;
@@ -1281,18 +1394,18 @@ function addAsPathNode(buffer, attrNode, valueOffset, attrValueEnd, typeCode) {
 }
 
 function addAggregatorNode(buffer, attrNode, valueOffset, attrLength, nodeName) {
-    const asnSize = attrLength - 4;
+    const asnSize = attrLength - BgpConst.IP_HOST_BYTE_LEN;
     const aggregatorNode = createTreeNode(nodeName, valueOffset, attrLength, '', []);
     attrNode.children.push(aggregatorNode);
-    const aggregatorAs = asnSize === 2 ? buffer.readUInt16BE(valueOffset) : buffer.readUInt32BE(valueOffset);
+    const aggregatorAs = asnSize === U16_BYTES ? buffer.readUInt16BE(valueOffset) : buffer.readUInt32BE(valueOffset);
     const aggregatorIpOffset = valueOffset + asnSize;
     const aggregatorIp = ipv4BufferToString(
-        buffer.subarray(aggregatorIpOffset, aggregatorIpOffset + 4),
+        buffer.subarray(aggregatorIpOffset, aggregatorIpOffset + BgpConst.IP_HOST_BYTE_LEN),
         BgpConst.IP_HOST_LEN
     );
 
     addLeafNode(aggregatorNode, 'AS', valueOffset, asnSize, aggregatorAs);
-    addLeafNode(aggregatorNode, 'IP', aggregatorIpOffset, 4, aggregatorIp);
+    addLeafNode(aggregatorNode, 'IP', aggregatorIpOffset, BgpConst.IP_HOST_BYTE_LEN, aggregatorIp);
     aggregatorNode.value = `AS: ${aggregatorAs}, IP: ${aggregatorIp}`;
 }
 
@@ -1301,16 +1414,16 @@ function addCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd) {
     attrNode.children.push(communitiesNode);
     const values = [];
     let position = valueOffset;
-    while (position + 4 <= attrValueEnd) {
-        const community = parseStandardCommunity(buffer.subarray(position, position + 4));
-        const node = createTreeNode(`Community ${values.length + 1}`, position, 4, community.display);
-        addLeafNode(node, 'High-order', position, 2, buffer.readUInt16BE(position));
-        addLeafNode(node, 'Low-order', position + 2, 2, buffer.readUInt16BE(position + 2));
-        if (community.name) addLeafNode(node, 'Name', position, 4, community.name);
-        if (community.description) addLeafNode(node, 'Description', position, 4, community.description);
+    while (position + U32_BYTES <= attrValueEnd) {
+        const community = parseStandardCommunity(buffer.subarray(position, position + U32_BYTES));
+        const node = createTreeNode(`Community ${values.length + 1}`, position, U32_BYTES, community.display);
+        addLeafNode(node, 'High-order', position, U16_BYTES, buffer.readUInt16BE(position));
+        addLeafNode(node, 'Low-order', position + U16_BYTES, U16_BYTES, buffer.readUInt16BE(position + U16_BYTES));
+        if (community.name) addLeafNode(node, 'Name', position, U32_BYTES, community.name);
+        if (community.description) addLeafNode(node, 'Description', position, U32_BYTES, community.description);
         communitiesNode.children.push(node);
         values.push(community.display);
-        position += 4;
+        position += U32_BYTES;
     }
     if (position < attrValueEnd) {
         addLeafNode(
@@ -1327,45 +1440,51 @@ function addCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd) {
 function addExtendedCommunityFields(node, community, offset) {
     const fields = community.fields || {};
     const wideAdministrator = fields.administratorType === 'IPv4' || fields.administratorType === 'AS4';
+    const endByte = EXTENDED_COMMUNITY_BYTES - 1;
+    const endWord = EXTENDED_COMMUNITY_BYTES - U16_BYTES;
+    const endDword = EXTENDED_COMMUNITY_BYTES - U32_BYTES;
+    const globalBytes = wideAdministrator ? U32_BYTES : U16_BYTES;
+    const localBytes = wideAdministrator ? U16_BYTES : U32_BYTES;
     const metadata = {
-        globalAdministrator: ['Global Administrator', 2, wideAdministrator ? 4 : 2],
-        localAdministrator: ['Local Administrator', wideAdministrator ? 6 : 4, wideAdministrator ? 2 : 4],
+        globalAdministrator: ['Global Administrator', COMMUNITY_HEADER_BYTES, globalBytes],
+        localAdministrator: ['Local Administrator', COMMUNITY_HEADER_BYTES + globalBytes, localBytes],
         administratorType: ['Administrator Type', 0, 1],
-        flags: ['Flags', 2, ['color', 'l2Attributes'].includes(community.kind) ? 2 : 1],
-        color: ['Color', 4, 4],
-        colorOnly: ['Color-Only Type (CO)', 2, 1],
-        bandwidthBytesPerSecond: ['Bandwidth (bytes/s)', 4, 4],
-        bandwidthBitsPerSecond: ['Bandwidth (bits/s)', 4, 4],
-        trafficRateId: ['Traffic Rate ID', 2, 2],
-        rateBytesPerSecond: ['Traffic Rate (bytes/s)', 4, 4],
-        ratePacketsPerSecond: ['Traffic Rate (packets/s)', 4, 4],
-        dscp: ['DSCP', 7, 1],
-        tunnelType: ['Tunnel Type', 6, 2],
-        tunnelTypeName: ['Tunnel Type Name', 6, 2],
-        validationState: ['Validation State', 7, 1],
-        validationStateName: ['Validation State Name', 7, 1],
-        sticky: ['Sticky MAC', 2, 1],
-        sequenceNumber: ['Sequence Number', 4, 4],
-        singleActive: ['Single-Active', 2, 1],
-        redundancyMode: ['Redundancy Mode', 2, 1],
-        label: ['MPLS Label', 5, 3],
-        esImport: ['ES-Import Route Target', 2, 6],
-        macAddress: ["Router's MAC", 2, 6],
-        controlWord: ['Control Word', 2, 2],
-        primary: ['Primary', 2, 2],
-        backup: ['Backup', 2, 2],
-        mtu: ['MTU', 4, 2],
-        leaf: ['Leaf', 2, 1]
+        flags: ['Flags', COMMUNITY_HEADER_BYTES, ['color', 'l2Attributes'].includes(community.kind) ? U16_BYTES : 1],
+        color: ['Color', endDword, U32_BYTES],
+        colorOnly: ['Color-Only Type (CO)', COMMUNITY_HEADER_BYTES, 1],
+        bandwidthBytesPerSecond: ['Bandwidth (bytes/s)', endDword, U32_BYTES],
+        bandwidthBitsPerSecond: ['Bandwidth (bits/s)', endDword, U32_BYTES],
+        trafficRateId: ['Traffic Rate ID', COMMUNITY_HEADER_BYTES, U16_BYTES],
+        rateBytesPerSecond: ['Traffic Rate (bytes/s)', endDword, U32_BYTES],
+        ratePacketsPerSecond: ['Traffic Rate (packets/s)', endDword, U32_BYTES],
+        dscp: ['DSCP', endByte, 1],
+        tunnelType: ['Tunnel Type', endWord, U16_BYTES],
+        tunnelTypeName: ['Tunnel Type Name', endWord, U16_BYTES],
+        validationState: ['Validation State', endByte, 1],
+        validationStateName: ['Validation State Name', endByte, 1],
+        sticky: ['Sticky MAC', COMMUNITY_HEADER_BYTES, 1],
+        sequenceNumber: ['Sequence Number', endDword, U32_BYTES],
+        singleActive: ['Single-Active', COMMUNITY_HEADER_BYTES, 1],
+        redundancyMode: ['Redundancy Mode', COMMUNITY_HEADER_BYTES, 1],
+        label: ['MPLS Label', EXTENDED_COMMUNITY_BYTES - MPLS_ENTRY_BYTES, MPLS_ENTRY_BYTES],
+        esImport: ['ES-Import Route Target', COMMUNITY_HEADER_BYTES, ETH_MAC_LEN],
+        macAddress: ["Router's MAC", COMMUNITY_HEADER_BYTES, ETH_MAC_LEN],
+        controlWord: ['Control Word', COMMUNITY_HEADER_BYTES, U16_BYTES],
+        primary: ['Primary', COMMUNITY_HEADER_BYTES, U16_BYTES],
+        backup: ['Backup', COMMUNITY_HEADER_BYTES, U16_BYTES],
+        mtu: ['MTU', endDword, U16_BYTES],
+        leaf: ['Leaf', COMMUNITY_HEADER_BYTES, 1]
     };
     for (const [key, value] of Object.entries(fields)) {
-        const [label, start, length] = metadata[key] || [key, 0, 8];
+        const [label, start, length] = metadata[key] || [key, 0, EXTENDED_COMMUNITY_BYTES];
         addLeafNode(node, label, offset + start, length, typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value);
     }
-    if (community.name) addLeafNode(node, 'Name', offset, 8, community.name);
-    if (community.description) addLeafNode(node, 'Description', offset, 8, community.description);
+    if (community.name) addLeafNode(node, 'Name', offset, EXTENDED_COMMUNITY_BYTES, community.name);
+    if (community.description)
+        addLeafNode(node, 'Description', offset, EXTENDED_COMMUNITY_BYTES, community.description);
     addLeafNode(node, 'Transitive', offset, 1, community.transitive ? 'Yes' : 'No');
     for (const message of [...(community.warnings || []), ...(community.errors || [])]) {
-        addLeafNode(node, 'Diagnostic', offset, 8, message);
+        addLeafNode(node, 'Diagnostic', offset, EXTENDED_COMMUNITY_BYTES, message);
     }
 }
 
@@ -1377,12 +1496,12 @@ function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd)
     let commOffset = valueOffset;
     let index = 0;
     while (commOffset < attrValueEnd) {
-        const commLength = Math.min(8, attrValueEnd - commOffset);
+        const commLength = Math.min(EXTENDED_COMMUNITY_BYTES, attrValueEnd - commOffset);
         const commBuffer = buffer.subarray(commOffset, commOffset + commLength);
         let formatted;
         let community;
         try {
-            if (commLength === 8) community = parseExtendedCommunity(commBuffer);
+            if (commLength === EXTENDED_COMMUNITY_BYTES) community = parseExtendedCommunity(commBuffer);
             formatted = community ? community.formatted : `truncated(${commBuffer.toString('hex')})`;
         } catch (_error) {
             formatted = `unknown(${commBuffer.toString('hex')})`;
@@ -1393,7 +1512,7 @@ function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd)
         if (commLength >= 1) {
             addLeafNode(commNode, 'Type', commOffset, 1, `0x${buffer[commOffset].toString(16).padStart(2, '0')}`);
         }
-        if (commLength >= 2) {
+        if (commLength >= COMMUNITY_HEADER_BYTES) {
             addLeafNode(
                 commNode,
                 'Sub-Type',
@@ -1402,13 +1521,13 @@ function addExtendedCommunitiesNode(buffer, attrNode, valueOffset, attrValueEnd)
                 `0x${buffer[commOffset + 1].toString(16).padStart(2, '0')}`
             );
         }
-        if (commLength > 2) {
+        if (commLength > COMMUNITY_HEADER_BYTES) {
             addLeafNode(
                 commNode,
                 'Value',
-                commOffset + 2,
-                commLength - 2,
-                formatHex(buffer, commOffset + 2, commOffset + commLength)
+                commOffset + COMMUNITY_HEADER_BYTES,
+                commLength - COMMUNITY_HEADER_BYTES,
+                formatHex(buffer, commOffset + COMMUNITY_HEADER_BYTES, commOffset + commLength)
             );
         }
         if (community) addExtendedCommunityFields(commNode, community, commOffset);
@@ -1424,7 +1543,7 @@ function addPmsiTunnelNode(buffer, attrNode, valueOffset, attrValueEnd) {
     const pmsiNode = createTreeNode('PMSI Tunnel', valueOffset, attrValueEnd - valueOffset, '', []);
     attrNode.children.push(pmsiNode);
 
-    if (attrValueEnd - valueOffset < 5) {
+    if (attrValueEnd - valueOffset < PMSI_HEADER_BYTES) {
         pmsiNode.value = 'Truncated';
         addLeafNode(
             pmsiNode,
@@ -1438,20 +1557,20 @@ function addPmsiTunnelNode(buffer, attrNode, valueOffset, attrValueEnd) {
 
     const flags = buffer[valueOffset];
     const tunnelType = buffer[valueOffset + 1];
-    const rawLabel = readUint24BE(buffer, valueOffset + 2);
+    const rawLabel = readUint24BE(buffer, valueOffset + PMSI_LABEL_OFFSET);
     const label = formatMplsLabel(rawLabel);
     const tunnelTypeName = bgpAddressFamily.getPmsiTunnelTypeName(tunnelType);
 
     addLeafNode(pmsiNode, 'Flags', valueOffset, 1, `0x${flags.toString(16).padStart(2, '0')}`);
     addLeafNode(pmsiNode, 'Tunnel Type', valueOffset + 1, 1, `${tunnelType} (${tunnelTypeName})`);
-    addLeafNode(pmsiNode, 'MPLS Label', valueOffset + 2, 3, label);
-    if (valueOffset + 5 < attrValueEnd) {
+    addLeafNode(pmsiNode, 'MPLS Label', valueOffset + PMSI_LABEL_OFFSET, MPLS_ENTRY_BYTES, label);
+    if (valueOffset + PMSI_HEADER_BYTES < attrValueEnd) {
         addLeafNode(
             pmsiNode,
             'Tunnel Identifier',
-            valueOffset + 5,
-            attrValueEnd - valueOffset - 5,
-            formatHex(buffer, valueOffset + 5, attrValueEnd)
+            valueOffset + PMSI_HEADER_BYTES,
+            attrValueEnd - valueOffset - PMSI_HEADER_BYTES,
+            formatHex(buffer, valueOffset + PMSI_HEADER_BYTES, attrValueEnd)
         );
     }
 
@@ -1477,7 +1596,7 @@ function addTunnelEncapsulationNode(buffer, attrNode, valueOffset, attrValueEnd)
     let tlvIndex = 0;
     const summaries = [];
     while (tlvOffset < attrValueEnd) {
-        if (tlvOffset + 4 > attrValueEnd) {
+        if (tlvOffset + TLV_HEADER_BYTES > attrValueEnd) {
             encapNode.children.push(
                 createTreeNode('Malformed TLV', tlvOffset, attrValueEnd - tlvOffset, 'Truncated tunnel TLV header')
             );
@@ -1486,19 +1605,19 @@ function addTunnelEncapsulationNode(buffer, attrNode, valueOffset, attrValueEnd)
 
         const tunnelType = buffer.readUInt16BE(tlvOffset);
         const tunnelTypeName = bgpAddressFamily.getBgpTunnelTypeName(tunnelType);
-        const tlvLength = buffer.readUInt16BE(tlvOffset + 2);
-        const valueStart = tlvOffset + 4;
+        const tlvLength = buffer.readUInt16BE(tlvOffset + U16_BYTES);
+        const valueStart = tlvOffset + TLV_HEADER_BYTES;
         const valueEnd = Math.min(valueStart + tlvLength, attrValueEnd);
         const tlvNode = createTreeNode(
             `Tunnel TLV ${tlvIndex + 1}`,
             tlvOffset,
-            Math.min(4 + tlvLength, attrValueEnd - tlvOffset),
+            Math.min(TLV_HEADER_BYTES + tlvLength, attrValueEnd - tlvOffset),
             tunnelTypeName,
             []
         );
         encapNode.children.push(tlvNode);
-        addLeafNode(tlvNode, 'Tunnel Type', tlvOffset, 2, `${tunnelType} (${tunnelTypeName})`);
-        addLeafNode(tlvNode, 'Length', tlvOffset + 2, 2, tlvLength);
+        addLeafNode(tlvNode, 'Tunnel Type', tlvOffset, U16_BYTES, `${tunnelType} (${tunnelTypeName})`);
+        addLeafNode(tlvNode, 'Length', tlvOffset + U16_BYTES, U16_BYTES, tlvLength);
         if (tunnelType === SR_POLICY_TUNNEL_TYPE && valueEnd === valueStart + tlvLength) {
             const errors = [];
             addSrPolicySubTlvNodes(
@@ -1535,12 +1654,12 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
     const withdrawnRoutesLengthNode = {
         name: 'Withdrawn Routes Length',
         offset: curOffset,
-        length: 2,
+        length: U16_BYTES,
         value: withdrawnRoutesLength,
         children: []
     };
     parentNode.children.push(withdrawnRoutesLengthNode);
-    curOffset += 2;
+    curOffset += U16_BYTES;
 
     // Withdrawn Routes
     if (withdrawnRoutesLength > 0) {
@@ -1558,7 +1677,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
 
         while (curOffset < withdrawnRoutesEnd) {
             const prefixLength = buffer[curOffset];
-            const prefixBytes = Math.ceil(prefixLength / 8);
+            const prefixBytes = Math.ceil(prefixLength / OCTET_BITS);
 
             const prefixNode = {
                 name: `Route ${routeIndex + 1}`,
@@ -1609,12 +1728,12 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
     const pathAttributesLengthNode = {
         name: 'Path Attributes Length',
         offset: curOffset,
-        length: 2,
+        length: U16_BYTES,
         value: pathAttributesLength,
         children: []
     };
     parentNode.children.push(pathAttributesLengthNode);
-    curOffset += 2;
+    curOffset += U16_BYTES;
 
     // Path Attributes
     if (pathAttributesLength > 0) {
@@ -1633,8 +1752,8 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
 
             // Check if extended length bit is set
             const extendedLength = (attrFlags & BgpConst.BGP_PATH_ATTR_FLAGS.EXTENDED_LENGTH) !== 0;
-            const attrLengthSize = extendedLength ? 2 : 1;
-            const headerLength = 2 + attrLengthSize;
+            const attrLengthSize = extendedLength ? U16_BYTES : 1;
+            const headerLength = ATTRIBUTE_LENGTH_OFFSET + attrLengthSize;
             if (curOffset + headerLength > pathAttributesEnd) {
                 addLeafNode(
                     pathAttributesNode,
@@ -1648,7 +1767,9 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
             }
 
             const attrTypeCode = buffer[curOffset + 1];
-            const attrLength = extendedLength ? buffer.readUInt16BE(curOffset + 2) : buffer[curOffset + 2];
+            const attrLength = extendedLength
+                ? buffer.readUInt16BE(curOffset + ATTRIBUTE_LENGTH_OFFSET)
+                : buffer[curOffset + ATTRIBUTE_LENGTH_OFFSET];
             const valueOffset = curOffset + headerLength;
             const attrValueEnd = Math.min(valueOffset + attrLength, pathAttributesEnd);
 
@@ -1693,7 +1814,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
             // Attribute Length
             const attrLengthNode = {
                 name: 'Length',
-                offset: curOffset + 2,
+                offset: curOffset + ATTRIBUTE_LENGTH_OFFSET,
                 length: attrLengthSize,
                 value: attrLength,
                 children: []
@@ -1791,7 +1912,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                 }
                 case BgpConst.BGP_PATH_ATTR.ORIGINATOR_ID: {
                     const originatorId = ipv4BufferToString(
-                        buffer.subarray(valueOffset, valueOffset + 4),
+                        buffer.subarray(valueOffset, valueOffset + U32_BYTES),
                         BgpConst.IP_HOST_LEN
                     );
                     attrNode.children.push(createTreeNode('Originator ID', valueOffset, attrLength, originatorId, []));
@@ -1803,14 +1924,20 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     const clusters = [];
                     let clusterOffset = valueOffset;
                     let clusterIndex = 0;
-                    while (clusterOffset + 4 <= attrValueEnd) {
+                    while (clusterOffset + U32_BYTES <= attrValueEnd) {
                         const clusterId = ipv4BufferToString(
-                            buffer.subarray(clusterOffset, clusterOffset + 4),
+                            buffer.subarray(clusterOffset, clusterOffset + U32_BYTES),
                             BgpConst.IP_HOST_LEN
                         );
                         clusters.push(clusterId);
-                        addLeafNode(clusterListNode, `Cluster ID ${clusterIndex + 1}`, clusterOffset, 4, clusterId);
-                        clusterOffset += 4;
+                        addLeafNode(
+                            clusterListNode,
+                            `Cluster ID ${clusterIndex + 1}`,
+                            clusterOffset,
+                            U32_BYTES,
+                            clusterId
+                        );
+                        clusterOffset += U32_BYTES;
                         clusterIndex += 1;
                     }
                     clusterListNode.value = clusters.join(', ');
@@ -1835,17 +1962,17 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     const afiNode = {
                         name: 'AFI',
                         offset: valueOffset,
-                        length: 2,
+                        length: U16_BYTES,
                         value: `${afi} (${getBgpAfiName(afi)})`,
                         children: []
                     };
                     mpReachNode.children.push(afiNode);
 
                     // Parse SAFI
-                    const safi = buffer[valueOffset + 2]; // +3 because of 1 reserved byte
+                    const safi = buffer[valueOffset + U16_BYTES];
                     const safiNode = {
                         name: 'SAFI',
-                        offset: valueOffset + 2,
+                        offset: valueOffset + U16_BYTES,
                         length: 1,
                         value: `${safi} (${getBgpSafiName(safi)})`,
                         children: []
@@ -1853,17 +1980,17 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     mpReachNode.children.push(safiNode);
 
                     // Next Hop Length
-                    const nextHopLength = buffer[valueOffset + 3];
+                    const nextHopLength = buffer[valueOffset + AFI_SAFI_BYTES];
                     const lengthNode = {
                         name: 'Next Hop Length',
-                        offset: valueOffset + 3,
+                        offset: valueOffset + AFI_SAFI_BYTES,
                         length: 1,
                         value: nextHopLength,
                         children: []
                     };
                     mpReachNode.children.push(lengthNode);
 
-                    const nextHopOffset = valueOffset + 4;
+                    const nextHopOffset = valueOffset + AFI_SAFI_BYTES + 1;
                     const nextHopEnd = Math.min(nextHopOffset + nextHopLength, attrValueEnd);
                     const nextHop = formatNextHop(buffer, nextHopOffset, nextHopEnd - nextHopOffset, afi, safi);
                     addLeafNode(mpReachNode, 'Next Hop', nextHopOffset, nextHopEnd - nextHopOffset, nextHop);
@@ -1898,25 +2025,25 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     const afiNode = {
                         name: 'AFI',
                         offset: valueOffset,
-                        length: 2,
+                        length: U16_BYTES,
                         value: `${afi} (${getBgpAfiName(afi)})`,
                         children: []
                     };
                     mpUnreachNode.children.push(afiNode);
 
                     // Parse SAFI
-                    const safi = buffer[valueOffset + 2];
+                    const safi = buffer[valueOffset + U16_BYTES];
                     const safiNode = {
                         name: 'SAFI',
-                        offset: valueOffset + 2,
+                        offset: valueOffset + U16_BYTES,
                         length: 1,
                         value: `${safi} (${getBgpSafiName(safi)})`,
                         children: []
                     };
                     mpUnreachNode.children.push(safiNode);
 
-                    if (attrLength > 3) {
-                        const withdrawnOffset = valueOffset + 3;
+                    if (attrLength > AFI_SAFI_BYTES) {
+                        const withdrawnOffset = valueOffset + AFI_SAFI_BYTES;
                         if (isSimpleIpNlri(afi, safi)) {
                             addSimpleNlriNodes(
                                 mpUnreachNode,
@@ -1950,9 +2077,9 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
                     break;
                 }
                 case BgpConst.BGP_PATH_ATTR.PATH_OTC: {
-                    if (attrValueEnd - valueOffset >= 4) {
+                    if (attrValueEnd - valueOffset >= U32_BYTES) {
                         const otc = buffer.readUInt32BE(valueOffset);
-                        addLeafNode(attrNode, 'Only-To-Customer AS', valueOffset, 4, otc);
+                        addLeafNode(attrNode, 'Only-To-Customer AS', valueOffset, U32_BYTES, otc);
                     } else {
                         addLeafNode(
                             attrNode,
@@ -2006,7 +2133,7 @@ function parseUpdateMessageTree(buffer, curOffset, parentNode, messageEndOffset)
         let routeIndex = 0;
         while (curOffset < messageEndOffset) {
             const prefixLength = buffer[curOffset];
-            const prefixBytes = Math.ceil(prefixLength / 8);
+            const prefixBytes = Math.ceil(prefixLength / OCTET_BITS);
 
             const prefixNode = {
                 name: `Route ${routeIndex + 1}`,
@@ -2110,7 +2237,7 @@ function parseNotificationMessageTree(buffer, curOffset, parentNode, messageEndO
  * @returns {number} The new offset after parsing the message
  */
 function parseRouteRefreshMessageTree(buffer, curOffset, parentNode, messageEndOffset) {
-    if (curOffset + 4 > messageEndOffset) {
+    if (curOffset + ROUTE_REFRESH_BYTES > messageEndOffset) {
         parentNode.children.push(
             createTreeNode('Malformed Route Refresh', curOffset, messageEndOffset - curOffset, 'Truncated')
         );
@@ -2122,12 +2249,12 @@ function parseRouteRefreshMessageTree(buffer, curOffset, parentNode, messageEndO
     const afiNode = {
         name: 'AFI',
         offset: curOffset,
-        length: 2,
+        length: U16_BYTES,
         value: `${afi} (${getBgpAfiName(afi)})`,
         children: []
     };
     parentNode.children.push(afiNode);
-    curOffset += 2;
+    curOffset += U16_BYTES;
 
     // Reserved
     const reserved = buffer[curOffset];

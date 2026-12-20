@@ -8,6 +8,12 @@ use serde_json::{json, Value};
 use std::{collections::VecDeque, sync::Arc};
 use tokio::sync::{watch, Mutex, Semaphore};
 
+const DEFAULT_HISTORY_LIMIT: u64 = 10;
+const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CONCURRENT_TOOLS: usize = 8;
+
+const HISTORY_LIMITS: std::ops::RangeInclusive<u64> = 10..=1000;
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy)]
@@ -62,7 +68,7 @@ impl History {
             HistoryKind::Packets => &config["packetParser"]["maxMessageHistory"],
         }
         .as_u64()
-        .unwrap_or(10) as usize
+        .unwrap_or(DEFAULT_HISTORY_LIMIT) as usize
     }
 
     fn trim(&mut self, kind: HistoryKind) {
@@ -70,7 +76,7 @@ impl History {
         let rows = self.rows(kind);
         rows.drain(..rows.len().saturating_sub(limit));
         // Large captures must not turn a high record count into unbounded storage.
-        let mut remaining = 8 * 1024 * 1024usize;
+        let mut remaining = HISTORY_BYTES;
         let keep = rows
             .iter()
             .rev()
@@ -90,7 +96,7 @@ impl History {
         if let Some((revision, input)) = update {
             let limit = |v: &Value| {
                 v.as_u64()
-                    .filter(|n| (10..=1000).contains(n))
+                    .filter(|n| HISTORY_LIMITS.contains(n))
                     .ok_or_else(|| Error::Invalid("历史条数应为 10 至 1000".into()))
             };
             self.settings.change(revision, json!({
@@ -101,8 +107,8 @@ impl History {
             self.trim(HistoryKind::Packets);
         } else if self.settings.config.is_null() {
             self.settings.config = json!({
-                "stringGenerator":{"maxStringHistory":10},
-                "packetParser":{"maxMessageHistory":10}
+                "stringGenerator":{"maxStringHistory":DEFAULT_HISTORY_LIMIT},
+                "packetParser":{"maxMessageHistory":DEFAULT_HISTORY_LIMIT}
             });
         }
         Ok(())
@@ -138,7 +144,7 @@ impl Tools {
         Self {
             store: Arc::new(Mutex::new(store)),
             stopping,
-            slots: Arc::new(Semaphore::new(8)),
+            slots: Arc::new(Semaphore::new(MAX_CONCURRENT_TOOLS)),
         }
     }
 

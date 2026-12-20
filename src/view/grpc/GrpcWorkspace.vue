@@ -297,16 +297,25 @@
                                         <nn-switch v-model:checked="clientForm.tlsEnabled" />
                                     </nn-form-item>
                                     <nn-form-item label="CA 文件">
-                                        <nn-input
+                                        <GrpcTlsFile
                                             v-model:value="clientForm.tlsCaPath"
+                                            :choose="clientTls?.ca"
                                             placeholder="可选，不填使用系统根证书"
                                         />
                                     </nn-form-item>
                                     <nn-form-item label="客户端证书">
-                                        <nn-input v-model:value="clientForm.tlsCertPath" placeholder="可选，PEM" />
+                                        <GrpcTlsFile
+                                            v-model:value="clientForm.tlsCertPath"
+                                            :choose="clientTls?.cert"
+                                            placeholder="可选，PEM"
+                                        />
                                     </nn-form-item>
                                     <nn-form-item label="客户端私钥">
-                                        <nn-input v-model:value="clientForm.tlsKeyPath" placeholder="可选，PEM" />
+                                        <GrpcTlsFile
+                                            v-model:value="clientForm.tlsKeyPath"
+                                            :choose="clientTls?.key"
+                                            placeholder="可选，PEM"
+                                        />
                                     </nn-form-item>
                                     <nn-form-item label="Server Name">
                                         <nn-input
@@ -529,20 +538,26 @@
                                         />
                                     </nn-form-item>
                                     <nn-form-item label="证书文件">
-                                        <nn-input
+                                        <GrpcTlsFile
                                             v-model:value="serverForm.tlsCertPath"
+                                            :choose="serverTls?.cert"
+                                            :disabled="isServerRunning"
                                             placeholder="server.crt (PEM)"
                                         />
                                     </nn-form-item>
                                     <nn-form-item label="私钥文件">
-                                        <nn-input
+                                        <GrpcTlsFile
                                             v-model:value="serverForm.tlsKeyPath"
+                                            :choose="serverTls?.key"
+                                            :disabled="isServerRunning"
                                             placeholder="server.key (PEM)"
                                         />
                                     </nn-form-item>
                                     <nn-form-item label="CA 文件">
-                                        <nn-input
+                                        <GrpcTlsFile
                                             v-model:value="serverForm.tlsCaPath"
+                                            :choose="serverTls?.ca"
+                                            :disabled="isServerRunning"
                                             placeholder="可选，校验客户端证书"
                                         />
                                     </nn-form-item>
@@ -907,6 +922,7 @@
         h,
         nextTick,
         onActivated,
+        onBeforeUnmount,
         onDeactivated,
         onMounted,
         reactive,
@@ -924,12 +940,13 @@
         PlusOutlined,
         SendOutlined
     } from 'netnexus-ui/icons';
+    import { useGrpc } from '../../platform/grpc';
     import { notify } from '../../utils/notify';
     import EventBus from '../../utils/eventBus';
     import {
         DEFAULT_GRPC_CLIENT_CONFIG,
         DEFAULT_GRPC_SERVER_CONFIG,
-        GRPC_EVENT_PAGE_ID,
+        GRPC_RESYNC_EVENT,
         GRPC_MESSAGE_ROLE,
         GRPC_METHOD_KIND,
         GRPC_SUB_EVT_TYPES
@@ -945,9 +962,11 @@
         streamStateColor,
         streamStateText
     } from './grpcUtils';
+    import GrpcTlsFile from './GrpcTlsFile.vue';
     import { useGrpcRuntime } from './useGrpcRuntime';
 
     defineOptions({ name: 'GrpcWorkspace' });
+    const { grpcApi, windowApi, clientTls, serverTls } = useGrpc();
 
     const MODE = Object.freeze({ CLIENT: 'client', SERVER: 'server' });
     const CONTEXT_MENU_MARGIN = 12;
@@ -1064,7 +1083,7 @@
         { label: '接收', value: 'inbound' },
         { label: '发送', value: 'outbound' }
     ];
-    const canOpenMonitorWindow = computed(() => typeof window.windowApi?.openMonitor === 'function');
+    const canOpenMonitorWindow = computed(() => typeof windowApi?.openMonitor === 'function');
     const monitorOpening = ref(false);
     const validation = ref({ target: '', port: '' });
 
@@ -1161,7 +1180,7 @@
 
     const loadCatalog = async () => {
         try {
-            const result = await window.grpcApi.getProtoConfig();
+            const result = await grpcApi.getProtoConfig();
             if (result.status === 'success' && result.data) {
                 services.value =
                     result.data.compiled && Array.isArray(result.data.services) ? result.data.services : [];
@@ -1240,7 +1259,7 @@
         propertyLoading.value = true;
         property.value = null;
         try {
-            const result = await window.grpcApi.getProtoNode(node.fullName);
+            const result = await grpcApi.getProtoNode(node.fullName);
             if (result.status === 'success') property.value = result.data;
             else notify.error(result.msg || '获取节点详情失败');
         } catch (error) {
@@ -1290,16 +1309,31 @@
     const persistClientConfig = async () => {
         rememberRequestText();
         try {
-            await window.grpcApi.saveClientConfig(deepClone({ ...clientForm.value, method: selectedMethodName.value }));
+            const config = deepClone({ ...clientForm.value, method: selectedMethodName.value });
+            const result = await grpcApi.saveClientConfig(config);
+            if (result.status !== 'success') throw new Error(result.msg);
+            // Use the service's masked values for subsequent calls without
+            // overwriting edits made while the upload was in flight.
+            if (Array.isArray(result.data?.metadata)) {
+                result.data.metadata.forEach((saved, index) => {
+                    const previous = config.metadata[index];
+                    const current = clientForm.value.metadata[index];
+                    if (current?.key === saved.key && current?.value === previous?.value) current.value = saved.value;
+                });
+                config.metadata = result.data.metadata;
+            }
+            return config;
         } catch (error) {
-            console.error('保存客户端配置失败', error);
+            notify.error('保存客户端配置失败: ' + error.message);
+            return false;
         }
     };
 
     const loadClientConfig = async () => {
         try {
-            const result = await window.grpcApi.getClientConfig();
-            if (result.status === 'success' && result.data) {
+            const result = await grpcApi.getClientConfig();
+            if (result.status !== 'success') throw new Error(result.msg);
+            if (result.data) {
                 const data = result.data;
                 clientForm.value = {
                     ...clientForm.value,
@@ -1334,7 +1368,7 @@
     const generateRequestTemplate = async () => {
         if (!selectedMethod.value) return;
         try {
-            const result = await window.grpcApi.getMessageTemplate(selectedMethod.value.requestType);
+            const result = await grpcApi.getMessageTemplate(selectedMethod.value.requestType);
             if (result.status === 'success') {
                 requestText.value = formatJson(result.data?.template || {});
                 requestError.value = '';
@@ -1355,7 +1389,7 @@
 
     const loadCalls = async () => {
         try {
-            const result = await window.grpcApi.getClientCallList();
+            const result = await grpcApi.getClientCallList();
             if (result.status === 'success') calls.value = result.data?.list || [];
         } catch (error) {
             console.error('获取调用列表失败', error);
@@ -1395,10 +1429,10 @@
         requestError.value = '';
         callLoading.value = true;
         try {
-            await persistClientConfig();
-            const config = deepClone({ ...clientForm.value, method: selectedMethod.value.fullName });
+            const config = await persistClientConfig();
+            if (!config) return;
             delete config.requestTexts;
-            const result = await window.grpcApi.clientStartCall({
+            const result = await grpcApi.clientStartCall({
                 ...config,
                 message: value,
                 decodeRules: deepClone(serverForm.value.decodeRules)
@@ -1425,18 +1459,18 @@
             return;
         }
         requestError.value = '';
-        const result = await window.grpcApi.clientSendMessage({ callId: activeCall.value.id, message: value });
+        const result = await grpcApi.clientSendMessage({ callId: activeCall.value.id, message: value });
         if (result.status === 'success') await loadTimeline();
         else notify.error(result.msg || '发送失败');
     };
     const endCall = async () => {
         if (!activeCall.value) return;
-        const result = await window.grpcApi.clientEndCall({ callId: activeCall.value.id });
+        const result = await grpcApi.clientEndCall({ callId: activeCall.value.id });
         if (result.status !== 'success') notify.error(result.msg || '结束发送失败');
     };
     const cancelCall = async () => {
         if (!activeCall.value) return;
-        const result = await window.grpcApi.clientCancelCall({ callId: activeCall.value.id });
+        const result = await grpcApi.clientCancelCall({ callId: activeCall.value.id });
         if (result.status !== 'success') notify.error(result.msg || '取消失败');
     };
 
@@ -1484,8 +1518,9 @@
 
     const loadServerConfig = async () => {
         try {
-            const result = await window.grpcApi.getServerConfig();
-            if (result.status === 'success' && result.data) {
+            const result = await grpcApi.getServerConfig();
+            if (result.status !== 'success') throw new Error(result.msg);
+            if (result.data) {
                 serverForm.value = {
                     ...serverForm.value,
                     ...result.data,
@@ -1498,11 +1533,14 @@
             notify.error('加载服务器配置失败: ' + error.message);
         }
     };
-    const persistServerConfig = async () => {
+    const persistServerConfig = async (payload = deepClone(serverForm.value)) => {
         try {
-            await window.grpcApi.saveServerConfig(deepClone(serverForm.value));
+            const result = await grpcApi.saveServerConfig(payload);
+            if (result.status !== 'success') throw new Error(result.msg);
+            return true;
         } catch (error) {
-            console.error('保存服务器配置失败', error);
+            notify.error('保存服务器配置失败: ' + error.message);
+            return false;
         }
     };
     const applyServerStatus = data => {
@@ -1518,7 +1556,7 @@
     };
     const loadServerStatus = async () => {
         try {
-            const result = await window.grpcApi.getServerStatus();
+            const result = await grpcApi.getServerStatus();
             if (result.status === 'success' && result.data) {
                 isServerRunning.value = Boolean(result.data.running);
                 if (result.data.status) applyServerStatus(result.data.status);
@@ -1529,7 +1567,7 @@
     };
     const loadStreams = async () => {
         try {
-            const result = await window.grpcApi.getStreamList();
+            const result = await grpcApi.getStreamList();
             if (result.status === 'success') streams.value = result.data?.list || [];
         } catch (error) {
             console.error('获取流列表失败', error);
@@ -1549,8 +1587,8 @@
         serverLoading.value = true;
         try {
             const payload = deepClone(serverForm.value);
-            await window.grpcApi.saveServerConfig(payload);
-            const result = await window.grpcApi.startServer(payload);
+            if (!(await persistServerConfig(payload))) return;
+            const result = await grpcApi.startServer(payload);
             if (result.status === 'success') {
                 applyServerStatus(result.data);
                 isServerRunning.value = true;
@@ -1564,7 +1602,7 @@
         }
     };
     const stopServer = async () => {
-        const result = await window.grpcApi.stopServer();
+        const result = await grpcApi.stopServer();
         if (result.status === 'success') {
             isServerRunning.value = false;
             applyServerStatus({ status: 'stopped' });
@@ -1579,7 +1617,7 @@
     };
     const generateSendTemplate = async () => {
         if (!activeStream.value) return;
-        const result = await window.grpcApi.getMessageTemplate(activeStream.value.responseType);
+        const result = await grpcApi.getMessageTemplate(activeStream.value.responseType);
         if (result.status === 'success') sendMessageText.value = formatJson(result.data?.template || {});
         else notify.error(result.msg || '生成模板失败');
     };
@@ -1591,7 +1629,7 @@
             return;
         }
         sendMessageError.value = '';
-        const result = await window.grpcApi.sendStreamMessage({ streamId: activeStream.value.id, message: value });
+        const result = await grpcApi.sendStreamMessage({ streamId: activeStream.value.id, message: value });
         if (result.status === 'success') {
             await loadStreams();
             await loadTimeline();
@@ -1599,7 +1637,7 @@
     };
     const closeStream = async () => {
         if (!activeStream.value) return;
-        const result = await window.grpcApi.closeStream({ streamId: activeStream.value.id });
+        const result = await grpcApi.closeStream({ streamId: activeStream.value.id });
         if (result.status === 'success') notify.success(result.msg || '流已关闭');
         else notify.error(result.msg || '关闭流失败');
     };
@@ -1616,7 +1654,7 @@
     const generateReplyTemplate = async () => {
         const option = replyMethodOptions.value.find(item => item.value === replyMethod.value);
         if (!option) return;
-        const result = await window.grpcApi.getMessageTemplate(option.method.responseType);
+        const result = await grpcApi.getMessageTemplate(option.method.responseType);
         if (result.status === 'success') replyTemplateText.value = formatJson(result.data?.template || {});
         else notify.error(result.msg || '生成模板失败');
     };
@@ -1629,8 +1667,7 @@
         }
         serverForm.value.unaryReplyTemplates = { ...serverForm.value.unaryReplyTemplates, [replyMethod.value]: value };
         replyTemplateError.value = '';
-        await persistServerConfig();
-        notify.success('回复模板已保存');
+        if (await persistServerConfig()) notify.success('回复模板已保存');
     };
     const removeReplyTemplate = async () => {
         if (!replyMethod.value) return;
@@ -1652,15 +1689,26 @@
         () => timeline.value.length > 0 && timeline.value.every(record => expandedIds.value.has(record.id))
     );
 
+    let historyRevision = 0;
+    const resetHistory = () => {
+        historyRevision++;
+        timeline.value = [];
+        details.value = {};
+        expandedIds.value = new Set();
+    };
     const fetchDetail = async id => {
         if (details.value[id]) return details.value[id];
-        const result = await window.grpcApi.getMessageDetail(id);
-        if (result.status === 'success') details.value = { ...details.value, [id]: result.data };
+        const revision = historyRevision;
+        const result = await grpcApi.getMessageDetail(id);
+        if (revision === historyRevision && result.status === 'success')
+            details.value = { ...details.value, [id]: result.data };
         return details.value[id];
     };
-    const loadTimeline = async () => {
+    const refreshTimeline = async () => {
+        if (!grpcRuntime.running || !workspaceActive) return;
+        const revision = historyRevision;
         try {
-            const result = await window.grpcApi.getMessageList({
+            const result = await grpcApi.getMessageList({
                 page: 1,
                 pageSize: TIMELINE_PAGE_SIZE,
                 role: isClient.value ? GRPC_MESSAGE_ROLE.CLIENT : GRPC_MESSAGE_ROLE.SERVER,
@@ -1668,7 +1716,7 @@
                 callId: isClient.value ? activeCallId.value || 0 : 0,
                 streamId: isClient.value ? 0 : activeStreamId.value || 0
             });
-            if (result.status !== 'success') return;
+            if (revision !== historyRevision || result.status !== 'success') return;
             // 协议进程返回最新在前；时间线按时间顺序展示，最新在底部
             const list = (result.data?.list || []).slice().reverse();
             const previousLast = timeline.value[timeline.value.length - 1]?.id;
@@ -1685,6 +1733,20 @@
         } catch (error) {
             console.error('获取消息列表失败', error);
         }
+    };
+    // Streaming updates can arrive faster than a history page can be fetched.
+    // Coalesce bursts into one outstanding request and one pending refresh.
+    let timelineQueue = Promise.resolve();
+    let scheduled = false;
+    const loadTimeline = () => {
+        if (!scheduled) {
+            scheduled = true;
+            timelineQueue = timelineQueue.then(() => {
+                scheduled = false;
+                return refreshTimeline();
+            });
+        }
+        return timelineQueue;
     };
     const toggleExpanded = async (id, forceOpen = false) => {
         const next = new Set(expandedIds.value);
@@ -1717,7 +1779,7 @@
         if (!canOpenMonitorWindow.value || monitorOpening.value) return;
         monitorOpening.value = true;
         try {
-            const result = await window.windowApi.openMonitor('grpc-message-log');
+            const result = await windowApi.openMonitor('grpc-message-log');
             if (result?.status !== 'success') notify.error(result?.msg || '打开独立监控窗口失败');
         } finally {
             monitorOpening.value = false;
@@ -1729,8 +1791,10 @@
         if (respData.status !== 'success') return;
         const payload = respData.data;
         if (payload.stats) stats.value = { ...stats.value, ...payload.stats };
-        if (payload.type === GRPC_SUB_EVT_TYPES.SERVER_STATUS) applyServerStatus(payload.data);
-        else if (payload.type === GRPC_SUB_EVT_TYPES.STREAM_UPDATED && payload.data) {
+        if (payload.type === GRPC_SUB_EVT_TYPES.SERVER_STATUS) {
+            resetHistory();
+            applyServerStatus(payload.data);
+        } else if (payload.type === GRPC_SUB_EVT_TYPES.STREAM_UPDATED && payload.data) {
             upsertStream(payload.data);
             if (!isClient.value) loadTimeline();
         } else if (payload.type === GRPC_SUB_EVT_TYPES.CLIENT_CALL_UPDATED && payload.data) {
@@ -1740,17 +1804,15 @@
             if (payload.data.id === activeCallId.value && isClient.value) loadTimeline();
         } else if (payload.type === GRPC_SUB_EVT_TYPES.STATS_UPDATED && !isClient.value) loadTimeline();
         else if (payload.type === GRPC_SUB_EVT_TYPES.HISTORY_CLEARED) {
-            timeline.value = [];
-            details.value = {};
-            expandedIds.value = new Set();
+            resetHistory();
         }
     };
 
+    let workspaceActive = false;
+    let configsReady = false;
     const refreshAll = async () => {
-        await loadCatalog();
-        await loadServerStatus();
-        await loadStreams();
-        await loadCalls();
+        if (!workspaceActive || !configsReady || !grpcRuntime.running) return;
+        await Promise.all([loadCatalog(), loadServerStatus(), loadStreams(), loadCalls()]);
         await loadTimeline();
     };
 
@@ -1768,7 +1830,9 @@
                 isServerRunning.value = false;
                 streams.value = [];
                 calls.value = [];
-                timeline.value = [];
+                activeCallId.value = null;
+                activeStreamId.value = null;
+                resetHistory();
                 stats.value = emptyStats();
             }
         }
@@ -1776,18 +1840,36 @@
 
     defineExpose({ clearValidationErrors: () => (validation.value = { target: '', port: '' }) });
 
+    // A route transition can mount the replacement before the old workspace
+    // unsubscribes. Each instance must only remove its own listeners.
+    const workspaceListener = Symbol('grpc-workspace');
+    const subscribe = () => {
+        if (workspaceActive) return;
+        workspaceActive = true;
+        EventBus.on(GRPC_RESYNC_EVENT, workspaceListener, () => {
+            resetHistory();
+            void refreshAll();
+        });
+        EventBus.on('grpc:event', workspaceListener, handleGrpcEvent);
+        void refreshAll();
+    };
+    const unsubscribe = () => {
+        workspaceActive = false;
+        EventBus.off('grpc:event', workspaceListener);
+        EventBus.off(GRPC_RESYNC_EVENT, workspaceListener);
+    };
     onMounted(async () => {
-        await loadClientConfig();
-        await loadServerConfig();
+        subscribe();
+        await Promise.all([loadClientConfig(), loadServerConfig()]);
+        configsReady = true;
         await refreshAll();
     });
-    onActivated(async () => {
-        EventBus.on('grpc:event', GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_WORKSPACE, handleGrpcEvent);
-        await refreshAll();
-    });
+    onBeforeUnmount(unsubscribe);
+    onActivated(subscribe);
     onDeactivated(() => {
-        EventBus.off('grpc:event', GRPC_EVENT_PAGE_ID.PAGE_ID_GRPC_WORKSPACE);
+        unsubscribe();
         hideContextMenu();
+        if (!configsReady) return;
         void persistClientConfig();
         void persistServerConfig();
     });

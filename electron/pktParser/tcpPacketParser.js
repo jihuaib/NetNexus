@@ -3,6 +3,10 @@
  *
  * Parses TCP protocol packets from raw buffers and returns structured data.
  */
+const { U16_BYTES, U32_BYTES, LOW_NIBBLE, NIBBLE_BITS } = require('./wireFields');
+const TCP_MIN_HEADER_LEN = 20;
+const TCP_OPTION = { END: 0, NOP: 1 };
+const TCP_OPTION_HEADER_LEN = 2;
 
 const registry = require('./registryInstance');
 
@@ -39,7 +43,7 @@ function getTcpFlagsString(flags) {
 function parseTcpPacket(buffer, tree, offset = 0) {
     try {
         // Check if buffer is valid
-        if (!Buffer.isBuffer(buffer) || buffer.length < offset + 20) {
+        if (!Buffer.isBuffer(buffer) || buffer.length < offset + TCP_MIN_HEADER_LEN) {
             // Minimum TCP header length
             return {
                 valid: false,
@@ -64,11 +68,11 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const sourcePortNode = {
             name: 'Source Port',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: sourcePort,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(sourcePortNode);
 
         // Destination Port
@@ -76,11 +80,11 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const destPortNode = {
             name: 'Destination Port',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: destPort,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(destPortNode);
 
         // Sequence Number
@@ -88,11 +92,11 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const seqNumNode = {
             name: 'Sequence Number',
             offset: curOffset,
-            length: 4,
+            length: U32_BYTES,
             value: seqNum,
             children: []
         };
-        curOffset += 4;
+        curOffset += U32_BYTES;
         headerNode.children.push(seqNumNode);
 
         // Acknowledgment Number
@@ -100,27 +104,27 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const ackNumNode = {
             name: 'Acknowledgment Number',
             offset: curOffset,
-            length: 4,
+            length: U32_BYTES,
             value: ackNum,
             children: []
         };
-        curOffset += 4;
+        curOffset += U32_BYTES;
         headerNode.children.push(ackNumNode);
 
         // Data Offset and Flags
-        const dataOffset = (buffer[curOffset] >> 4) & 0x0f;
+        const dataOffset = (buffer[curOffset] >> NIBBLE_BITS) & LOW_NIBBLE;
         const flags = buffer[curOffset + 1];
         const dataOffsetFlagsNode = {
             name: 'Data Offset/Flags',
             offset: curOffset,
-            length: 2,
-            value: `Data Offset: ${dataOffset * 4} bytes, Flags: ${getTcpFlagsString(flags)}`,
+            length: U16_BYTES,
+            value: `Data Offset: ${dataOffset * U32_BYTES} bytes, Flags: ${getTcpFlagsString(flags)}`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(dataOffsetFlagsNode);
 
-        const headerLength = dataOffset * 4;
+        const headerLength = dataOffset * U32_BYTES;
         headerNode.length = headerLength;
 
         // Window Size
@@ -128,11 +132,11 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const windowSizeNode = {
             name: 'Window Size',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: windowSize,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(windowSizeNode);
 
         // Checksum
@@ -140,11 +144,11 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const checksumNode = {
             name: 'Checksum',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: `0x${checksum.toString(16).padStart(4, '0')}`,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(checksumNode);
 
         // Urgent Pointer
@@ -152,15 +156,15 @@ function parseTcpPacket(buffer, tree, offset = 0) {
         const urgentPtrNode = {
             name: 'Urgent Pointer',
             offset: curOffset,
-            length: 2,
+            length: U16_BYTES,
             value: urgentPtr,
             children: []
         };
-        curOffset += 2;
+        curOffset += U16_BYTES;
         headerNode.children.push(urgentPtrNode);
 
         // Parse Options if present
-        if (headerLength > 20) {
+        if (headerLength > TCP_MIN_HEADER_LEN) {
             const optLen = offset + headerLength - curOffset;
             const optionsNode = {
                 name: 'TCP Options',
@@ -176,10 +180,10 @@ function parseTcpPacket(buffer, tree, offset = 0) {
                 const kind = buffer[position];
                 let length = 1;
 
-                if (kind === 0) {
+                if (kind === TCP_OPTION.END) {
                     // End of Options List
                     break;
-                } else if (kind === 1) {
+                } else if (kind === TCP_OPTION.NOP) {
                     // No-Operation
                     position += 1;
                     continue;
@@ -191,7 +195,7 @@ function parseTcpPacket(buffer, tree, offset = 0) {
                     name: `Option (Kind: ${kind})`,
                     offset: position,
                     length: length,
-                    value: buffer.subarray(position + 2, position + length).toString('hex'),
+                    value: buffer.subarray(position + TCP_OPTION_HEADER_LEN, position + length).toString('hex'),
                     children: []
                 };
                 optionsNode.children.push(optionNode);

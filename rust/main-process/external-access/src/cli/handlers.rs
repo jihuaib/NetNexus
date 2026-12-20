@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 pub(super) struct BmpSession {
     // The client list has parent 0. Each client's four child lists start from 1.
@@ -230,9 +232,14 @@ impl BmpSession {
         if group != Group::Client && args["clientId"].is_null() {
             return Ok(Vec::new());
         }
-        let rows = tokio::time::timeout(Duration::from_secs(3), self.list(reader, group, args))
+        let rows = tokio::time::timeout(COMPLETION_TIMEOUT, self.list(reader, group, args))
             .await
-            .map_err(|_| "Dynamic parameter provider timed out after 3000 ms")??;
+            .map_err(|_| {
+                format!(
+                    "Dynamic parameter provider timed out after {} ms",
+                    COMPLETION_TIMEOUT.as_millis()
+                )
+            })??;
         let mut seen = HashSet::new();
         Ok(rows
             .iter()

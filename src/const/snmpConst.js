@@ -1,6 +1,7 @@
 // SNMP事件类型
 export const SNMP_EVT_TYPES = {
-    TRAP_EVT: 1
+    TRAP_EVT: 1,
+    RUNTIME_EVT: 2
 };
 
 export const SNMP_SUB_EVT_TYPES = {

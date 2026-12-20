@@ -1,0 +1,25 @@
+NetNexus NETCONF-over-SSH mock server
+
+Usage:
+  npm run mock:netconf
+  npm run mock:netconf -- --port 18830 --username demo --password secret
+
+Options:
+  --host <address>     Listen address (default: 127.0.0.1)
+  --port <port>        Listen port (default: 8830; 0 selects a free port)
+  --username <name>    SSH username (default: netconf)
+  --password <value>   SSH password (default: netconf)
+  --host-key <path>    Stable SSH host private key
+  --allow-remote       Permit a non-loopback listen address
+  --quiet              Suppress protocol event logs
+  --help               Show this help
+
+Interactive commands:
+  /status
+  /show running|candidate|startup
+  /reset
+  /notify <message>
+  /subscriptions
+  /lifecycle started|modified|terminated <subscription-id> [reason]
+  /terminate <subscription-id> [reason]
+  /quit

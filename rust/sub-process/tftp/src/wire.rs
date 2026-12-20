@@ -4,9 +4,18 @@ use std::ops::RangeInclusive;
 
 pub const DEFAULT_BLOCK_SIZE: usize = 512;
 pub const BLOCK_SIZES: RangeInclusive<usize> = 8..=65464;
+pub const TIMEOUT_SECS: RangeInclusive<u8> = 1..=u8::MAX;
+const MAX_REQUEST_BYTES: usize = 512;
+const OPCODE_BYTES: usize = size_of::<u16>();
+pub const HEADER_BYTES: usize = OPCODE_BYTES + size_of::<u16>();
+pub const INITIAL_ACK_BLOCK: u16 = 0;
+
+const RRQ: u16 = 1;
+const WRQ: u16 = 2;
 pub const DATA: u16 = 3;
 pub const ACK: u16 = 4;
 pub const ERROR: u16 = 5;
+const OACK: u16 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -40,12 +49,12 @@ impl Error {
         };
         let mut result = header(ERROR, self as u16).to_vec();
         result.extend_from_slice(message.as_bytes());
-        result.push(0);
+        result.push(b'\0');
         result
     }
 }
 
-pub fn header(opcode: u16, block: u16) -> [u8; 4] {
+pub fn header(opcode: u16, block: u16) -> [u8; HEADER_BYTES] {
     let [a, b] = opcode.to_be_bytes();
     let [c, d] = block.to_be_bytes();
     [a, b, c, d]
@@ -61,17 +70,26 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn direction(packet: &[u8]) -> Option<Direction> {
+        let [high, low, ..] = *packet else {
+            return None;
+        };
+        match u16::from_be_bytes([high, low]) {
+            RRQ => Some(Direction::Read),
+            WRQ => Some(Direction::Write),
+            _ => None,
+        }
+    }
+
     pub fn parse(packet: &[u8], block_limit: usize) -> Result<Self, Error> {
         // RFC 2347 limits the entire request to 512 octets, even for large DATA blocks.
-        if packet.len() > 512 {
+        if packet.len() > MAX_REQUEST_BYTES {
             return Err(Error::Illegal);
         }
-        let direction = match packet {
-            [0, 1, ..] => Direction::Read,
-            [0, 2, ..] => Direction::Write,
-            _ => return Err(Error::Illegal),
-        };
-        let fields = packet[2..].strip_suffix(&[0]).ok_or(Error::Illegal)?;
+        let direction = Self::direction(packet).ok_or(Error::Illegal)?;
+        let fields = packet[OPCODE_BYTES..]
+            .strip_suffix(b"\0")
+            .ok_or(Error::Illegal)?;
         let mut fields = std::str::from_utf8(fields)
             .map_err(|_| Error::Illegal)?
             .split('\0');
@@ -103,7 +121,9 @@ impl Request {
                 }
                 "timeout" => {
                     let timeout = value.parse().map_err(|_| Error::Options)?;
-                    if timeout == 0 || request.timeout.replace(timeout).is_some() {
+                    if !TIMEOUT_SECS.contains(&timeout)
+                        || request.timeout.replace(timeout).is_some()
+                    {
                         return Err(Error::Options);
                     }
                 }
@@ -121,7 +141,7 @@ impl Request {
     }
 
     pub fn oack(&self, size: u64) -> Option<Vec<u8>> {
-        let mut packet = vec![0, 6];
+        let mut packet = OACK.to_be_bytes().to_vec();
         if let Some(n) = self.block_size {
             packet.extend_from_slice(format!("blksize\0{n}\0").as_bytes());
         }
@@ -131,6 +151,6 @@ impl Request {
         if self.tsize.is_some() {
             packet.extend_from_slice(format!("tsize\0{size}\0").as_bytes());
         }
-        (packet.len() > 2).then_some(packet)
+        (packet.len() > OPCODE_BYTES).then_some(packet)
     }
 }

@@ -78,7 +78,11 @@
                                         <nn-input
                                             v-model:value="formData.community"
                                             :disabled="snmpRuntime.running || runtimeLoading"
-                                            placeholder="请输入Community字符串"
+                                            :placeholder="
+                                                savedCredentials.includes('community')
+                                                    ? '已保存，留空沿用'
+                                                    : '请输入Community字符串'
+                                            "
                                             allow-clear
                                             :status="validationSnmpConfigErrors.community ? 'error' : ''"
                                         />
@@ -102,7 +106,11 @@
                                             <nn-input
                                                 v-model:value="formData.v3Username"
                                                 :disabled="snmpRuntime.running || runtimeLoading"
-                                                placeholder="请输入SNMPv3用户名"
+                                                :placeholder="
+                                                    savedCredentials.includes('v3Username')
+                                                        ? '已保存，留空沿用'
+                                                        : '请输入SNMPv3用户名'
+                                                "
                                                 allow-clear
                                                 :status="validationSnmpConfigErrors.v3Username ? 'error' : ''"
                                             />
@@ -150,7 +158,11 @@
                                             <nn-input-password
                                                 v-model:value="formData.authPassword"
                                                 :disabled="snmpRuntime.running || runtimeLoading"
-                                                placeholder="请输入认证密码"
+                                                :placeholder="
+                                                    savedCredentials.includes('authPassword')
+                                                        ? '已保存，留空沿用'
+                                                        : '请输入认证密码'
+                                                "
                                                 allow-clear
                                                 :status="validationSnmpConfigErrors.authPassword ? 'error' : ''"
                                             />
@@ -183,7 +195,11 @@
                                             <nn-input-password
                                                 v-model:value="formData.privPassword"
                                                 :disabled="snmpRuntime.running || runtimeLoading"
-                                                placeholder="请输入加密密码"
+                                                :placeholder="
+                                                    savedCredentials.includes('privPassword')
+                                                        ? '已保存，留空沿用'
+                                                        : '请输入加密密码'
+                                                "
                                                 allow-clear
                                                 :status="validationSnmpConfigErrors.privPassword ? 'error' : ''"
                                             />
@@ -300,12 +316,15 @@
 </template>
 
 <script setup>
+    import { useSnmp } from '../../platform/snmp';
     import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
     import { notify } from '../../utils/notify';
     import { DEFAULT_VALUES, SNMP_SECURITY_LEVEL, SNMP_SUB_EVT_TYPES, SNMP_EVENT_PAGE_ID } from '../../const/snmpConst';
     import { FormValidator, createSnmpConfigValidationRules } from '../../utils/validationCommon';
     import EventBus from '../../utils/eventBus';
     import { applySnmpRuntimeState, useSnmpRuntime } from './useSnmpRuntime';
+
+    const { snmpApi, savedCredentials, forValidation, conflict } = useSnmp();
 
     defineOptions({ name: 'SnmpConfig' });
 
@@ -393,7 +412,7 @@
 
     const loadConfig = async () => {
         try {
-            const result = await window.snmpApi.getSnmpConfig();
+            const result = await snmpApi.getSnmpConfig();
             if (result.status === 'success' && result.data) {
                 const storedConfig = { ...result.data };
                 delete storedConfig.targetPort;
@@ -435,7 +454,7 @@
             return;
         }
         try {
-            const result = await window.snmpApi.getTrapList();
+            const result = await snmpApi.getTrapList();
             if (
                 requestRevision === trapCountRequestRevision &&
                 runtimeRevision === snmpRuntime.runtimeRevision &&
@@ -463,19 +482,20 @@
 
     const saveConfig = async scope => {
         try {
-            const hasErrors = getValidator(scope).validate(formData.value);
+            const hasErrors = getValidator(scope).validate(forValidation(formData.value));
             if (hasErrors) {
                 notify.error('请检查输入的数据');
                 return false;
             }
 
             const payload = buildConfigPayload(scope);
-            const result = await window.snmpApi.saveSnmpConfig(payload);
+            const result = await snmpApi.saveSnmpConfig(payload, scope);
             if (result.status !== 'success') {
                 notify.error(result.msg || '配置文件保存失败');
                 return false;
             }
 
+            for (const key of savedCredentials.value) formData.value[key] = '';
             if (scope !== 'process') lastSavedTrapPort.value = payload.port;
             return payload;
         } catch (error) {
@@ -493,7 +513,7 @@
                 return;
             }
 
-            const startResult = await window.snmpApi.startSnmp(payload);
+            const startResult = await snmpApi.startSnmp(payload);
             if (startResult.status === 'success') {
                 applySnmpRuntimeState(
                     startResult.data || { running: true, ready: true, trapRunning: snmpRuntime.trapRunning }
@@ -513,7 +533,7 @@
         if (runtimeLoading.value || !snmpRuntime.running) return;
         try {
             runtimeLoading.value = true;
-            const result = await window.snmpApi.stopSnmp();
+            const result = await snmpApi.stopSnmp();
 
             if (result.status === 'success') {
                 applySnmpRuntimeState({ running: false, ready: false, trapRunning: false });
@@ -535,7 +555,7 @@
             const payload = await saveConfig('trap');
             if (!payload) return;
 
-            const result = await window.snmpApi.startSnmpTrap(payload);
+            const result = await snmpApi.startSnmpTrap(payload);
             if (result.status === 'success') {
                 applySnmpRuntimeState(
                     result.data || {
@@ -559,7 +579,7 @@
         if (trapLoading.value || !snmpRuntime.trapRunning) return;
         try {
             trapLoading.value = true;
-            const result = await window.snmpApi.stopSnmpTrap();
+            const result = await snmpApi.stopSnmpTrap();
             if (result.status === 'success') {
                 applySnmpRuntimeState(
                     result.data || {
@@ -630,6 +650,9 @@
                 trapCount.value = 0;
                 return;
             }
+            // Another window may have restarted the worker with a new target.
+            // Preserve an unsaved Trap port during a start initiated here.
+            if (snmpRuntime.runtimeId && !runtimeLoading.value && !configLoading.value) void loadConfig();
             if (pageActive) void loadTrapCount();
         }
     );
@@ -640,6 +663,11 @@
             if (snmpRuntime.ready && snmpRuntime.trapRunning && pageActive) void loadTrapCount();
         }
     );
+
+    watch(conflict, () => {
+        configLoading.value = true;
+        void loadConfig();
+    });
 
     onActivated(activatePage);
     onDeactivated(deactivatePage);

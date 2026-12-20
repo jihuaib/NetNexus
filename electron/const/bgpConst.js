@@ -1,3 +1,10 @@
+const {
+    ATTRIBUTE: BGP_PATH_ATTR,
+    FLAGS: BGP_PATH_ATTR_FLAGS,
+    AS_TRANS: BGP_AS_TRANS
+} = require('../../shared/bgpPathAttributes.json');
+const { MVPN: BGP_MVPN_ROUTE_TYPE } = require('../../shared/bgpRouteTypes.json');
+const { BGP_AFI_TYPE, BGP_SAFI_TYPE } = require('../../shared/bgpAddressFamilies.json');
 const { BGP_AS_PATH_TYPE } = require('../../shared/bgpAsPath');
 
 // BGP default port number
@@ -9,9 +16,6 @@ const BGP_MAX_PKT_SIZE = 4096;
 
 // BGP version number
 const BGP_VERSION = 4;
-
-// RFC 6793 placeholder for a four-octet ASN in the two-octet OPEN field.
-const BGP_AS_TRANS = 23456;
 
 // BGP marker length (16 bytes of 0xff)
 const BGP_MARKER_LEN = 16;
@@ -130,38 +134,6 @@ const BGP_SRV6_ENDPOINT_BEHAVIOR = {
     END_DT2M: 0x0018
 };
 
-// 协议规定的afi
-const BGP_AFI_TYPE = {
-    AFI_IPV4: 1,
-    AFI_IPV6: 2,
-    AFI_L2VPN: 25,
-    AFI_BGP_LS: 16388,
-    AFI_OPAQUE: 16397
-};
-
-// 协议规定的safi
-const BGP_SAFI_TYPE = {
-    SAFI_UNICAST: 1,
-    SAFI_MULTICAST: 2,
-    SAFI_LABEL_UNICAST: 4,
-    SAFI_MVPN: 5,
-    SAFI_ENCAP: 7,
-    SAFI_VPLS: 65,
-    SAFI_MDT: 66,
-    SAFI_EVPN: 70,
-    SAFI_BGP_LS: 71,
-    SAFI_BGP_LS_VPN: 72,
-    SAFI_SR_POLICY: 73,
-    SAFI_UNREACHABILITY: 81,
-    SAFI_MUP: 85,
-    SAFI_VPN: 128,
-    SAFI_VPN_MULTICAST: 129,
-    SAFI_RTC: 132,
-    SAFI_FLOW_SPEC: 133,
-    SAFI_VPN_FLOW_SPEC: 134,
-    SAFI_QP: 241
-};
-
 // 协议规定的role
 const BGP_ROLE_TYPE = {
     ROLE_PROVIDER: 0,
@@ -212,30 +184,6 @@ const BGP_MULTIPROTOCOL_EXTENSIONS_FLAGS = {
     IPV6_UNREACHABILITY: 0x00080000 // 1 << 19
 };
 
-// BGP Path Attribute Types
-const BGP_PATH_ATTR = {
-    ORIGIN: 0x01,
-    AS_PATH: 0x02,
-    NEXT_HOP: 0x03,
-    MED: 0x04,
-    LOCAL_PREF: 0x05,
-    ATOMIC_AGGREGATE: 0x06,
-    AGGREGATOR: 0x07,
-    COMMUNITY: 0x08,
-    ORIGINATOR_ID: 0x09,
-    CLUSTER_LIST: 0x0a,
-    MP_REACH_NLRI: 0x0e,
-    MP_UNREACH_NLRI: 0x0f,
-    EXTENDED_COMMUNITIES: 0x10,
-    AS4_PATH: 0x11,
-    AS4_AGGREGATOR: 0x12,
-    PMSI_TUNNEL: 0x16, // 22
-    TUNNEL_ENCAPSULATION: 0x17, // 23
-    BGP_LS: 0x1d, // 29
-    PATH_OTC: 0x23,
-    PREFIX_SID: 0x28 // 40
-};
-
 const EXT_COMMUNITY_TYPE = {
     AS2: 0x0,
     IP: 0x1,
@@ -251,14 +199,6 @@ const RD_TYPE = {
     AS2: 0x0,
     IP: 0x1,
     AS4: 0x2
-};
-
-// BGP Path Attribute Flags
-const BGP_PATH_ATTR_FLAGS = {
-    OPTIONAL: 0x80,
-    TRANSITIVE: 0x40,
-    PARTIAL: 0x20,
-    EXTENDED_LENGTH: 0x10
 };
 
 const BGP_OPEN_OPT_TYPE = {
@@ -382,16 +322,6 @@ const BGP_REQ_TYPES = {
     DELETE_MULTICAST_ROUTES: 43,
     GENERATE_UNREACHABILITY_ROUTES: 44,
     DELETE_UNREACHABILITY_ROUTES: 45
-};
-
-const BGP_MVPN_ROUTE_TYPE = {
-    INTRA_AS_I_PMSI_AD: 1,
-    INTER_AS_I_PMSI_AD: 2,
-    S_PMSI_AD: 3,
-    LEAF_AD: 4,
-    SOURCE_ACTIVE_AD: 5,
-    SHARED_TREE_JOIN: 6,
-    SOURCE_TREE_JOIN: 7
 };
 
 module.exports = {

@@ -1,5 +1,13 @@
+use super::telnet;
 use super::tree::{token_end, Suggestions};
 use std::{collections::VecDeque, fmt::Write, sync::Arc};
+
+const CTRL_C: u8 = 3;
+const CTRL_D: u8 = 4;
+const BACKSPACE: u8 = 8;
+const ESCAPE: u8 = 27;
+const DELETE: u8 = 127;
+const HISTORY_LINES: usize = 100;
 
 // Allow the full XML route-key limit plus its enclosing command.
 const MAX_LINE: usize = 262_144 + 1024;
@@ -48,7 +56,7 @@ pub(super) enum Action {
 impl Editor {
     pub fn remember(&mut self, command: Arc<str>) {
         self.history.push_back(command);
-        while self.history.len() > 100
+        while self.history.len() > HISTORY_LINES
             || self.history.iter().map(|s| s.len()).sum::<usize>() > HISTORY_BYTES
         {
             self.history.pop_front();
@@ -138,15 +146,15 @@ impl Editor {
         use Input::*;
         self.input = match self.input {
             Iac => match byte {
-                251..=254 => Option,
-                250 => Subnegotiation,
+                telnet::WILL | telnet::WONT | telnet::DO | telnet::DONT => Option,
+                telnet::SB => Subnegotiation,
                 _ => Data,
             },
             Option => Data,
-            Subnegotiation if byte == 255 => SubIac,
-            SubIac if byte == 240 => Data,
+            Subnegotiation if byte == telnet::IAC => SubIac,
+            SubIac if byte == telnet::SE => Data,
             Subnegotiation | SubIac => Subnegotiation,
-            _ if byte == 255 => Iac,
+            _ if byte == telnet::IAC => Iac,
             _ => return false,
         };
         true
@@ -156,28 +164,28 @@ impl Editor {
         if self.telnet(byte) {
             return Action::None;
         }
-        if std::mem::take(&mut self.ignore_lf) && matches!(byte, 0 | 10) {
+        if std::mem::take(&mut self.ignore_lf) && matches!(byte, b'\0' | b'\n') {
             return Action::None;
         }
-        self.ignore_lf = byte == 13;
+        self.ignore_lf = byte == b'\r';
         if paging {
             match byte {
-                10 | 13 | b' ' => {
+                b'\n' | b'\r' | b' ' => {
                     output.push_str(CLEAR);
                     return Action::Advance;
                 }
-                3 | b'q' | b'Q' => {
+                CTRL_C | b'q' | b'Q' => {
                     output.push_str(CLEAR);
-                    output.push_str(if byte == 3 { "^C\r\n" } else { "\r\n" });
+                    output.push_str(if byte == CTRL_C { "^C\r\n" } else { "\r\n" });
                     return Action::Cancel;
                 }
                 _ => return Action::None,
             }
         }
-        if byte != 9 {
+        if byte != b'\t' {
             self.cycle = None;
         }
-        if self.overflow && !matches!(byte, 3 | 10 | 13) {
+        if self.overflow && !matches!(byte, CTRL_C | b'\n' | b'\r') {
             return Action::None;
         }
         match std::mem::take(&mut self.input) {
@@ -203,16 +211,16 @@ impl Editor {
                 _ => return Action::None,
             },
             _ => match byte {
-                27 => {
+                ESCAPE => {
                     self.input = Input::Escape;
                     return Action::None;
                 }
-                3 | 10 | 13 => {
+                CTRL_C | b'\n' | b'\r' => {
                     self.cursor = 0;
                     self.index = None;
                     let overflow = std::mem::take(&mut self.overflow);
                     let line = std::mem::take(&mut self.line);
-                    if byte == 3 {
+                    if byte == CTRL_C {
                         output.push_str("^C\r\n");
                     } else if overflow {
                         output.push_str("\r\nError: Command too long.\r\n");
@@ -222,13 +230,13 @@ impl Editor {
                     }
                     return Action::Cancel;
                 }
-                4 if self.line.is_empty() => return Action::Close,
-                8 | 127 if self.cursor > 0 => {
+                CTRL_D if self.line.is_empty() => return Action::Close,
+                BACKSPACE | DELETE if self.cursor > 0 => {
                     self.cursor -= 1;
                     self.line.remove(self.cursor);
                 }
-                9 | b'?' => return Action::Assist { tab: byte == 9 },
-                32..=126 => {
+                b'\t' | b'?' => return Action::Assist { tab: byte == b'\t' },
+                b' '..=b'~' => {
                     if self.line.len() >= MAX_LINE {
                         self.overflow = true;
                         return Action::None;

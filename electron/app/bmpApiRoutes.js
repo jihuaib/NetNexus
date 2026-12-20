@@ -1,3 +1,4 @@
+const { MAX_AFI, MAX_SAFI } = require('../utils/bgp/bgpWire');
 const BmpConst = require('../const/bmpConst');
 const BgpConst = require('../const/bgpConst');
 const { DEFAULT_API_SETTINGS } = require('../const/apiConst');
@@ -5,7 +6,31 @@ const { DEFAULT_API_SETTINGS } = require('../const/apiConst');
 const BGP_ADDR_FAMILY_VALUES = new Set(Object.values(BgpConst.BGP_ADDR_FAMILY));
 const BMP_RIB_TYPE_VALUES = new Set(Object.values(BmpConst.BMP_BGP_RIB_TYPE));
 const BMP_ROUTE_STATE_VALUES = new Set(Object.values(BmpConst.BMP_ROUTE_STATE_FILTER));
+const HTTP_BAD_REQUEST = 400;
+const HTTP_CONFLICT = 409;
+const ASCII_CONTROL_MAX = 31;
+const ASCII_DELETE = 127;
+
+const PORT_RANGE = { min: 0, max: 65535 };
+const ASN_RANGE = { min: 0, max: 0xffffffff };
+const TYPE_CODE_RANGE = { min: 0, max: 0xff };
+const ADDRESS_FAMILY_RANGE = { min: 1, max: 0xffff };
+
+const FIRST_PAGE = 1;
+const MAX_PAGE = 1000000;
+const MIN_PAGE_SIZE = 1;
+const DEFAULT_PAGE_SIZE = 20;
+const DEFAULT_MAX_STRING_LENGTH = 256;
+const ADDRESS_MAX_LENGTH = 128;
+const RD_MAX_LENGTH = 128;
+const RAW_RD_MAX_LENGTH = 32;
+const ROUTE_STATE_MAX_LENGTH = 16;
+const PREFIX_MAX_LENGTH = 128;
+const CURSOR_MAX_LENGTH = 512;
+const PERSISTED_ID_MAX_LENGTH = 64;
+const FILTER_NAME_MAX_LENGTH = 32;
 const ROUTE_KEY_MAX_LENGTH = 256 * 1024;
+const ROUTE_QUERY_MAX_BODY_BYTES = 512 * 1024;
 
 class ParameterError extends Error {
     constructor(message, data = null) {
@@ -15,7 +40,7 @@ class ParameterError extends Error {
     }
 }
 
-function apiError(code, msg, data = null, httpStatus = 400) {
+function apiError(code, msg, data = null, httpStatus = HTTP_BAD_REQUEST) {
     return {
         status: 'error',
         code,
@@ -40,7 +65,7 @@ function readObject(parent, key) {
 function hasControlCharacter(text) {
     for (let i = 0; i < text.length; i += 1) {
         const code = text.charCodeAt(i);
-        if (code <= 31 || code === 127) {
+        if (code <= ASCII_CONTROL_MAX || code === ASCII_DELETE) {
             return true;
         }
     }
@@ -48,7 +73,7 @@ function hasControlCharacter(text) {
 }
 
 function readString(parent, key, options = {}) {
-    const { required = true, maxLength = 256, allowEmpty = false } = options;
+    const { required = true, maxLength = DEFAULT_MAX_STRING_LENGTH, allowEmpty = false } = options;
     const value = parent[key];
     if (value === undefined || value === null) {
         if (!required) {
@@ -109,10 +134,10 @@ function normalizeClient(value) {
     }
 
     return {
-        localIp: readString(value, 'localIp', { maxLength: 128 }),
-        localPort: readInteger(value, 'localPort', { min: 0, max: 65535 }),
-        remoteIp: readString(value, 'remoteIp', { maxLength: 128 }),
-        remotePort: readInteger(value, 'remotePort', { min: 0, max: 65535 })
+        localIp: readString(value, 'localIp', { maxLength: ADDRESS_MAX_LENGTH }),
+        localPort: readInteger(value, 'localPort', PORT_RANGE),
+        remoteIp: readString(value, 'remoteIp', { maxLength: ADDRESS_MAX_LENGTH }),
+        remotePort: readInteger(value, 'remotePort', PORT_RANGE)
     };
 }
 
@@ -122,11 +147,11 @@ function normalizeSession(value) {
     }
 
     return {
-        sessionType: readInteger(value, 'sessionType', { min: 0, max: 255 }),
-        sessionRd: readString(value, 'sessionRd', { maxLength: 128 }),
-        sessionRdRaw: readString(value, 'sessionRdRaw', { required: false, maxLength: 32 }) || null,
-        sessionIp: readString(value, 'sessionIp', { maxLength: 128 }),
-        sessionAs: readInteger(value, 'sessionAs', { min: 0, max: 4294967295 })
+        sessionType: readInteger(value, 'sessionType', TYPE_CODE_RANGE),
+        sessionRd: readString(value, 'sessionRd', { maxLength: RD_MAX_LENGTH }),
+        sessionRdRaw: readString(value, 'sessionRdRaw', { required: false, maxLength: RAW_RD_MAX_LENGTH }) || null,
+        sessionIp: readString(value, 'sessionIp', { maxLength: ADDRESS_MAX_LENGTH }),
+        sessionAs: readInteger(value, 'sessionAs', ASN_RANGE)
     };
 }
 
@@ -135,26 +160,26 @@ function normalizeInstance(value) {
         throw new ParameterError('instance必须是对象');
     }
 
-    const addrFamilyType = readInteger(value, 'addrFamilyType', { min: 1, max: 65535 });
+    const addrFamilyType = readInteger(value, 'addrFamilyType', ADDRESS_FAMILY_RANGE);
     if (!BGP_ADDR_FAMILY_VALUES.has(addrFamilyType)) {
         throw new ParameterError('addrFamilyType不支持');
     }
 
     return {
-        instanceType: readInteger(value, 'instanceType', { min: 0, max: 255 }),
-        instanceRd: readString(value, 'instanceRd', { maxLength: 128 }),
-        instanceRdRaw: readString(value, 'instanceRdRaw', { required: false, maxLength: 32 }) || null,
+        instanceType: readInteger(value, 'instanceType', TYPE_CODE_RANGE),
+        instanceRd: readString(value, 'instanceRd', { maxLength: RD_MAX_LENGTH }),
+        instanceRdRaw: readString(value, 'instanceRdRaw', { required: false, maxLength: RAW_RD_MAX_LENGTH }) || null,
         addrFamilyType
     };
 }
 
 function normalizeRouteQuery(body, settings) {
-    const af = readInteger(body, 'af', { min: 1, max: 65535 });
+    const af = readInteger(body, 'af', ADDRESS_FAMILY_RANGE);
     if (!BGP_ADDR_FAMILY_VALUES.has(af)) {
         throw new ParameterError('af不支持');
     }
 
-    const ribType = readInteger(body, 'ribType', { min: 0, max: 255 });
+    const ribType = readInteger(body, 'ribType', TYPE_CODE_RANGE);
     if (!BMP_RIB_TYPE_VALUES.has(ribType)) {
         throw new ParameterError('ribType不支持');
     }
@@ -169,18 +194,23 @@ function normalizeRouteQuery(body, settings) {
 }
 
 function normalizePageFilter(body, settings) {
-    const maxPageSize = Math.max(1, Number(settings.maxPageSize) || DEFAULT_API_SETTINGS.maxPageSize);
-    const page = readInteger(body, 'page', { required: false, min: 1, max: 1000000, defaultValue: 1 });
+    const maxPageSize = Math.max(MIN_PAGE_SIZE, Number(settings.maxPageSize) || DEFAULT_API_SETTINGS.maxPageSize);
+    const page = readInteger(body, 'page', {
+        required: false,
+        min: FIRST_PAGE,
+        max: MAX_PAGE,
+        defaultValue: FIRST_PAGE
+    });
     const pageSize = readInteger(body, 'pageSize', {
         required: false,
-        min: 1,
+        min: MIN_PAGE_SIZE,
         max: maxPageSize,
-        defaultValue: Math.min(20, maxPageSize)
+        defaultValue: Math.min(DEFAULT_PAGE_SIZE, maxPageSize)
     });
     const routeState =
         readString(body, 'routeState', {
             required: false,
-            maxLength: 16,
+            maxLength: ROUTE_STATE_MAX_LENGTH,
             allowEmpty: true
         }) || BmpConst.BMP_ROUTE_STATE_FILTER.ACTIVE;
     if (!BMP_ROUTE_STATE_VALUES.has(routeState)) {
@@ -189,7 +219,7 @@ function normalizePageFilter(body, settings) {
 
     const prefixFilter = readString(body, 'prefixFilter', {
         required: false,
-        maxLength: 128,
+        maxLength: PREFIX_MAX_LENGTH,
         allowEmpty: true
     });
 
@@ -210,12 +240,12 @@ function normalizeInstanceRouteQuery(body, settings) {
 }
 
 function normalizeRouteDetailQuery(body) {
-    const af = readInteger(body, 'af', { min: 1, max: 65535 });
+    const af = readInteger(body, 'af', ADDRESS_FAMILY_RANGE);
     if (!BGP_ADDR_FAMILY_VALUES.has(af)) {
         throw new ParameterError('af不支持');
     }
 
-    const ribType = readInteger(body, 'ribType', { min: 0, max: 255 });
+    const ribType = readInteger(body, 'ribType', TYPE_CODE_RANGE);
     if (!BMP_RIB_TYPE_VALUES.has(ribType)) {
         throw new ParameterError('ribType不支持');
     }
@@ -244,12 +274,12 @@ function normalizePersistenceQuery(body, settings, includeState = true) {
     const pageFilter = normalizePageFilter(
         {
             ...body,
-            routeState: includeState ? body.routeState : 'all',
+            routeState: includeState ? body.routeState : BmpConst.BMP_ROUTE_STATE_FILTER.ALL,
             prefixFilter: body.prefix || body.prefixFilter || ''
         },
         settings
     );
-    const optionalString = (key, maxLength = 256) =>
+    const optionalString = (key, maxLength = DEFAULT_MAX_STRING_LENGTH) =>
         readString(body, key, { required: false, allowEmpty: true, maxLength }) || undefined;
     const optionalInteger = (key, min, max) =>
         readInteger(body, key, { required: false, min, max, defaultValue: undefined });
@@ -257,19 +287,19 @@ function normalizePersistenceQuery(body, settings, includeState = true) {
     return {
         page: pageFilter.page,
         pageSize: pageFilter.pageSize,
-        cursor: optionalString('cursor', 512),
+        cursor: optionalString('cursor', CURSOR_MAX_LENGTH),
         includeTotal: readOptionalBoolean(body, 'includeTotal'),
         routeState: includeState ? pageFilter.routeState : undefined,
         prefix: pageFilter.prefixFilter || undefined,
-        sourceId: optionalString('sourceId', 64),
-        scopeId: optionalString('scopeId', 64),
-        routeId: optionalString('routeId', 64),
+        sourceId: optionalString('sourceId', PERSISTED_ID_MAX_LENGTH),
+        scopeId: optionalString('scopeId', PERSISTED_ID_MAX_LENGTH),
+        routeId: optionalString('routeId', PERSISTED_ID_MAX_LENGTH),
         routeKey: optionalString('routeKey', ROUTE_KEY_MAX_LENGTH),
-        scopeKind: optionalString('scopeKind', 32),
-        ribType: optionalString('ribType', 32),
-        eventType: optionalString('eventType', 32),
-        afi: optionalInteger('afi', 0, 65535),
-        safi: optionalInteger('safi', 0, 255),
+        scopeKind: optionalString('scopeKind', FILTER_NAME_MAX_LENGTH),
+        ribType: optionalString('ribType', FILTER_NAME_MAX_LENGTH),
+        eventType: optionalString('eventType', FILTER_NAME_MAX_LENGTH),
+        afi: optionalInteger('afi', 0, MAX_AFI),
+        safi: optionalInteger('safi', 0, MAX_SAFI),
         fromMs: optionalInteger('fromMs', 0, Number.MAX_SAFE_INTEGER),
         toMs: optionalInteger('toMs', 0, Number.MAX_SAFE_INTEGER)
     };
@@ -277,7 +307,7 @@ function normalizePersistenceQuery(body, settings, includeState = true) {
 
 function requireBmpRunning(bmpApp) {
     if (!bmpApp.getBmpRunning()) {
-        return apiError('BMP_NOT_RUNNING', 'BMP未启动', null, 409);
+        return apiError('BMP_NOT_RUNNING', 'BMP未启动', null, HTTP_CONFLICT);
     }
     return null;
 }
@@ -291,7 +321,7 @@ async function runBmpQuery(bmpApp, query) {
     try {
         const result = await query();
         if (result && result.status === 'success' && result.msg === 'BMP未启动') {
-            return apiError('BMP_NOT_RUNNING', 'BMP未启动', null, 409);
+            return apiError('BMP_NOT_RUNNING', 'BMP未启动', null, HTTP_CONFLICT);
         }
         return result;
     } catch (error) {
@@ -357,7 +387,7 @@ function createBmpApiRoutes(bmpApp) {
         {
             method: 'POST',
             path: '/api/v1/bmp/routes/detail',
-            maxBodyBytes: 512 * 1024,
+            maxBodyBytes: ROUTE_QUERY_MAX_BODY_BYTES,
             handler: wrap(async ({ body }) => {
                 const payload = normalizeRouteDetailQuery(body);
                 return runBmpQuery(bmpApp, () => bmpApp.queryBgpRouteDetail(payload));
@@ -374,7 +404,7 @@ function createBmpApiRoutes(bmpApp) {
         {
             method: 'POST',
             path: '/api/v1/bmp/instances/routes/detail',
-            maxBodyBytes: 512 * 1024,
+            maxBodyBytes: ROUTE_QUERY_MAX_BODY_BYTES,
             handler: wrap(async ({ body }) => {
                 const payload = normalizeInstanceRouteDetailQuery(body);
                 return runBmpQuery(bmpApp, () => bmpApp.queryBgpInstanceRouteDetail(payload));
@@ -404,7 +434,7 @@ function createBmpApiRoutes(bmpApp) {
         {
             method: 'POST',
             path: '/api/v1/bmp/persistence/routes',
-            maxBodyBytes: 512 * 1024,
+            maxBodyBytes: ROUTE_QUERY_MAX_BODY_BYTES,
             handler: wrap(async ({ body, settings }) => {
                 const payload = normalizePersistenceQuery(body, settings, true);
                 return bmpApp.queryPersistedRoutes(payload);

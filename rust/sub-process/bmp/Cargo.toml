@@ -11,7 +11,7 @@ cap-fs-ext = "4"
 netnexus-route-storage.workspace = true
 netnexus-bgp-codec.workspace = true
 netnexus-bmp-codec.workspace = true
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -20,3 +20,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ipnet = "2"
 socket2 = "0.6"
 netnexus-tcp-auth.workspace = true
+tracing = "0.1"
+
+[dev-dependencies]
+hex = "0.4"
+netnexus-codec-packet.workspace = true
+netnexus-routing.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tracing-subscriber = "0.3"

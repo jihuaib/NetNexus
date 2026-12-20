@@ -5,6 +5,14 @@ use netnexus_bgp_codec::AddressFamily;
 use netnexus_core::BmpQuery;
 use serde_json::{json, Value};
 
+const SELECTOR_CHARS: usize = 128;
+const RD_HEX_CHARS: usize = 32;
+const ID_CHARS: usize = 64;
+const CURSOR_CHARS: usize = 512;
+const FILTER_CHARS: usize = 32;
+const ROUTE_STATE_CHARS: usize = 16;
+const MAX_PAGE: u64 = 1_000_000;
+const DEFAULT_PAGE_SIZE: u64 = 20;
 const ROUTE_KEY_LIMIT: usize = 256 * 1024;
 
 fn integer(parent: &Value, key: &str, min: u64, max: u64, default: Option<u64>) -> Result<u64> {
@@ -47,7 +55,7 @@ fn text(parent: &Value, key: &str, max: usize, required: bool) -> Result<String>
 }
 
 fn family(body: &Value, key: &str) -> Result<u64> {
-    let id = integer(body, key, 1, 65535, None)?;
+    let id = integer(body, key, 1, u16::MAX.into(), None)?;
     ensure!(
         u8::try_from(id)
             .ok()
@@ -62,10 +70,10 @@ fn client(body: &Value) -> Result<Value> {
     let row = &body["client"];
     ensure!(row.is_object(), "client必须是对象");
     Ok(json!({
-        "localIp": text(row,"localIp",128,true)?,
-        "localPort": integer(row,"localPort",0,65535,None)?,
-        "remoteIp": text(row,"remoteIp",128,true)?,
-        "remotePort": integer(row,"remotePort",0,65535,None)?,
+        "localIp": text(row,"localIp",SELECTOR_CHARS,true)?,
+        "localPort": integer(row,"localPort",0,u16::MAX.into(),None)?,
+        "remoteIp": text(row,"remoteIp",SELECTOR_CHARS,true)?,
+        "remotePort": integer(row,"remotePort",0,u16::MAX.into(),None)?,
     }))
 }
 
@@ -76,16 +84,16 @@ fn owner(body: &Value, instance: bool) -> Result<Value> {
     let mut result = json!({});
     let raw = format!("{kind}RdRaw");
     if !row[&raw].is_null() {
-        result[&raw] = json!(text(row, &raw, 32, true)?);
+        result[&raw] = json!(text(row, &raw, RD_HEX_CHARS, true)?);
     }
     let key = format!("{kind}Type");
-    result[&key] = json!(integer(row, &key, 0, 255, None)?);
+    result[&key] = json!(integer(row, &key, 0, u8::MAX.into(), None)?);
     let key = format!("{kind}Rd");
-    result[&key] = json!(text(row, &key, 128, true)?);
+    result[&key] = json!(text(row, &key, SELECTOR_CHARS, true)?);
     if instance {
         result["addrFamilyType"] = json!(family(row, "addrFamilyType")?);
     } else {
-        result["sessionIp"] = json!(text(row, "sessionIp", 128, true)?);
+        result["sessionIp"] = json!(text(row, "sessionIp", SELECTOR_CHARS, true)?);
         result["sessionAs"] = json!(integer(row, "sessionAs", 0, u32::MAX.into(), None)?);
     }
     Ok(result)
@@ -93,9 +101,15 @@ fn owner(body: &Value, instance: bool) -> Result<Value> {
 
 fn page(out: &mut Value, body: &Value, limit: usize, persisted: bool) -> Result<()> {
     let max = limit as u64;
-    out["page"] = json!(integer(body, "page", 1, 1_000_000, Some(1))?);
-    out["pageSize"] = json!(integer(body, "pageSize", 1, max, Some(max.min(20)))?);
-    let state = text(body, "routeState", 16, false)?;
+    out["page"] = json!(integer(body, "page", 1, MAX_PAGE, Some(1))?);
+    out["pageSize"] = json!(integer(
+        body,
+        "pageSize",
+        1,
+        max,
+        Some(max.min(DEFAULT_PAGE_SIZE))
+    )?);
+    let state = text(body, "routeState", ROUTE_STATE_CHARS, false)?;
     ensure!(
         matches!(state.as_str(), "" | "active" | "stale" | "all"),
         "routeState不支持"
@@ -106,7 +120,7 @@ fn page(out: &mut Value, body: &Value, limit: usize, persisted: bool) -> Result<
     } else {
         "prefixFilter"
     };
-    let prefix = text(body, key, 128, false)?;
+    let prefix = text(body, key, SELECTOR_CHARS, false)?;
     if persisted {
         if !prefix.is_empty() {
             out["prefix"] = json!(prefix);
@@ -128,14 +142,14 @@ fn persistence(body: &Value, limit: usize) -> Result<Value> {
         out["includeTotal"] = body["includeTotal"].clone();
     }
     for (key, length) in [
-        ("cursor", 512),
-        ("sourceId", 64),
-        ("scopeId", 64),
-        ("routeId", 64),
+        ("cursor", CURSOR_CHARS),
+        ("sourceId", ID_CHARS),
+        ("scopeId", ID_CHARS),
+        ("routeId", ID_CHARS),
         ("routeKey", ROUTE_KEY_LIMIT),
-        ("scopeKind", 32),
-        ("ribType", 32),
-        ("eventType", 32),
+        ("scopeKind", FILTER_CHARS),
+        ("ribType", FILTER_CHARS),
+        ("eventType", FILTER_CHARS),
     ] {
         let value = text(body, key, length, false)?;
         if !value.is_empty() {
@@ -144,8 +158,8 @@ fn persistence(body: &Value, limit: usize) -> Result<Value> {
     }
     const JS_MAX: u64 = (1 << 53) - 1;
     for (key, max) in [
-        ("afi", 65535),
-        ("safi", 255),
+        ("afi", u16::MAX.into()),
+        ("safi", u8::MAX.into()),
         ("fromMs", JS_MAX),
         ("toMs", JS_MAX),
     ] {
@@ -168,8 +182,11 @@ pub(super) fn normalize(query: BmpQuery, body: &Value, limit: usize) -> Result<V
         }
         Routes | RouteDetail => {
             out["af"] = json!(family(body, "af")?);
-            let rib = integer(body, "ribType", 0, 255, None)?;
-            ensure!((1..=5).contains(&rib), "ribType不支持");
+            let rib = integer(body, "ribType", 0, u8::MAX.into(), None)?;
+            ensure!(
+                (1..=crate::RIB_NAMES.len() as u64).contains(&rib),
+                "ribType不支持"
+            );
             out["ribType"] = json!(rib);
             out["client"] = client(body)?;
             out["session"] = owner(body, false)?;

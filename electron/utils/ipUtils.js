@@ -1,4 +1,10 @@
 const ipaddr = require('ipaddr.js');
+const OCTET_BITS = 8;
+const OCTET_MASK = 0xff;
+const IPV4_BYTES = 4;
+const IPV6_BYTES = 16;
+const IPV6_SEGMENT_BYTES = 2;
+const HEX_RADIX = 16;
 
 /**
  * 将一个 16 位无符号整数转换为两个字节（Big Endian）
@@ -6,7 +12,11 @@ const ipaddr = require('ipaddr.js');
  * @returns {number[]} - 两个字节的数组 [high, low]
  */
 function writeUInt16(value) {
-    return [(value >> 8) & 0xff, value & 0xff];
+    return [(value >> OCTET_BITS) & OCTET_MASK, value & OCTET_MASK];
+}
+
+function writeUInt24(value) {
+    return [(value >> (2 * OCTET_BITS)) & OCTET_MASK, (value >> OCTET_BITS) & OCTET_MASK, value & OCTET_MASK];
 }
 
 /**
@@ -15,7 +25,12 @@ function writeUInt16(value) {
  * @returns {number[]} - 四个字节的数组
  */
 function writeUInt32(value) {
-    return [(value >> 24) & 0xff, (value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+    return [
+        (value >> (3 * OCTET_BITS)) & OCTET_MASK,
+        (value >> (2 * OCTET_BITS)) & OCTET_MASK,
+        (value >> OCTET_BITS) & OCTET_MASK,
+        value & OCTET_MASK
+    ];
 }
 
 /**
@@ -28,36 +43,26 @@ function ipToBytes(ip) {
     return addr.toByteArray();
 }
 
-function ipv4BufferToString(buffer, length) {
-    const fullBytes = Math.floor(length / 8);
-    const remainingBits = length % 8;
-
-    const ipBuffer = Buffer.alloc(4);
-    buffer.copy(ipBuffer, 0, 0, buffer.length);
-
-    if (remainingBits > 0 && fullBytes < 4) {
-        const mask = 0xff & (0xff << (8 - remainingBits));
-        ipBuffer[fullBytes] &= mask;
+function prefixBytes(buffer, length, width) {
+    const result = Buffer.alloc(width);
+    buffer.copy(result, 0, 0, buffer.length);
+    const fullBytes = Math.floor(length / OCTET_BITS);
+    const remainingBits = length % OCTET_BITS;
+    if (remainingBits > 0 && fullBytes < width) {
+        result[fullBytes] &= OCTET_MASK << (OCTET_BITS - remainingBits);
     }
+    return result;
+}
 
-    return Array.from(ipBuffer).join('.');
+function ipv4BufferToString(buffer, length) {
+    return Array.from(prefixBytes(buffer, length, IPV4_BYTES)).join('.');
 }
 
 function ipv6BufferToString(buffer, length) {
-    const fullBytes = Math.floor(length / 8);
-    const remainingBits = length % 8;
-
-    const ipBuffer = Buffer.alloc(16);
-    buffer.copy(ipBuffer, 0, 0, buffer.length);
-
-    if (remainingBits > 0 && fullBytes < 16) {
-        const mask = 0xff & (0xff << (8 - remainingBits));
-        ipBuffer[fullBytes] &= mask;
-    }
-
+    const ipBuffer = prefixBytes(buffer, length, IPV6_BYTES);
     const segments = [];
-    for (let i = 0; i < 16; i += 2) {
-        segments.push(ipBuffer.readUInt16BE(i).toString(16));
+    for (let i = 0; i < IPV6_BYTES; i += IPV6_SEGMENT_BYTES) {
+        segments.push(ipBuffer.readUInt16BE(i).toString(HEX_RADIX));
     }
 
     // 简化为 "::" 格式
@@ -71,46 +76,18 @@ function getNetworkAddress(ip, prefixLen) {
     const parsedIp = ipaddr.parse(ip);
 
     if (parsedIp.kind() === 'ipv4') {
-        const ipInt = parsedIp.toByteArray().reduce((acc, byte) => (acc << 8) + byte, 0);
-        const mask = ~(2 ** (32 - prefixLen) - 1) >>> 0;
+        const ipInt = parsedIp.toByteArray().reduce((acc, byte) => (acc << OCTET_BITS) + byte, 0);
+        const mask = ~(2 ** (IPV4_BYTES * OCTET_BITS - prefixLen) - 1) >>> 0;
         const networkInt = ipInt & mask;
-        const bytes = [
-            (networkInt >>> 24) & 0xff,
-            (networkInt >>> 16) & 0xff,
-            (networkInt >>> 8) & 0xff,
-            networkInt & 0xff
-        ];
+        const bytes = writeUInt32(networkInt);
         return `${bytes.join('.')}/${prefixLen}`;
     } else if (parsedIp.kind() === 'ipv6') {
-        const parts = parsedIp
-            .toNormalizedString()
-            .split(':')
-            .map(p => parseInt(p || '0', 16));
-        const fullBits = parts.flatMap(part => [(part >> 8) & 0xff, part & 0xff]);
-
-        const bitLen = 128;
-        const maskBits = new Array(bitLen).fill(0).map((_, i) => (i < prefixLen ? 1 : 0));
-        const networkBits = fullBits
-            .flatMap(byte => [
-                (byte >> 7) & 1,
-                (byte >> 6) & 1,
-                (byte >> 5) & 1,
-                (byte >> 4) & 1,
-                (byte >> 3) & 1,
-                (byte >> 2) & 1,
-                (byte >> 1) & 1,
-                byte & 1
-            ])
-            .map((b, i) => b & maskBits[i]);
-
-        const newBytes = [];
-        for (let i = 0; i < bitLen; i += 8) {
-            let byte = 0;
-            for (let j = 0; j < 8; j++) {
-                byte = (byte << 1) | networkBits[i + j];
-            }
-            newBytes.push(byte);
-        }
+        const newBytes = parsedIp.toByteArray().map((byte, index) => {
+            const firstBit = index * OCTET_BITS;
+            if (firstBit + OCTET_BITS <= prefixLen) return byte;
+            if (firstBit < prefixLen) return byte & (OCTET_MASK << (OCTET_BITS - Math.ceil(prefixLen - firstBit)));
+            return 0;
+        });
 
         const addr = ipaddr.fromByteArray(newBytes);
         return `${addr.toNormalizedString()}/${prefixLen}`;
@@ -119,4 +96,12 @@ function getNetworkAddress(ip, prefixLen) {
     return null;
 }
 
-module.exports = { writeUInt16, writeUInt32, ipToBytes, ipv4BufferToString, ipv6BufferToString, getNetworkAddress };
+module.exports = {
+    writeUInt16,
+    writeUInt24,
+    writeUInt32,
+    ipToBytes,
+    ipv4BufferToString,
+    ipv6BufferToString,
+    getNetworkAddress
+};

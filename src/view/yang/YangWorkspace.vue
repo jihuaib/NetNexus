@@ -255,6 +255,7 @@
 </template>
 
 <script setup>
+    import { yangBridge } from '../../platform/yang';
     import {
         computed,
         h,
@@ -523,7 +524,7 @@
     const contextMenuHint = computed(() => {
         if (operationExecuting.value) return '设备操作执行中，请等待 rpc-reply 后再切换操作';
         if (!runtimeRunning.value) return 'YANG进程未启动；请先建立NETCONF连接';
-        if (!connected.value) return '设备连接正在恢复；Schema 仍可查看，设备操作需等待连接';
+        if (!connected.value) return '设备未连接；Schema 仍可查看，设备操作需等待连接';
         const node = contextMenu.node;
         if (isNotificationNode(node)) {
             return supportsModernNotifications.value && supportsRfc8640.value
@@ -1473,7 +1474,7 @@
     };
 
     const openNotificationWindow = async () => {
-        const openMonitor = window.windowApi?.openMonitor;
+        const openMonitor = yangBridge('windowApi')?.openMonitor;
         if (typeof openMonitor !== 'function') {
             notify.error('当前环境不支持打开 NETCONF 通知窗口');
             return;
@@ -1565,7 +1566,7 @@
     };
 
     const openEditConfigMonitor = async (node, params) => {
-        const openMonitor = window.windowApi?.openMonitor;
+        const openMonitor = yangBridge('windowApi')?.openMonitor;
         if (typeof openMonitor !== 'function') return false;
         try {
             const result = await openMonitor('netconf-edit-config', {

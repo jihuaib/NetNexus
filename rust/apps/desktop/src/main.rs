@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod files;
 mod menu;
 mod updates;
 mod windows;
+mod wireshark;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -21,16 +23,23 @@ struct Desktop {
     service: Mutex<Option<Service>>,
     splash_ready: watch::Sender<bool>,
     closing: AtomicBool,
-    updating: AtomicBool,
+    updates: updates::UpdateState,
     opening_monitors: std::sync::Mutex<std::collections::HashSet<String>>,
+    editor_route: std::sync::Mutex<Option<String>>,
     monitor_ready: Notify,
 }
 
+const SPLASH_SIZE: (f64, f64) = (600.0, 500.0);
+const SPLASH_BACKGROUND: Color = Color(244, 246, 248, 255);
+const SPLASH_READY_TIMEOUT: Duration = Duration::from_secs(2);
+const MIN_SPLASH_DURATION: Duration = Duration::from_millis(900);
+
 fn create_splash(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("splash.html".into()))
+        .devtools(false)
         .title("NetNexus")
-        .inner_size(600.0, 500.0)
-        .background_color(Color(244, 246, 248, 255))
+        .inner_size(SPLASH_SIZE.0, SPLASH_SIZE.1)
+        .background_color(SPLASH_BACKGROUND)
         .decorations(false)
         .shadow(false)
         .visible(cfg!(windows))
@@ -57,6 +66,17 @@ fn create_splash(app: &AppHandle) -> tauri::Result<()> {
         })
         .build()?;
     Ok(())
+}
+
+// Percentages displayed by the shared Electron/Tauri splash screen.
+mod startup {
+    pub const SPLASH_VISIBLE: u8 = 5;
+    pub const SERVICE_STARTING: u8 = 34;
+    pub const SERVICE_READY: u8 = 40;
+    pub const API_READY: u8 = 74;
+    pub const WINDOW_LOADING: u8 = 84;
+    pub const WINDOW_RENDERED: u8 = 98;
+    pub const COMPLETE: u8 = 100;
 }
 
 fn progress(app: &AppHandle, value: u8, message: &str) {
@@ -118,14 +138,14 @@ async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), Str
     let state = app.state::<Desktop>();
     let mut ready = state.splash_ready.subscribe();
     // A slow splash must not block access to the application.
-    let _ = tokio::time::timeout(Duration::from_secs(2), ready.wait_for(|v| *v)).await;
+    let _ = tokio::time::timeout(SPLASH_READY_TIMEOUT, ready.wait_for(|v| *v)).await;
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.show();
         let _ = splash.set_focus();
     }
-    let minimum = tokio::time::Instant::now() + Duration::from_millis(900);
-    progress(app, 5, "启动界面已显示");
-    progress(app, 34, "正在注册主进程服务...");
+    let minimum = tokio::time::Instant::now() + MIN_SPLASH_DURATION;
+    progress(app, startup::SPLASH_VISIBLE, "启动界面已显示");
+    progress(app, startup::SERVICE_STARTING, "正在注册主进程服务...");
     let service = {
         let mut slot = state.service.lock().await;
         if state.closing.load(Ordering::SeqCst) {
@@ -136,24 +156,34 @@ async fn start(app: &AppHandle, directory: std::path::PathBuf) -> Result<(), Str
         } else {
             let handle = app.clone();
             let picker = app.clone();
-            let service = Service::desktop_with_dialogs(
-                directory,
+            let xml = app.clone();
+            let focus = app.clone();
+            let service = Service::desktop_with_yang_dialogs(
+                directory.clone(),
                 move |name, data| files::save_mrt(&handle, name, data),
                 move || files::select_directory(&picker),
+                move |name, data| files::save_reply(&xml, name, data),
+                move || windows::focus_main(&focus),
             )
             .await
             .map_err(|e| format!("本地服务启动失败。{e}"))?;
+            service
+                .register_desktop_actions(actions::NativeActions::new(app, directory))
+                .map_err(|e| e.to_string())?;
+            service
+                .register_updater(updates::NativeUpdater(app.clone()))
+                .map_err(|e| e.to_string())?;
             *slot = Some(service.clone());
             service
         }
     };
 
-    progress(app, 40, "主进程服务注册完成");
-    progress(app, 74, "HTTP API 已启动");
-    progress(app, 84, "正在加载主窗口资源...");
+    progress(app, startup::SERVICE_READY, "主进程服务注册完成");
+    progress(app, startup::API_READY, "HTTP API 已启动");
+    progress(app, startup::WINDOW_LOADING, "正在加载主窗口资源...");
     let main = windows::prepare(app, service, windows::Page::Main).await?;
-    progress(app, 98, "页面渲染完成");
-    progress(app, 100, "启动完成");
+    progress(app, startup::WINDOW_RENDERED, "页面渲染完成");
+    progress(app, startup::COMPLETE, "启动完成");
     tokio::time::sleep_until(minimum).await;
     windows::focus(main);
     if let Some(splash) = app.get_webview_window("splash") {
@@ -168,7 +198,10 @@ async fn launch(app: AppHandle) {
             Ok(dir) => start(&app, dir).await,
             Err(e) => Err(format!("无法打开应用数据目录。{e}")),
         };
-        let Err(error) = result else { return };
+        let Err(error) = result else {
+            updates::on_startup(&app).await;
+            return;
+        };
         progress(&app, 0, &format!("启动失败。{error}"));
         if let Some(splash) = app.get_webview_window("splash") {
             // Do not obscure the native retry dialog.

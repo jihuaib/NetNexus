@@ -1,3 +1,5 @@
+const MAX_MEMBER_ASN = 0xfffffffe;
+
 function invalid(field, message) {
     const error = new Error(message);
     error.field = field;
@@ -7,7 +9,7 @@ function invalid(field, message) {
 function normalizeConfederationAsn(value, field, label) {
     const decimal = typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value.trim()));
     const asn = decimal ? Number(value) : NaN;
-    if (!Number.isInteger(asn) || asn < 1 || asn > 4294967294) {
+    if (!Number.isInteger(asn) || asn < 1 || asn > MAX_MEMBER_ASN) {
         invalid(field, `${label} 必须是 1–4294967294 之间的整数`);
     }
     return asn;

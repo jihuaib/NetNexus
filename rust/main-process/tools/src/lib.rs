@@ -5,6 +5,9 @@ pub mod tcp_ao;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 
+const MAX_ROWS: u64 = 100_000;
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn generate(input: &Value) -> Result<Vec<String>> {
     let template = input["template"].as_str().context("请输入字符串模板")?;
     let placeholder = input["placeholder"].as_str().context("请输入占位符")?;
@@ -21,7 +24,7 @@ pub fn generate(input: &Value) -> Result<Vec<String>> {
     };
     let (start, end) = (number("start")?, number("end")?);
     ensure!(
-        end >= start && end.abs_diff(start) < 100_000,
+        end >= start && end.abs_diff(start) < MAX_ROWS,
         "生成范围应为 1 至 100000 行"
     );
 
@@ -31,7 +34,7 @@ pub fn generate(input: &Value) -> Result<Vec<String>> {
     let digits = start.to_string().len().max(end.to_string().len());
     let width = template.len() - matches * placeholder.len() + matches * digits;
     ensure!(
-        template.len().max(width) <= (16 * 1024 * 1024) / count,
+        template.len().max(width) <= MAX_OUTPUT_BYTES / count,
         "字符串生成内容过大"
     );
     if matches == 0 {

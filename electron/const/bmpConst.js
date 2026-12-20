@@ -1,9 +1,15 @@
+const { MIN_PATH_MARKING_TLV_TYPE, MAX_PATH_MARKING_TLV_TYPE } = require('../../shared/bmpLimits.json');
+
 const BMP_HEADER_LENGTH = 6;
 
 const BMP_VERSION = {
     V3: 3,
     V4: 4
 };
+
+function isPathMarkingTlvType(type) {
+    return Number.isInteger(type) && type >= MIN_PATH_MARKING_TLV_TYPE && type <= MAX_PATH_MARKING_TLV_TYPE;
+}
 
 const BMP_V4_TLV_DRAFT = {
     DRAFT_19: 19,
@@ -285,6 +291,9 @@ const BMP_LOC_RIB_STATS_TYPE_NAME = {
 };
 
 module.exports = {
+    MIN_PATH_MARKING_TLV_TYPE,
+    MAX_PATH_MARKING_TLV_TYPE,
+    isPathMarkingTlvType,
     BMP_HEADER_LENGTH,
     BMP_VERSION,
     BMP_V4_TLV_DRAFT,

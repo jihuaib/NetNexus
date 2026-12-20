@@ -11,6 +11,90 @@ const EventDispatcher = require('../utils/eventDispatcher');
 const { TcpClientManager } = require('../utils/tcpClientManager');
 const { UdpClientManager } = require('../utils/udpClientManager');
 
+const { IP_PROTOCOL, IPV4_HEADER_LEN, IPV6_HEADER_LEN } = require('../pktParser/ipPacketParser');
+
+const HTTP_LIMITS = {
+    connections: 100,
+    id: 128,
+    name: 80,
+    url: 2048,
+    headers: 100,
+    headerName: 256,
+    headerValue: 4096,
+    body: 1024 * 1024
+};
+const HTTP_TIMEOUT_MS = { min: 1000, max: 600000, default: 15000 };
+const ASCII_LAST_CONTROL = 0x1f;
+const ASCII_DELETE = 0x7f;
+const IP_VERSION_SHIFT = 4;
+const IP_HEADER_WORD_BYTES = 4;
+const IPV4_IHL_MASK = 0x0f;
+const IPV4 = { VERSION: 4, TOTAL_LENGTH: 2, PROTOCOL: 9, SOURCE: 12, DESTINATION: 16 };
+const IPV6 = { VERSION: 6, PAYLOAD_LENGTH: 4, NEXT_HEADER: 6, SOURCE: 8, DESTINATION: 24 };
+const IPV4_PSEUDO = { DESTINATION: 4, PROTOCOL: 9, LENGTH: 10, BYTES: 12 };
+const IPV6_PSEUDO = { DESTINATION: 16, LENGTH: 32, NEXT_HEADER: 39, BYTES: 40 };
+const IPV6_EXTENSION = {
+    HOP_BY_HOP: 0,
+    ROUTING: 43,
+    FRAGMENT: 44,
+    AUTHENTICATION: 51,
+    DESTINATION: 60,
+    MOBILITY: 135,
+    HIP: 139,
+    SHIM6: 140
+};
+const EXTENSION_HEADERS = new Set(Object.values(IPV6_EXTENSION));
+const EXTENSION_PREFIX_BYTES = 2;
+const FRAGMENT_HEADER_BYTES = 8;
+const EXTENSION_LENGTH_UNIT = 8;
+const TCP_HEADER = {
+    SOURCE_PORT: 0,
+    DESTINATION_PORT: 2,
+    SEQUENCE: 4,
+    ACK: 8,
+    DATA_OFFSET: 12,
+    CHECKSUM: 16,
+    MIN_BYTES: 20
+};
+const TCP_DATA_OFFSET_SHIFT = 4;
+const TCP_OPTION = { END: 0, NOP: 1, AUTHENTICATION: 29 };
+const TCP_OPTION_HEADER_BYTES = 2;
+const TCP_AO_HEADER_BYTES = 4; // Kind, length, KeyID, RNextKeyID
+const TCP_AO_DEFAULT_MAC_BYTES = 12;
+const TCP_AO_KDF_COUNTER = 1;
+const TCP_AO_KDF_LENGTH_BYTES = 2;
+const TCP_AO_CONTEXT_BYTES = 12; // Two ports and two initial sequence numbers, after the address pair
+const AES_BLOCK_BYTES = 16;
+const AES_CMAC_MSB = 0x80;
+const MAX_ISN = 0xffffffff;
+
+function httpTimeoutMs(value) {
+    return Number.isInteger(value) && value >= HTTP_TIMEOUT_MS.min && value <= HTTP_TIMEOUT_MS.max
+        ? value
+        : HTTP_TIMEOUT_MS.default;
+}
+
+function tcpHeaderLength(segment) {
+    return (segment[TCP_HEADER.DATA_OFFSET] >> TCP_DATA_OFFSET_SHIFT) * IP_HEADER_WORD_BYTES;
+}
+
+function* tcpAoOptions(segment) {
+    const end = Math.min(tcpHeaderLength(segment), segment.length);
+    for (let offset = TCP_HEADER.MIN_BYTES; offset < end; ) {
+        const kind = segment[offset];
+        if (kind === TCP_OPTION.END) break;
+        if (kind === TCP_OPTION.NOP) {
+            offset++;
+            continue;
+        }
+        if (offset + TCP_OPTION_HEADER_BYTES > end) break;
+        const length = segment[offset + 1];
+        if (length < TCP_OPTION_HEADER_BYTES || offset + length > end) break;
+        if (kind === TCP_OPTION.AUTHENTICATION) yield { offset, length };
+        offset += length;
+    }
+}
+
 class ToolsApp {
     constructor(ipc, store) {
         this.stringGeneratorConfigFileKey = 'string-generator';
@@ -166,13 +250,13 @@ class ToolsApp {
         }
 
         return headers
-            .slice(0, 100)
+            .slice(0, HTTP_LIMITS.headers)
             .map(header => ({
                 enabled: header.enabled !== false,
                 key: String(header.key || '')
                     .trim()
-                    .slice(0, 256),
-                value: String(header.value || '').slice(0, 4096)
+                    .slice(0, HTTP_LIMITS.headerName),
+                value: String(header.value || '').slice(0, HTTP_LIMITS.headerValue)
             }))
             .filter(header => header.key || header.value);
     }
@@ -181,7 +265,7 @@ class ToolsApp {
         const text = String(value || '');
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
-            if (code <= 31 || code === 127) {
+            if (code <= ASCII_LAST_CONTROL || code === ASCII_DELETE) {
                 return true;
             }
         }
@@ -192,7 +276,7 @@ class ToolsApp {
         if (!Array.isArray(connections)) {
             throw new Error('API连接信息必须是数组');
         }
-        if (connections.length > 100) {
+        if (connections.length > HTTP_LIMITS.connections) {
             throw new Error('API连接信息最多保存100条');
         }
 
@@ -208,17 +292,17 @@ class ToolsApp {
             const timeout = Number(connection.timeout);
 
             return {
-                id: String(connection.id || this.makeHttpApiConnectionId()).slice(0, 128),
+                id: String(connection.id || this.makeHttpApiConnectionId()).slice(0, HTTP_LIMITS.id),
                 name: String(connection.name || `API ${index + 1}`)
                     .trim()
-                    .slice(0, 80),
+                    .slice(0, HTTP_LIMITS.name),
                 method: methods.has(method) ? method : 'GET',
                 url: String(connection.url || '')
                     .trim()
-                    .slice(0, 2048),
+                    .slice(0, HTTP_LIMITS.url),
                 headers: this.normalizeHeaderRows(connection.headers),
-                body: body.slice(0, 1024 * 1024),
-                timeout: Number.isInteger(timeout) && timeout >= 1000 && timeout <= 600000 ? timeout : 15000
+                body: body.slice(0, HTTP_LIMITS.body),
+                timeout: httpTimeoutMs(timeout)
             };
         });
     }
@@ -286,7 +370,7 @@ class ToolsApp {
             }
 
             const timeout = Number(requestConfig.timeout);
-            const timeoutMs = Number.isInteger(timeout) && timeout >= 1000 && timeout <= 600000 ? timeout : 15000;
+            const timeoutMs = httpTimeoutMs(timeout);
             const requestBody = method === 'GET' || method === 'HEAD' ? '' : String(requestConfig.body || '');
             const headers = this.buildRequestHeaders(requestConfig.headers);
             if (requestBody && !Object.keys(headers).some(key => key.toLowerCase() === 'content-length')) {
@@ -505,133 +589,114 @@ class ToolsApp {
 
     parseIpPacket(buf) {
         if (buf.length < 1) throw new Error('IP 报文长度不足');
-        const version = buf[0] >> 4;
-        if (version === 4) return this.parseIpv4Packet(buf);
-        if (version === 6) return this.parseIpv6Packet(buf);
+        const version = buf[0] >> IP_VERSION_SHIFT;
+        if (version === IPV4.VERSION) return this.parseIpv4Packet(buf);
+        if (version === IPV6.VERSION) return this.parseIpv6Packet(buf);
         throw new Error(`不支持的 IP 版本号: ${version}`);
     }
 
     parseIpv4Packet(buf) {
-        if (buf.length < 20) throw new Error('IPv4 报文长度不足（最少 20 字节）');
+        if (buf.length < IPV4_HEADER_LEN) throw new Error('IPv4 报文长度不足（最少 20 字节）');
 
-        const ihl = (buf[0] & 0x0f) * 4;
-        if (ihl < 20) throw new Error(`IP 头部长度非法: ${ihl}`);
+        const ihl = (buf[0] & IPV4_IHL_MASK) * IP_HEADER_WORD_BYTES;
+        if (ihl < IPV4_HEADER_LEN) throw new Error(`IP 头部长度非法: ${ihl}`);
 
-        const totalLength = buf.readUInt16BE(2);
+        const totalLength = buf.readUInt16BE(IPV4.TOTAL_LENGTH);
         if (buf.length < totalLength)
             throw new Error(`报文实际长度 ${buf.length} 小于 Total Length 字段 ${totalLength}`);
 
-        const protocol = buf[9];
-        if (protocol !== 6) throw new Error(`IPv4 协议字段不是 TCP，实际: ${protocol}`);
+        const protocol = buf[IPV4.PROTOCOL];
+        if (protocol !== IP_PROTOCOL.TCP) throw new Error(`IPv4 协议字段不是 TCP，实际: ${protocol}`);
 
-        const srcIp = Buffer.from(buf.subarray(12, 16));
-        const dstIp = Buffer.from(buf.subarray(16, 20));
+        const srcIp = Buffer.from(buf.subarray(IPV4.SOURCE, IPV4.DESTINATION));
+        const dstIp = Buffer.from(buf.subarray(IPV4.DESTINATION, IPV4_HEADER_LEN));
 
         const tcpLength = totalLength - ihl;
-        if (tcpLength < 20) throw new Error(`TCP 段长度不足（最少 20 字节）: ${tcpLength}`);
+        if (tcpLength < TCP_HEADER.MIN_BYTES) throw new Error(`TCP 段长度不足（最少 20 字节）: ${tcpLength}`);
 
         const rawTcpSegment = Buffer.from(buf.subarray(ihl, totalLength));
 
         // IPv4 伪头部：源IP(4) + 目的IP(4) + 00(1) + 协议(1) + TCP段长度(2)
-        const pseudoHeader = Buffer.alloc(12);
+        const pseudoHeader = Buffer.alloc(IPV4_PSEUDO.BYTES);
         srcIp.copy(pseudoHeader, 0);
-        dstIp.copy(pseudoHeader, 4);
-        pseudoHeader[8] = 0;
-        pseudoHeader[9] = protocol;
-        pseudoHeader.writeUInt16BE(tcpLength, 10);
+        dstIp.copy(pseudoHeader, IPV4_PSEUDO.DESTINATION);
+        pseudoHeader[IPV4_PSEUDO.PROTOCOL] = protocol;
+        pseudoHeader.writeUInt16BE(tcpLength, IPV4_PSEUDO.LENGTH);
 
-        return { version: 4, pseudoHeader, rawTcpSegment, srcIp, dstIp };
+        return { version: IPV4.VERSION, pseudoHeader, rawTcpSegment, srcIp, dstIp };
     }
 
     parseIpv6Packet(buf) {
-        if (buf.length < 40) throw new Error('IPv6 报文长度不足（最少 40 字节）');
+        if (buf.length < IPV6_HEADER_LEN) throw new Error('IPv6 报文长度不足（最少 40 字节）');
 
-        const payloadLength = buf.readUInt16BE(4);
-        let nextHeader = buf[6];
-        const srcIp = Buffer.from(buf.subarray(8, 24));
-        const dstIp = Buffer.from(buf.subarray(24, 40));
+        const payloadLength = buf.readUInt16BE(IPV6.PAYLOAD_LENGTH);
+        let nextHeader = buf[IPV6.NEXT_HEADER];
+        const srcIp = Buffer.from(buf.subarray(IPV6.SOURCE, IPV6.DESTINATION));
+        const dstIp = Buffer.from(buf.subarray(IPV6.DESTINATION, IPV6_HEADER_LEN));
 
-        const declaredEnd = 40 + payloadLength;
+        const declaredEnd = IPV6_HEADER_LEN + payloadLength;
         if (buf.length < declaredEnd) {
             throw new Error(`报文实际长度 ${buf.length} 小于 IPv6 Payload Length+40 字段 ${declaredEnd}`);
         }
 
         // 需要按 Next Header 链逐级跳过扩展头，直到遇到 TCP(6)。
-        // 0:HBH, 43:Routing, 44:Fragment(定长 8B), 51:AH(长度单位为 4B), 60:DstOpts, 135:Mobility, 139:HIP, 140:Shim6
-        const EXT_HEADERS = new Set([0, 43, 44, 51, 60, 135, 139, 140]);
-        let offset = 40;
-        while (EXT_HEADERS.has(nextHeader)) {
-            if (offset + 2 > declaredEnd) throw new Error('IPv6 扩展头部解析越界');
+        let offset = IPV6_HEADER_LEN;
+        while (EXTENSION_HEADERS.has(nextHeader)) {
+            if (offset + EXTENSION_PREFIX_BYTES > declaredEnd) throw new Error('IPv6 扩展头部解析越界');
             const kind = nextHeader;
             nextHeader = buf[offset];
             let extLen;
-            if (kind === 44) {
-                extLen = 8; // Fragment header
-            } else if (kind === 51) {
-                extLen = (buf[offset + 1] + 2) * 4; // AH: Payload Length 以 4 字节为单位，再 +2
+            if (kind === IPV6_EXTENSION.FRAGMENT) {
+                extLen = FRAGMENT_HEADER_BYTES; // Fragment header
+            } else if (kind === IPV6_EXTENSION.AUTHENTICATION) {
+                extLen = (buf[offset + 1] + 2) * IP_HEADER_WORD_BYTES; // AH: Payload Length 以 4 字节为单位，再 +2
             } else {
-                extLen = (buf[offset + 1] + 1) * 8; // 其它扩展头: Hdr Ext Len 以 8 字节为单位，再 +1
+                extLen = (buf[offset + 1] + 1) * EXTENSION_LENGTH_UNIT; // 其它扩展头: Hdr Ext Len 以 8 字节为单位，再 +1
             }
             offset += extLen;
             if (offset > declaredEnd) throw new Error('IPv6 扩展头部超出 Payload Length');
         }
 
-        if (nextHeader !== 6) throw new Error(`IPv6 上层协议不是 TCP，实际: ${nextHeader}`);
+        if (nextHeader !== IP_PROTOCOL.TCP) throw new Error(`IPv6 上层协议不是 TCP，实际: ${nextHeader}`);
 
         const tcpLength = declaredEnd - offset;
-        if (tcpLength < 20) throw new Error(`TCP 段长度不足（最少 20 字节）: ${tcpLength}`);
+        if (tcpLength < TCP_HEADER.MIN_BYTES) throw new Error(`TCP 段长度不足（最少 20 字节）: ${tcpLength}`);
 
         const rawTcpSegment = Buffer.from(buf.subarray(offset, declaredEnd));
 
         // IPv6 伪头部 (RFC 8200 §8.1)：源IP(16) + 目的IP(16) + 上层包长度(4) + 零(3) + Next Header(1)
-        const pseudoHeader = Buffer.alloc(40);
+        const pseudoHeader = Buffer.alloc(IPV6_PSEUDO.BYTES);
         srcIp.copy(pseudoHeader, 0);
-        dstIp.copy(pseudoHeader, 16);
-        pseudoHeader.writeUInt32BE(tcpLength, 32);
-        pseudoHeader[36] = 0;
-        pseudoHeader[37] = 0;
-        pseudoHeader[38] = 0;
-        pseudoHeader[39] = 6;
+        dstIp.copy(pseudoHeader, IPV6_PSEUDO.DESTINATION);
+        pseudoHeader.writeUInt32BE(tcpLength, IPV6_PSEUDO.LENGTH);
+        pseudoHeader[IPV6_PSEUDO.NEXT_HEADER] = IP_PROTOCOL.TCP;
 
-        return { version: 6, pseudoHeader, rawTcpSegment, srcIp, dstIp };
+        return { version: IPV6.VERSION, pseudoHeader, rawTcpSegment, srcIp, dstIp };
     }
 
     extractTcpAoOptions(tcpSegment) {
-        const dataOffset = (tcpSegment[12] >> 4) * 4;
-        if (dataOffset <= 20 || dataOffset > tcpSegment.length) return Buffer.alloc(0);
+        const dataOffset = tcpHeaderLength(tcpSegment);
+        if (dataOffset <= TCP_HEADER.MIN_BYTES || dataOffset > tcpSegment.length) return Buffer.alloc(0);
         const options = [];
-        let i = 20;
-        while (i < dataOffset) {
-            const kind = tcpSegment[i];
-            if (kind === 0) break;
-            if (kind === 1) {
-                i++;
-                continue;
-            }
-            if (i + 1 >= dataOffset) break;
-            const len = tcpSegment[i + 1];
-            if (len < 2 || i + len > dataOffset) break;
-            if (kind === 29) {
-                options.push(Buffer.from(tcpSegment.subarray(i, i + len)));
-            }
-            i += len;
+        for (const { offset, length } of tcpAoOptions(tcpSegment)) {
+            options.push(Buffer.from(tcpSegment.subarray(offset, offset + length)));
         }
         return Buffer.concat(options);
     }
 
     buildTcpSegmentForMac(rawTcpSegment, includeOtherOptions) {
         const normalized = Buffer.from(rawTcpSegment);
-        normalized[16] = 0;
-        normalized[17] = 0;
+        normalized[TCP_HEADER.CHECKSUM] = 0;
+        normalized[TCP_HEADER.CHECKSUM + 1] = 0;
 
-        const dataOffset = (normalized[12] >> 4) * 4;
-        if (dataOffset < 20 || dataOffset > rawTcpSegment.length) {
+        const dataOffset = tcpHeaderLength(normalized);
+        if (dataOffset < TCP_HEADER.MIN_BYTES || dataOffset > rawTcpSegment.length) {
             throw new Error(`TCP Data Offset 非法: ${dataOffset}`);
         }
 
-        const header = Buffer.from(normalized.subarray(0, 20));
+        const header = Buffer.from(normalized.subarray(0, TCP_HEADER.MIN_BYTES));
         const options = includeOtherOptions
-            ? Buffer.from(normalized.subarray(20, dataOffset))
+            ? Buffer.from(normalized.subarray(TCP_HEADER.MIN_BYTES, dataOffset))
             : this.extractTcpAoOptions(normalized);
         const payload = Buffer.from(normalized.subarray(dataOffset));
 
@@ -640,8 +705,8 @@ class ToolsApp {
 
     // RFC 4615: 将任意长度的 master key 规范化为 16 字节 AES 密钥
     normalizeAesKey(keyBuf) {
-        if (keyBuf.length === 16) return keyBuf;
-        return this.computeAesCmac(Buffer.alloc(16, 0), keyBuf);
+        if (keyBuf.length === AES_BLOCK_BYTES) return keyBuf;
+        return this.computeAesCmac(Buffer.alloc(AES_BLOCK_BYTES, 0), keyBuf);
     }
 
     // RFC 4493: AES-128-CMAC
@@ -653,80 +718,52 @@ class ToolsApp {
             return Buffer.concat([c.update(data), c.final()]);
         };
         const shiftLeft = buf => {
-            const out = Buffer.allocUnsafe(16);
-            for (let i = 0; i < 15; i++) out[i] = ((buf[i] << 1) | (buf[i + 1] >> 7)) & 0xff;
-            out[15] = (buf[15] << 1) & 0xff;
+            const out = Buffer.allocUnsafe(AES_BLOCK_BYTES);
+            for (let i = 0; i < AES_BLOCK_BYTES - 1; i++) out[i] = ((buf[i] << 1) | (buf[i + 1] >> 7)) & 0xff;
+            out[AES_BLOCK_BYTES - 1] = (buf[AES_BLOCK_BYTES - 1] << 1) & 0xff;
             return out;
         };
         const xor16 = (a, b) => {
-            const r = Buffer.allocUnsafe(16);
-            for (let i = 0; i < 16; i++) r[i] = a[i] ^ b[i];
+            const r = Buffer.allocUnsafe(AES_BLOCK_BYTES);
+            for (let i = 0; i < AES_BLOCK_BYTES; i++) r[i] = a[i] ^ b[i];
             return r;
         };
-        const L = aesBlock(Buffer.alloc(16, 0));
+        const L = aesBlock(Buffer.alloc(AES_BLOCK_BYTES, 0));
         const K1 = shiftLeft(L);
-        if (L[0] & 0x80) for (let i = 0; i < 16; i++) K1[i] ^= Rb[i];
+        if (L[0] & AES_CMAC_MSB) for (let i = 0; i < AES_BLOCK_BYTES; i++) K1[i] ^= Rb[i];
         const K2 = shiftLeft(K1);
-        if (K1[0] & 0x80) for (let i = 0; i < 16; i++) K2[i] ^= Rb[i];
+        if (K1[0] & AES_CMAC_MSB) for (let i = 0; i < AES_BLOCK_BYTES; i++) K2[i] ^= Rb[i];
 
-        const n = Math.max(1, Math.ceil(msg.length / 16));
-        const complete = msg.length > 0 && msg.length % 16 === 0;
-        let last = Buffer.alloc(16, 0);
+        const n = Math.max(1, Math.ceil(msg.length / AES_BLOCK_BYTES));
+        const complete = msg.length > 0 && msg.length % AES_BLOCK_BYTES === 0;
+        let last = Buffer.alloc(AES_BLOCK_BYTES, 0);
         if (complete) {
-            msg.copy(last, 0, (n - 1) * 16);
+            msg.copy(last, 0, (n - 1) * AES_BLOCK_BYTES);
             last = xor16(last, K1);
         } else {
-            const rem = msg.length % 16;
+            const rem = msg.length % AES_BLOCK_BYTES;
             msg.copy(last, 0, msg.length - rem);
             last[rem] = 0x80;
             last = xor16(last, K2);
         }
-        let X = Buffer.alloc(16, 0);
+        let X = Buffer.alloc(AES_BLOCK_BYTES, 0);
         for (let i = 0; i < n - 1; i++) {
-            X = aesBlock(xor16(X, msg.subarray(i * 16, (i + 1) * 16)));
+            X = aesBlock(xor16(X, msg.subarray(i * AES_BLOCK_BYTES, (i + 1) * AES_BLOCK_BYTES)));
         }
         return aesBlock(xor16(X, last));
     }
 
     zeroTcpAoMacField(tcpSegment) {
         const result = Buffer.from(tcpSegment);
-        const dataOffset = Math.min((result[12] >> 4) * 4, result.length);
-        let i = 20;
-        while (i < dataOffset) {
-            const kind = result[i];
-            if (kind === 0) break;
-            if (kind === 1) {
-                i++;
-                continue;
-            }
-            if (i + 1 >= dataOffset) break;
-            const len = result[i + 1];
-            if (len < 2 || i + len > dataOffset) break;
-            if (kind === 29 && len >= 4) {
-                result.fill(0, i + 4, i + len);
-            }
-            i += len;
+        for (const { offset, length } of tcpAoOptions(result)) {
+            if (length >= TCP_AO_HEADER_BYTES) result.fill(0, offset + TCP_AO_HEADER_BYTES, offset + length);
         }
         return result;
     }
 
     getTcpAoMacFieldLength(tcpSegment) {
-        const dataOffset = Math.min((tcpSegment[12] >> 4) * 4, tcpSegment.length);
-        let i = 20;
-        while (i < dataOffset) {
-            const kind = tcpSegment[i];
-            if (kind === 0) break;
-            if (kind === 1) {
-                i++;
-                continue;
-            }
-            if (i + 1 >= dataOffset) break;
-            const len = tcpSegment[i + 1];
-            if (len < 2 || i + len > dataOffset) break;
-            if (kind === 29 && len >= 4) {
-                return len - 4;
-            }
-            i += len;
+        for (const { length } of tcpAoOptions(tcpSegment)) {
+            if (length >= TCP_AO_HEADER_BYTES) return length - TCP_AO_HEADER_BYTES;
         }
         return null;
     }
@@ -735,10 +772,10 @@ class ToolsApp {
         return {
             srcIp: parsed.srcIp,
             dstIp: parsed.dstIp,
-            srcPort: rawTcpSegment.readUInt16BE(0),
-            dstPort: rawTcpSegment.readUInt16BE(2),
-            isnA: rawTcpSegment.readUInt32BE(4),
-            isnB: rawTcpSegment.readUInt32BE(8)
+            srcPort: rawTcpSegment.readUInt16BE(TCP_HEADER.SOURCE_PORT),
+            dstPort: rawTcpSegment.readUInt16BE(TCP_HEADER.DESTINATION_PORT),
+            isnA: rawTcpSegment.readUInt32BE(TCP_HEADER.SEQUENCE),
+            isnB: rawTcpSegment.readUInt32BE(TCP_HEADER.ACK)
         };
     }
 
@@ -750,7 +787,7 @@ class ToolsApp {
         }
         const label = Buffer.from('TCP-AO', 'ascii');
         const ipLen = srcIp.length;
-        const context = Buffer.alloc(ipLen * 2 + 12);
+        const context = Buffer.alloc(ipLen * 2 + TCP_AO_CONTEXT_BYTES);
         srcIp.copy(context, 0);
         dstIp.copy(context, ipLen);
         context.writeUInt16BE(srcPort, ipLen * 2);
@@ -758,9 +795,9 @@ class ToolsApp {
         context.writeUInt32BE(isnA, ipLen * 2 + 4);
         context.writeUInt32BE(isnB, ipLen * 2 + 8);
 
-        const length = Buffer.alloc(2);
+        const length = Buffer.alloc(TCP_AO_KDF_LENGTH_BYTES);
         length.writeUInt16BE(outputBits, 0);
-        return Buffer.concat([Buffer.from([0x01]), label, context, length]);
+        return Buffer.concat([Buffer.from([TCP_AO_KDF_COUNTER]), label, context, length]);
     }
 
     computePlainHashWithKey(algorithm, keyBuf, msgBuf) {
@@ -784,7 +821,7 @@ class ToolsApp {
             throw new Error(`${fieldName} 必须是十进制或 0x 十六进制的 32 位无符号整数`);
         }
 
-        if (!Number.isInteger(num) || num < 0 || num > 0xffffffff) {
+        if (!Number.isInteger(num) || num < 0 || num > MAX_ISN) {
             throw new Error(`${fieldName} 超出 32 位无符号整数范围`);
         }
         return num >>> 0;
@@ -859,21 +896,21 @@ class ToolsApp {
 
             // 各算法标准 MAC 截断长度（字节）
             const macLenMap = {
-                'hmac-sha1': 12,
+                'hmac-sha1': TCP_AO_DEFAULT_MAC_BYTES,
                 'hmac-sha1-20': 20,
-                'hmac-md5': 12,
-                'hmac-sha256': 12,
-                'hmac-sha384': 12,
-                'hmac-sha512': 12,
-                'hmac-sm3': 12,
-                'aes-cmac': 12,
+                'hmac-md5': TCP_AO_DEFAULT_MAC_BYTES,
+                'hmac-sha256': TCP_AO_DEFAULT_MAC_BYTES,
+                'hmac-sha384': TCP_AO_DEFAULT_MAC_BYTES,
+                'hmac-sha512': TCP_AO_DEFAULT_MAC_BYTES,
+                'hmac-sm3': TCP_AO_DEFAULT_MAC_BYTES,
+                'aes-cmac': TCP_AO_DEFAULT_MAC_BYTES,
                 md5: 16,
                 sha1: 20,
                 sha256: 32,
                 sm3: 32
             };
             const packetMacLen = this.getTcpAoMacFieldLength(rawTcpSegment);
-            const macLen = packetMacLen ?? macLenMap[algorithm] ?? 12;
+            const macLen = packetMacLen ?? macLenMap[algorithm] ?? TCP_AO_DEFAULT_MAC_BYTES;
             const kdfContext = this.extractTcpAoKdfContext(parsed, rawTcpSegment);
             const effectiveIsnA = this.parseOptionalUint32Input(isnA, 'ISN A') ?? kdfContext.isnA;
             const effectiveIsnB = this.parseOptionalUint32Input(isnB, 'ISN B') ?? kdfContext.isnB;

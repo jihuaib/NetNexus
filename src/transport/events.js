@@ -1,10 +1,16 @@
 import { ref } from 'vue';
+import { API_BASE } from './session';
+
+export const NO_EVENT_SEQUENCE = -1;
+const INITIAL_RECONNECT_MS = 500;
+const MAX_RECONNECT_MS = 10000;
+const BACKOFF_FACTOR = 2;
 
 export function createEventStream(session, { checkSession, loadSnapshot, onSnapshot, onEvent }) {
     const online = ref(false);
     let socket;
     let retryTimer;
-    let backoff = 500;
+    let backoff = INITIAL_RECONNECT_MS;
 
     function disconnect() {
         clearTimeout(retryTimer);
@@ -15,7 +21,7 @@ export function createEventStream(session, { checkSession, loadSnapshot, onSnaps
 
     function connect(scope) {
         disconnect();
-        const url = new URL('/api/v2/events', location.origin);
+        const url = new URL(API_BASE + '/events', location.origin);
         url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         url.searchParams.set('scope', scope);
         const connection = new WebSocket(url, ['netnexus.v2', 'auth.' + session.token]);
@@ -28,7 +34,7 @@ export function createEventStream(session, { checkSession, loadSnapshot, onSnaps
                 if (socket !== connection || connection.readyState !== WebSocket.OPEN) return;
                 onSnapshot(snapshot);
                 online.value = true;
-                backoff = 500;
+                backoff = INITIAL_RECONNECT_MS;
             } catch {
                 connection.close();
             }
@@ -57,7 +63,7 @@ export function createEventStream(session, { checkSession, loadSnapshot, onSnaps
                 }
                 if (connection === socket) connect(scope);
             }, backoff);
-            backoff = Math.min(10000, backoff * 2);
+            backoff = Math.min(MAX_RECONNECT_MS, backoff * BACKOFF_FACTOR);
         };
     }
 

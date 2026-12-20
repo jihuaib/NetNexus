@@ -4,6 +4,14 @@ const path = require('path');
 const logger = require('../../log/logger');
 const TftpConst = require('../../const/tftpConst');
 
+const { OPCODE_BYTES, HEADER_BYTES, TIMEOUT_SECONDS } = require('./tftpWire');
+const BLOCK_NUMBER_MASK = 0xffff;
+const INITIAL_ACK_BLOCK = 0;
+const FIRST_DATA_BLOCK = 1;
+const STRING_TERMINATOR = 0;
+const MS_PER_SECOND = 1000;
+const EPHEMERAL_PORT = 0;
+
 const OP = TftpConst.TFTP_OPCODES;
 const ERR = TftpConst.TFTP_ERROR_CODES;
 const STATUS = TftpConst.TFTP_TRANSFER_STATUS;
@@ -40,10 +48,10 @@ class TftpSession {
         this.filename = null;
         this.mode = 'octet';
         this.blockSize = TftpConst.TFTP_BLOCK_SIZE.DEFAULT;
-        this.timeoutMs = (Number(this.config.timeout) || 3) * 1000;
+        this.timeoutMs = (Number(this.config.timeout) || TftpConst.DEFAULT_TFTP_CONFIG.timeout) * MS_PER_SECOND;
         this.maxRetries = Number(this.config.retries);
         if (!Number.isFinite(this.maxRetries)) {
-            this.maxRetries = 5;
+            this.maxRetries = TftpConst.DEFAULT_TFTP_CONFIG.retries;
         }
 
         // 传输状态
@@ -51,7 +59,7 @@ class TftpSession {
         this.writeChunks = []; // WRQ: 接收到的数据块
         this.totalSize = 0;
         this.bytes = 0;
-        this.blockNumber = 0; // 最近发送的 DATA 块号 (读) / 最近确认的块号 (写)
+        this.blockNumber = INITIAL_ACK_BLOCK; // 最近发送的 DATA 块号 (读) / 最近确认的块号 (写)
         this.finalBlock = 0; // 读取时的最后一个块号
         this.expectOackAck = false; // 已发送 OACK，等待 ACK 0
         this.oackOptions = null; // 待确认的选项
@@ -70,9 +78,9 @@ class TftpSession {
     static parseRequest(buffer) {
         // 跳过 2 字节操作码，剩余为以 0x00 分隔的字符串序列
         const parts = [];
-        let start = 2;
-        for (let i = 2; i < buffer.length; i++) {
-            if (buffer[i] === 0) {
+        let start = OPCODE_BYTES;
+        for (let i = OPCODE_BYTES; i < buffer.length; i++) {
+            if (buffer[i] === STRING_TERMINATOR) {
                 parts.push(buffer.toString('ascii', start, i));
                 start = i + 1;
             }
@@ -86,35 +94,35 @@ class TftpSession {
     }
 
     buildData(blockNumber, data) {
-        const buf = Buffer.alloc(4 + data.length);
+        const buf = Buffer.alloc(HEADER_BYTES + data.length);
         buf.writeUInt16BE(OP.DATA, 0);
-        buf.writeUInt16BE(blockNumber & 0xffff, 2);
-        data.copy(buf, 4);
+        buf.writeUInt16BE(blockNumber & BLOCK_NUMBER_MASK, OPCODE_BYTES);
+        data.copy(buf, HEADER_BYTES);
         return buf;
     }
 
     buildAck(blockNumber) {
-        const buf = Buffer.alloc(4);
+        const buf = Buffer.alloc(HEADER_BYTES);
         buf.writeUInt16BE(OP.ACK, 0);
-        buf.writeUInt16BE(blockNumber & 0xffff, 2);
+        buf.writeUInt16BE(blockNumber & BLOCK_NUMBER_MASK, OPCODE_BYTES);
         return buf;
     }
 
     buildError(code, message) {
         const msgBuf = Buffer.from(String(message || ''), 'ascii');
-        const buf = Buffer.alloc(4 + msgBuf.length + 1);
+        const buf = Buffer.alloc(HEADER_BYTES + msgBuf.length + 1);
         buf.writeUInt16BE(OP.ERROR, 0);
-        buf.writeUInt16BE(code, 2);
-        msgBuf.copy(buf, 4);
-        buf.writeUInt8(0, 4 + msgBuf.length);
+        buf.writeUInt16BE(code, OPCODE_BYTES);
+        msgBuf.copy(buf, HEADER_BYTES);
+        buf.writeUInt8(STRING_TERMINATOR, HEADER_BYTES + msgBuf.length);
         return buf;
     }
 
     buildOack(options) {
         const segments = [];
         for (const [key, value] of Object.entries(options)) {
-            segments.push(Buffer.from(key, 'ascii'), Buffer.from([0]));
-            segments.push(Buffer.from(String(value), 'ascii'), Buffer.from([0]));
+            segments.push(Buffer.from(key, 'ascii'), Buffer.from([STRING_TERMINATOR]));
+            segments.push(Buffer.from(String(value), 'ascii'), Buffer.from([STRING_TERMINATOR]));
         }
         return Buffer.concat([Buffer.from([0x00, OP.OACK]), ...segments]);
     }
@@ -149,7 +157,7 @@ class TftpSession {
             this.fail(`socket 错误: ${err.message}`);
         });
 
-        this.socket.bind(0, () => {
+        this.socket.bind(EPHEMERAL_PORT, () => {
             if (opcode === OP.RRQ) {
                 this.type = TYPE.READ;
                 this.beginRead(filename, options);
@@ -179,8 +187,8 @@ class TftpSession {
         }
         if (Object.prototype.hasOwnProperty.call(requested, 'timeout')) {
             const t = parseInt(requested.timeout, 10);
-            if (Number.isFinite(t) && t >= 1 && t <= 255) {
-                this.timeoutMs = t * 1000;
+            if (Number.isFinite(t) && t >= TIMEOUT_SECONDS.MIN && t <= TIMEOUT_SECONDS.MAX) {
+                this.timeoutMs = t * MS_PER_SECOND;
                 accepted.timeout = String(t);
             }
         }
@@ -229,13 +237,13 @@ class TftpSession {
                 this.oackOptions = accepted;
                 this.sendPacket(this.buildOack(accepted));
             } else {
-                this.sendDataBlock(1);
+                this.sendDataBlock(FIRST_DATA_BLOCK);
             }
         });
     }
 
     sendDataBlock(blockNumber) {
-        const offset = (blockNumber - 1) * this.blockSize;
+        const offset = (blockNumber - FIRST_DATA_BLOCK) * this.blockSize;
         const end = Math.min(offset + this.blockSize, this.totalSize);
         const chunk = this.fileBuffer.slice(offset, end);
         this.blockNumber = blockNumber;
@@ -258,7 +266,7 @@ class TftpSession {
         this.writePath = fullPath;
         this.writeChunks = [];
         this.bytes = 0;
-        this.blockNumber = 0; // 期望的下一个数据块号为 1
+        this.blockNumber = INITIAL_ACK_BLOCK; // 期望的下一个数据块号为 1
 
         const declaredSize = options.tsize !== undefined ? parseInt(options.tsize, 10) : null;
         if (Number.isFinite(declaredSize)) {
@@ -271,7 +279,7 @@ class TftpSession {
             // OACK 等同于对 块0 的确认，客户端随后发送 DATA 块1
             this.sendPacket(this.buildOack(accepted));
         } else {
-            this.sendPacket(this.buildAck(0));
+            this.sendPacket(this.buildAck(INITIAL_ACK_BLOCK));
         }
     }
 
@@ -288,13 +296,13 @@ class TftpSession {
             return;
         }
 
-        if (msg.length < 4 && msg.length < 2) {
+        if (msg.length < OPCODE_BYTES) {
             return;
         }
         const opcode = msg.readUInt16BE(0);
 
         if (opcode === OP.ERROR) {
-            const code = msg.length >= 4 ? msg.readUInt16BE(2) : 0;
+            const code = msg.length >= HEADER_BYTES ? msg.readUInt16BE(OPCODE_BYTES) : ERR.NOT_DEFINED;
             this.fail(`客户端错误 (${code})`);
             return;
         }
@@ -307,16 +315,16 @@ class TftpSession {
     }
 
     handleReadAck(msg, opcode) {
-        if (opcode !== OP.ACK || msg.length < 4) {
+        if (opcode !== OP.ACK || msg.length < HEADER_BYTES) {
             return;
         }
-        const acked = msg.readUInt16BE(2);
+        const acked = msg.readUInt16BE(OPCODE_BYTES);
 
         if (this.expectOackAck) {
-            if (acked === 0) {
+            if (acked === INITIAL_ACK_BLOCK) {
                 this.expectOackAck = false;
                 this.clearTimer();
-                this.sendDataBlock(1);
+                this.sendDataBlock(FIRST_DATA_BLOCK);
             }
             return;
         }
@@ -338,12 +346,12 @@ class TftpSession {
     }
 
     handleWriteData(msg, opcode) {
-        if (opcode !== OP.DATA || msg.length < 4) {
+        if (opcode !== OP.DATA || msg.length < HEADER_BYTES) {
             return;
         }
-        const block = msg.readUInt16BE(2);
-        const data = msg.slice(4);
-        const expected = (this.blockNumber + 1) & 0xffff;
+        const block = msg.readUInt16BE(OPCODE_BYTES);
+        const data = msg.slice(HEADER_BYTES);
+        const expected = (this.blockNumber + 1) & BLOCK_NUMBER_MASK;
 
         if (block === expected) {
             this.writeChunks.push(Buffer.from(data));

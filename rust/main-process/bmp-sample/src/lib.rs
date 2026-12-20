@@ -8,6 +8,7 @@ use netnexus_wire::{number, take};
 use rusqlite::{params, Connection, Transaction};
 use serde::Serialize;
 
+pub const PAGE_SIZES: std::ops::RangeInclusive<u32> = 1..=100;
 const CAPTURE: &[u8] = include_bytes!("../fixtures/routes.bmp");
 
 #[derive(Serialize, Debug)]
@@ -53,7 +54,7 @@ impl Sample {
     }
 
     pub fn page(&self, page: u32, page_size: u32) -> Result<Page> {
-        ensure!(page > 0 && (1..=100).contains(&page_size), "invalid page");
+        ensure!(page > 0 && PAGE_SIZES.contains(&page_size), "invalid page");
         let total = self
             .0
             .query_row("SELECT COUNT(*) FROM routes", [], |r| r.get(0))?;
@@ -65,13 +66,13 @@ impl Sample {
         let list = query
             .query_map(params![page_size, offset], |r| {
                 Ok(Route {
-                    id: r.get(0)?,
-                    prefix: r.get(1)?,
-                    peer_ip: r.get(2)?,
-                    peer_as: r.get(3)?,
-                    next_hop: r.get(4)?,
-                    as_path: r.get(5)?,
-                    origin: r.get(6)?,
+                    id: r.get("id")?,
+                    prefix: r.get("prefix")?,
+                    peer_ip: r.get("peer_ip")?,
+                    peer_as: r.get("peer_as")?,
+                    next_hop: r.get("next_hop")?,
+                    as_path: r.get("as_path")?,
+                    origin: r.get("origin")?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

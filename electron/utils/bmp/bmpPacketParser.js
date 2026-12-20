@@ -1,6 +1,8 @@
 const BmpConst = require('../../const/bmpConst');
 const BgpConst = require('../../const/bgpConst');
+const { MARKER_BYTE, MESSAGE_TYPE_OFFSET, CAPABILITY_HEADER_BYTES, ADD_PATH_TUPLE_BYTES } = require('../bgp/bgpWire');
 const {
+    TLV_INDEX_MASK,
     getInitiationTlvName,
     parseCommonHeader,
     parsePeerHeader,
@@ -171,7 +173,7 @@ function decodeBgpPacketHeader(buffer, label = 'BGP Message') {
     }
 
     const marker = buffer.subarray(0, BgpConst.BGP_MARKER_LEN);
-    if (!marker.every(byte => byte === 0xff)) {
+    if (!marker.every(byte => byte === MARKER_BYTE)) {
         return {
             label,
             valid: false,
@@ -182,7 +184,7 @@ function decodeBgpPacketHeader(buffer, label = 'BGP Message') {
     }
 
     const length = buffer.readUInt16BE(BgpConst.BGP_MARKER_LEN);
-    const type = buffer[BgpConst.BGP_MARKER_LEN + 2];
+    const type = buffer[MESSAGE_TYPE_OFFSET];
     const typeName = getBgpPacketTypeName(type);
     const validLength = length >= BgpConst.BGP_HEAD_LEN && length <= buffer.length;
     const error = validLength ? null : `${label} has invalid length ${length}`;
@@ -204,10 +206,10 @@ function decodeBgpPacketHeader(buffer, label = 'BGP Message') {
 function decodeStatelessParsingTlv(tlv) {
     const capabilities = [];
     let position = 0;
-    while (position + 2 <= tlv.value.length) {
+    while (position + CAPABILITY_HEADER_BYTES <= tlv.value.length) {
         const code = tlv.value[position];
         const length = tlv.value[position + 1];
-        position += 2;
+        position += CAPABILITY_HEADER_BYTES;
         if (position + length > tlv.value.length) {
             capabilities.push({
                 code,
@@ -226,10 +228,10 @@ function decodeStatelessParsingTlv(tlv) {
             valueHex: value.toString('hex')
         };
 
-        if (code === 0x45) {
+        if (code === BgpConst.BGP_OPEN_CAP_CODE.ADD_PATH) {
             capability.addPaths = [];
             let capPosition = 0;
-            while (capPosition + 4 <= value.length) {
+            while (capPosition + ADD_PATH_TUPLE_BYTES <= value.length) {
                 const afi = value.readUInt16BE(capPosition);
                 const safi = value[capPosition + 2];
                 const sendReceive = value[capPosition + 3];
@@ -241,7 +243,7 @@ function decodeStatelessParsingTlv(tlv) {
                     sendReceive,
                     sendReceiveName: getBgpAddPathTypeName(sendReceive)
                 });
-                capPosition += 4;
+                capPosition += ADD_PATH_TUPLE_BYTES;
             }
         }
 
@@ -274,7 +276,7 @@ function decodeGroupTlv(tlv) {
     const indexes = [];
     let position = 0;
     while (position + 2 <= tlv.value.length) {
-        indexes.push(tlv.value.readUInt16BE(position) & 0x7fff);
+        indexes.push(tlv.value.readUInt16BE(position) & TLV_INDEX_MASK);
         position += 2;
     }
     return { indexes };

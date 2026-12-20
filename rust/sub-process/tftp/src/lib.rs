@@ -12,7 +12,18 @@ use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
 use tokio::sync::{broadcast, Mutex};
 
-const SERVER_STATUS: u8 = 2;
+const MIN_LISTEN_PORT: u16 = 1;
+const DEFAULT_PORT: u16 = 69;
+const DEFAULT_TIMEOUT_SECS: u8 = 3;
+const DEFAULT_RETRIES: u8 = 5;
+const MAX_RETRIES: u8 = 20;
+
+/// Event identifiers shared by the worker and host.
+pub mod event {
+    pub const TRANSFER_UPDATE: u8 = 1;
+    pub const SERVER_STATUS: u8 = 2;
+    pub const HISTORY_CLEARED: u8 = 3;
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -29,11 +40,11 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            port: 69,
+            port: DEFAULT_PORT,
             root_dir: String::new(),
             block_size: wire::DEFAULT_BLOCK_SIZE,
-            timeout: 3,
-            retries: 5,
+            timeout: DEFAULT_TIMEOUT_SECS,
+            retries: DEFAULT_RETRIES,
             allow_read: true,
             allow_write: true,
         }
@@ -42,20 +53,28 @@ impl Default for Config {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
-        if self.port == 0 {
-            return Err("监听端口范围应为 1-65535".into());
+        if self.port < MIN_LISTEN_PORT {
+            return Err(format!("监听端口范围应为 {MIN_LISTEN_PORT}-{}", u16::MAX));
         }
         if !Path::new(&self.root_dir).is_absolute() || self.root_dir.contains('\0') {
             return Err("请配置有效的根目录绝对路径".into());
         }
         if !wire::BLOCK_SIZES.contains(&self.block_size) {
-            return Err("块大小范围应为 8-65464".into());
+            return Err(format!(
+                "块大小范围应为 {}-{}",
+                wire::BLOCK_SIZES.start(),
+                wire::BLOCK_SIZES.end()
+            ));
         }
-        if self.timeout == 0 {
-            return Err("超时时间范围应为 1-255 秒".into());
+        if !wire::TIMEOUT_SECS.contains(&self.timeout) {
+            return Err(format!(
+                "超时时间范围应为 {}-{} 秒",
+                wire::TIMEOUT_SECS.start(),
+                wire::TIMEOUT_SECS.end()
+            ));
         }
-        if self.retries > 20 {
-            return Err("重传次数范围应为 0-20".into());
+        if self.retries > MAX_RETRIES {
+            return Err(format!("重传次数范围应为 0-{MAX_RETRIES}"));
         }
         Ok(())
     }
@@ -101,7 +120,7 @@ impl Tftp {
         let _ = self
             .history
             .events
-            .send(json!({"type": SERVER_STATUS, "data": status}));
+            .send(json!({"type": event::SERVER_STATUS, "data": status}));
         *active = Some(Runtime::run(sockets, config, root, self.history.clone()));
         Ok(())
     }
@@ -118,7 +137,7 @@ impl Tftp {
             runtime.stop().await;
             history.reset().await;
             let _ = history.events.send(json!({
-                "type": SERVER_STATUS, "data": {"status":"stopped", "port": port}
+                "type": event::SERVER_STATUS, "data": {"status":"stopped", "port": port}
             }));
             drop(active);
         })

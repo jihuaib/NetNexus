@@ -1,5 +1,6 @@
 const communityParser = require('./bgpCommunityParser');
 const extended = require('./bgpExtendedCommunities');
+const { MAX_UINT16 } = communityParser.communityWire;
 
 // Keep the configured spelling in the editor, but use ASN:value for storage and encoding.
 function normalizeStandardEntry(text) {
@@ -7,8 +8,8 @@ function normalizeStandardEntry(text) {
         return communityParser.parseStandardCommunity(parseInt(text.slice(4), 16)).formatted;
     if (/^\d+:\d+$/.test(text)) {
         const [asn, value] = text.split(':').map(Number);
-        if (asn > 0xffff) throw new Error('Community ASN范围为 0 ~ 65535');
-        if (value > 0xffff) throw new Error('Community数值范围为 0 ~ 65535');
+        if (asn > MAX_UINT16) throw new Error('Community ASN范围为 0 ~ 65535');
+        if (value > MAX_UINT16) throw new Error('Community数值范围为 0 ~ 65535');
         return `${asn}:${value}`;
     }
     if (/^[a-z][a-z0-9_-]*$/i.test(text)) {
@@ -45,7 +46,7 @@ function getCommunityGenerator(rule, defaults) {
         return { prefix, number: Number(number) };
     };
     const first = read(rule.mode === 'increment' ? 'start' : 'min');
-    const generator = { prefix: first.prefix, max: 0xffff, start: first.number };
+    const generator = { prefix: first.prefix, max: MAX_UINT16, start: first.number };
     if (rule.mode === 'random') {
         const last = read('max');
         if (first.prefix !== last.prefix) throw new Error('标准团体随机范围两端的 ASN 必须一致');
