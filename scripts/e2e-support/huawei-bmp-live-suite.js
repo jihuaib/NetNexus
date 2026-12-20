@@ -2,9 +2,14 @@ const fs = require('fs');
 const path = require('path');
 const BmpConst = require('../../electron/const/bmpConst');
 const BgpConst = require('../../electron/const/bgpConst');
-const { BmpE2eController } = require('./bmp');
 const { HuaweiBmpLab } = require('./huawei-bmp-lab');
 const { ALL_ADJ_RIB_TYPES, getScenario } = require('./huawei-bmp-scenarios');
+
+// The Rust collector supplies its own controller and has no packaged Electron runtime.
+function createElectronController() {
+    const { BmpE2eController } = require('./bmp');
+    return new BmpE2eController();
+}
 
 function delay(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -52,7 +57,7 @@ class HuaweiBmpLiveScenario {
     constructor({ scenario, controller } = {}) {
         this.scenario = typeof scenario === 'string' ? getScenario(scenario) : scenario;
         if (!this.scenario) throw new Error('HuaweiBmpLiveScenario requires a scenario');
-        this.controller = controller || new BmpE2eController();
+        this.controller = controller || createElectronController();
         this.ownsController = !controller;
         this.lab = HuaweiBmpLab.fromEnvironment();
         this.report = {

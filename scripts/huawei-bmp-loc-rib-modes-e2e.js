@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const { BmpE2eController } = require('./e2e-support/bmp');
 const { analyzeBmpFile } = require('./e2e-support/bmp-raw-analyzer');
 const { HuaweiBmpLiveScenario } = require('./e2e-support/huawei-bmp-live-suite');
 const { getScenario } = require('./e2e-support/huawei-bmp-scenarios');
@@ -123,6 +122,7 @@ function summarizeModeReport(live, rawCaptures, mode) {
 }
 
 async function runMode(mode, rootDirectory) {
+    const { BmpE2eController } = require('./e2e-support/bmp');
     const modeDirectory = path.join(rootDirectory, safeName(mode));
     fs.mkdirSync(modeDirectory, { recursive: true });
     const controller = new BmpE2eController({
