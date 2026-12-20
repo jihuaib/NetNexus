@@ -133,6 +133,7 @@ pub(crate) struct Worker {
     generation: AtomicU64,
     pub(crate) listener_state: std::sync::Mutex<Option<Value>>,
     stopped: Arc<tokio::sync::Notify>,
+    exited: Arc<tokio::sync::Notify>,
 }
 
 impl Worker {
@@ -143,6 +144,7 @@ impl Worker {
             session: Mutex::new(None),
             listener_state: Default::default(),
             stopped: Arc::default(),
+            exited: Arc::default(),
             pid: Arc::default(),
             generation: AtomicU64::default(),
         }
@@ -157,6 +159,16 @@ impl Worker {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    // A broken pipe can be observed before the watchdog has reaped the
+    // child. The caller holds a routing lease to prevent a new generation.
+    pub(crate) async fn wait_for_exit(&self) -> bool {
+        let exited = self.exited.notified();
+        if self.pid().is_some() {
+            let _ = timeout(EXIT_LIMIT, exited).await;
+        }
+        self.pid().is_none()
     }
 
     pub(crate) async fn close(&self) {
@@ -265,6 +277,7 @@ impl Worker {
         let (ready, started) = oneshot::channel();
         let instance = self.instance.clone();
         let pid = self.pid.clone();
+        let exited = self.exited.clone();
         self.generation.store(generation, Ordering::Release);
         pid.store(id, Ordering::Release);
         tracing::info!(
@@ -297,6 +310,7 @@ impl Worker {
                 }
             };
             let _ = pid.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
+            exited.notify_waiters();
             let unexpected = !graceful && !instance.stopping.load(Ordering::Acquire);
             if unexpected || !status.as_ref().is_ok_and(|s| s.success()) {
                 tracing::error!(

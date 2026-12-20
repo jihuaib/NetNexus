@@ -99,10 +99,10 @@ async fn forward(
     req: Request,
     next: Next,
 ) -> Result<Response, Error> {
-    let (protocol, kind) = if uri.path().starts_with("/api/v2/bgp/") {
-        (Protocol::Bgp, Kind::Bgp)
-    } else if uri.path().starts_with("/api/v2/bmp/") {
-        (Protocol::Bmp, Kind::Bmp)
+    let (protocol, kind, resource) = if let Some(path) = uri.path().strip_prefix("/api/v2/bgp/") {
+        (Protocol::Bgp, Kind::Bgp, path)
+    } else if let Some(path) = uri.path().strip_prefix("/api/v2/bmp/") {
+        (Protocol::Bmp, Kind::Bmp, path)
     } else {
         return Err(forbidden());
     };
@@ -124,15 +124,18 @@ async fn forward(
     if *live && req.method() == Method::DELETE && uri.path().ends_with("/database") {
         return Err(bad(format!("请先停止 {} 服务再删除数据库", kind.label())));
     }
-    if !*live {
+    let serve_local = |lease, req| async move {
         // Keep the lease during file maintenance even if the caller disconnects.
         // A subsequent start waits for every settings write and deletion to finish.
-        return tokio::spawn(async move {
-            let _lease = live;
+        tokio::spawn(async move {
+            let _lease = lease;
             next.run(req).await
         })
         .await
-        .map_err(failure);
+        .map_err(failure)
+    };
+    if !*live {
+        return serve_local(live, req).await;
     }
 
     // Construct a fresh request. Never relay the operator token, a supplied
@@ -159,11 +162,28 @@ async fn forward(
         Method::POST | Method::PUT => body,
         _ => Body::empty(),
     };
-    let response = workers
-        .get(kind)
-        .request(request.body(body).map_err(failure)?)
-        .await
-        .map_err(failure)?;
+    let worker = workers.get(kind);
+    let response = match worker.request(request.body(body).map_err(failure)?).await {
+        Ok(response) => response,
+        Err(error) => {
+            // A crash between lease acquisition and the response can leave the
+            // pipe closed while the PID is still registered. Only recover reads
+            // served by the stopped protocol. Never replay writes or live queries.
+            let offline = matches!(resource, "runtime" | "config" | "database" | "mrt/samples")
+                || resource.starts_with("config/");
+            if parts.method != Method::GET || !offline || !worker.wait_for_exit().await {
+                return Err(failure(error));
+            }
+            // Reacquire through the normal revision fence. A concurrent restart
+            // may already have returned file ownership to another worker.
+            drop(live);
+            let lease = workers.routing_owner(protocol, &local).await?;
+            if *lease {
+                return Err(failure(error));
+            }
+            return serve_local(lease, Request::from_parts(parts, Body::empty())).await;
+        }
+    };
     if uri.path() == MRT_EXPORT && response.status().is_success() {
         if let Some(Extension(writer)) = writer {
             // A 64 MiB MRT file expands to just over 85 MiB in the JSON envelope.
