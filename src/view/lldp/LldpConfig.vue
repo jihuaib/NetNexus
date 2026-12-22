@@ -119,6 +119,7 @@
                         : '仅接收所选网卡上的 LLDP 通告，不发送报文。请确认直连设备的端口已开启 LLDP 发送。'
                 }}
             </div>
+            <nn-alert v-if="state.running && state.linkWarning" type="warning" show-icon :message="state.linkWarning" />
             <nn-alert v-if="failure" type="error" show-icon :message="failure" />
             <nn-alert
                 v-else-if="!busy && !state.running && !interfaces.length"
@@ -127,14 +128,17 @@
                 message="未找到可用网卡。请连接以太网接口后刷新。"
             />
         </nn-card>
+        <LldpPrefixReceiver v-if="state.receiver" :receiver="state.receiver" :running="state.running" />
         <LldpNeighbors :state="state" :busy="busy" @clear="run('clearNeighbors')" />
     </div>
 </template>
 
 <script setup>
-    import { computed, onActivated, onDeactivated, onUnmounted, reactive, ref } from 'vue';
+    import { computed, reactive, ref } from 'vue';
+    import { invokeLldp, useLldpSession } from './useLldpSession';
     import { ReloadOutlined } from 'netnexus-ui/icons';
     import LldpNeighbors from './LldpNeighbors.vue';
+    import LldpPrefixReceiver from './LldpPrefixReceiver.vue';
 
     defineOptions({ name: 'LldpConfig' });
 
@@ -159,11 +163,7 @@
         ttl: 120
     });
     const interfaces = ref([]);
-    const state = ref({ running: false, neighbors: [], txCount: 0, rxCount: 0 });
-    const error = ref('');
-    const pollError = ref('');
-    const failure = computed(() => error.value || pollError.value || state.value.error);
-    const busy = ref(false);
+    const { state, failure, busy, run, reload } = useLldpSession({ onReload: refreshInterfaces });
     const locked = computed(() => state.value.running || busy.value);
     const advertising = computed(() => form.mode === 'both');
     const selectedInterface = computed(() => interfaces.value.find(item => item.id === form.interfaceId));
@@ -180,36 +180,7 @@
         form.portId = selectedInterface.value?.name || '';
     }
 
-    async function invoke(method, ...args) {
-        if (!window.lldpApi) throw new Error('请在 NetNexus 桌面应用中使用 LLDP。');
-        const result = await window.lldpApi[method](...args);
-        if (result.status !== 'success') throw new Error(result.msg || 'LLDP 操作失败');
-        return result.data;
-    }
-
-    let active = false;
     let initialized = false;
-    let timer;
-    // A pending state request must not overwrite a newer clear or stop result.
-    let revision = 0;
-
-    function schedulePoll() {
-        clearTimeout(timer);
-        if (!active || !state.value.running) return;
-        const current = revision;
-        timer = setTimeout(async () => {
-            try {
-                const next = await invoke('getState');
-                if (current !== revision) return;
-                pollError.value = '';
-                state.value = next;
-            } catch (err) {
-                if (current === revision) pollError.value = err.message;
-            } finally {
-                if (current === revision) schedulePoll();
-            }
-        }, 1000);
-    }
 
     async function refreshInterfaces() {
         const { config, running } = state.value;
@@ -220,7 +191,7 @@
             }
         }
         interfaces.value = [];
-        interfaces.value = await invoke('listInterfaces');
+        interfaces.value = await invokeLldp('listInterfaces');
         if (!initialized && config?.mode === 'listen' && selectedInterface.value) {
             selectInterface(config.interfaceId);
         } else if (!running && !selectedInterface.value) {
@@ -229,45 +200,10 @@
         initialized = true;
     }
 
-    async function run(method, ...args) {
-        if (busy.value) return;
-        busy.value = true;
-        error.value = '';
-        pollError.value = '';
-        revision++;
-        clearTimeout(timer);
-        try {
-            state.value = await invoke(method, ...args);
-            if (method === 'getState') await refreshInterfaces();
-        } catch (err) {
-            error.value = err.message;
-        } finally {
-            busy.value = false;
-            schedulePoll();
-        }
-    }
-
     function start() {
         const { interfaceId, mode } = form;
         run('start', advertising.value ? { ...form } : { interfaceId, mode });
     }
-
-    function reload() {
-        run('getState');
-    }
-
-    function deactivate() {
-        active = false;
-        revision++;
-        clearTimeout(timer);
-    }
-
-    onActivated(() => {
-        active = true;
-        reload();
-    });
-    onDeactivated(deactivate);
-    onUnmounted(deactivate);
 </script>
 
 <style scoped>

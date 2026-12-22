@@ -379,6 +379,12 @@ function createServiceSpecs() {
             verify: async (client, result) => {
                 assert.equal(result.data.running, false);
                 assert.deepEqual(result.data.neighbors, []);
+                assert.deepEqual(result.data.receiver.exceptions, []);
+                assert.deepEqual(result.data.receiver.history, []);
+                const scoped = await client.sendRequest('getNeighborPrefixes', { neighborId: '04020000000001:0531' });
+                assert.equal(scoped.data.running, false);
+                assert.equal(scoped.data.neighbor, null);
+                assert.deepEqual(scoped.data.receiver.exceptions, []);
                 await assert.rejects(client.sendRequest('start', { mode: 'listen' }), /请选择 LLDP 网卡/u);
             }
         },

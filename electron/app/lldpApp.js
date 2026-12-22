@@ -5,8 +5,9 @@ const { PROTOCOL_PROCESS_SERVICES } = require('../worker/core/protocolProcessSer
 const logger = require('../log/logger');
 
 class LldpApp {
-    constructor(ipc, primaryWebContents) {
+    constructor(ipc, primaryWebContents, { resolveLldpMonitorContext } = {}) {
         this.worker = null;
+        this.snapshots = new Map();
         this.state = { running: false, config: null, neighbors: [], txCount: 0, rxCount: 0, error: '' };
         const operations = {
             listInterfaces: () => this.listInterfaces(),
@@ -25,6 +26,44 @@ class LldpApp {
                 }
             });
         }
+        ipc.handle('lldp:getNeighborPrefixes', async event => {
+            // Trust only the window registration. The renderer cannot choose another neighbor by changing its URL.
+            const context = resolveLldpMonitorContext?.(event);
+            if (context?.monitorId !== 'lldp-prefixes' || !context.neighborId) {
+                return errorResponse('请从 LLDP 邻居的不可达前缀窗口查询');
+            }
+            try {
+                return successResponse(await this.getNeighborPrefixes(context.neighborId));
+            } catch (error) {
+                return errorResponse(error.message);
+            }
+        });
+    }
+
+    saveState(data) {
+        // Only a stopped worker supplies snapshots. Keep them out of the main page's polling response.
+        const { neighborSnapshots = [], ...state } = data;
+        this.snapshots.clear();
+        for (const snapshot of neighborSnapshots) this.snapshots.set(snapshot.neighbor.id, snapshot);
+        this.state = state;
+    }
+
+    async getNeighborPrefixes(neighborId) {
+        const worker = this.worker;
+        if (worker) {
+            const result = await worker.sendRequest('getNeighborPrefixes', { neighborId });
+            if (worker === this.worker) return result.data;
+        }
+        const saved = this.snapshots.get(neighborId);
+        if (saved) return saved;
+        const history = this.state.receiver?.history?.filter(entry => entry.neighborId === neighborId) || [];
+        return {
+            running: false,
+            error: this.state.error,
+            linkWarning: '',
+            neighbor: null,
+            receiver: { exceptions: [], lastUpdate: null, pendingFrames: 0, warning: '', history }
+        };
     }
 
     createWorker() {
@@ -59,7 +98,7 @@ class LldpApp {
         this.worker = worker;
         worker.addEventListener('lldp:failed', state => {
             if (worker !== this.worker) return;
-            this.state = state;
+            this.saveState(state);
             this.worker = null;
             worker.terminate().catch(error => logger.warn('LLDP 进程关闭失败', error));
         });
@@ -76,7 +115,7 @@ class LldpApp {
         const worker = this.worker;
         if (worker) {
             const result = await worker.sendRequest(op, config);
-            if (worker === this.worker) this.state = result.data;
+            if (worker === this.worker) this.saveState(result.data);
         }
         return this.state;
     }

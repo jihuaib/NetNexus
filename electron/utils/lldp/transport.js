@@ -80,7 +80,9 @@ function createTransport(load = loadPcap) {
             // Never pass a caller-supplied name to libpcap. Check both the device and MAC again on start.
             const selected = inventory().find(item => item.id === interfaceId);
             if (!selected) throw new Error('网卡不存在或已变更，请刷新后重新选择');
-            return openDevice(pcap, selected.device, selected.mac);
+            const transport = openDevice(pcap, selected.device, selected.mac);
+            transport.isLinkUp = () => pcap.isLinkUp(selected);
+            return transport;
         }
     };
 }

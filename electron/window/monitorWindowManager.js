@@ -11,6 +11,8 @@ const SUBSCRIBE_EVENT_SCOPE_CHANNEL = 'window:subscribeEventScope';
 const UNSUBSCRIBE_EVENT_SCOPE_CHANNEL = 'window:unsubscribeEventScope';
 const MAX_MONITOR_WINDOWS = 32;
 const MAX_NETCONF_MONITOR_IDENTIFIER_BYTES = 1024;
+// The codec joins the raw Chassis ID and Port ID. Each TLV holds a subtype and 1–255 value bytes.
+const LLDP_NEIGHBOR_ID = /^0[1-7](?:[0-9a-f]{2}){1,255}:0[1-7](?:[0-9a-f]{2}){1,255}$/i;
 
 const EVENT_SCOPE_DEFINITIONS = Object.freeze({
     'bmp-route-assurance': Object.freeze(['bmp:routeAssuranceInvalidated']),
@@ -66,6 +68,17 @@ const MONITOR_DEFINITIONS = Object.freeze({
         minHeight: 620,
         eventTypes: Object.freeze(['snmp:event'])
     }),
+    'lldp-prefixes': Object.freeze({
+        protocol: 'lldp',
+        route: '/monitor/lldp-prefixes',
+        title: 'LLDP 不可达前缀 - NetNexus',
+        width: 1040,
+        height: 800,
+        minWidth: 840,
+        minHeight: 600,
+        optionKeys: Object.freeze(['neighborId']),
+        eventTypes: Object.freeze([])
+    }),
     'bmp-client': Object.freeze({
         protocol: 'bmp',
         route: '/monitor/bmp-client',
@@ -74,6 +87,7 @@ const MONITOR_DEFINITIONS = Object.freeze({
         height: 900,
         minWidth: 1024,
         minHeight: 680,
+        optionKeys: Object.freeze(['clientKey']),
         eventTypes: Object.freeze([
             'bmp:initiation',
             'bmp:sessionUpdate',
@@ -92,6 +106,7 @@ const MONITOR_DEFINITIONS = Object.freeze({
         height: 900,
         minWidth: 1024,
         minHeight: 680,
+        optionKeys: Object.freeze(['profileId', 'compileId', 'nodeId', 'target']),
         eventTypes: Object.freeze(['netconf:sessionEvent'])
     }),
     'netconf-notifications': Object.freeze({
@@ -244,16 +259,26 @@ function resolveMonitorRequest(monitorId, rawOptions) {
         return { error: '监控窗口参数无效' };
     }
 
-    const allowedKeys = BMP_CLIENT_MONITOR_IDS.has(resolvedMonitorId)
-        ? ['clientKey']
-        : NETCONF_EDIT_CONFIG_MONITOR_IDS.has(resolvedMonitorId)
-          ? ['profileId', 'compileId', 'nodeId', 'target']
-          : [];
+    const definition = MONITOR_DEFINITIONS[resolvedMonitorId];
+    const allowedKeys = definition.optionKeys || [];
     if (Object.keys(options).some(key => !allowedKeys.includes(key))) {
         return { error: '监控窗口包含不支持的参数' };
     }
 
-    const definition = MONITOR_DEFINITIONS[resolvedMonitorId];
+    if (resolvedMonitorId === 'lldp-prefixes') {
+        if (typeof options.neighborId !== 'string' || !LLDP_NEIGHBOR_ID.test(options.neighborId)) {
+            return { error: 'LLDP 不可达前缀窗口需要有效的邻居标识' };
+        }
+        const neighborId = options.neighborId.toLowerCase();
+        const query = new URLSearchParams({ neighborId });
+        return {
+            definition,
+            instanceKey: `${resolvedMonitorId}:${neighborId}`,
+            route: `${definition.route}?${query.toString()}`,
+            responseData: { monitorId: resolvedMonitorId, neighborId }
+        };
+    }
+
     if (NETCONF_EDIT_CONFIG_MONITOR_IDS.has(resolvedMonitorId)) {
         const profileId = normalizeNetconfMonitorIdentifier(options.profileId);
         const compileId = normalizeNetconfMonitorIdentifier(options.compileId);
@@ -412,12 +437,22 @@ class MonitorWindowManager {
         return event.sender;
     }
 
-    getBmpMonitorContext(event) {
+    getMonitorContext(event, monitorId) {
         const sender = this.resolveSender(event);
-        if (!sender || !event?.senderFrame || event.senderFrame !== sender.mainFrame) return null;
+        if (!sender || sender.isDestroyed?.() || !event?.senderFrame || event.senderFrame !== sender.mainFrame) {
+            return null;
+        }
         const entry = [...this.monitorWindows.values()].find(item => item.webContents === sender);
-        if (!entry || entry.context?.monitorId !== 'bmp-client' || entry.window.isDestroyed()) return null;
-        return entry.context;
+        if (!entry || entry.context?.monitorId !== monitorId || entry.window.isDestroyed()) return null;
+        return { ...entry.context };
+    }
+
+    getBmpMonitorContext(event) {
+        return this.getMonitorContext(event, 'bmp-client');
+    }
+
+    getLldpMonitorContext(event) {
+        return this.getMonitorContext(event, 'lldp-prefixes');
     }
 
     handleOpenMonitor(event, monitorId, options) {

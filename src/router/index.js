@@ -61,6 +61,7 @@ const DhcpConfig = () => import('../view/dhcp/DhcpConfig.vue');
 const DhcpLeaseList = () => import('../view/dhcp/DhcpLeaseList.vue');
 const LldpMain = () => import('../view/lldp/LldpMain.vue');
 const LldpConfig = () => import('../view/lldp/LldpConfig.vue');
+const LldpPrefixes = () => import('../view/lldp/LldpPrefixes.vue');
 const NtpMain = () => import('../view/ntp/NtpMain.vue');
 const NtpConfig = () => import('../view/ntp/NtpConfig.vue');
 const NtpRequestLog = () => import('../view/ntp/NtpRequestLog.vue');
@@ -130,6 +131,16 @@ const routes = [
                     monitorWindow: true,
                     windowTitle: 'SNMP Trap 监控 - NetNexus',
                     monitorTestId: 'snmp-monitor-shell'
+                }
+            },
+            {
+                path: 'lldp-prefixes',
+                name: 'LldpPrefixesMonitor',
+                component: LldpPrefixes,
+                meta: {
+                    monitorWindow: true,
+                    windowTitle: 'LLDP 不可达前缀 - NetNexus',
+                    monitorTestId: 'lldp-prefixes-monitor-shell'
                 }
             },
             {

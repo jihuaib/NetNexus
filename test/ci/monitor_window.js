@@ -30,6 +30,7 @@ class FakeWebContents extends EventEmitter {
     constructor() {
         super();
         this.id = nextWebContentsId++;
+        this.mainFrame = {};
         this.destroyed = false;
         this.sent = [];
     }
@@ -192,6 +193,14 @@ async function verifyPreloadBridge() {
             args: ['syslog-message-log']
         });
         const clientKey = `source:${'a'.repeat(64)}`;
+        const neighborId = '04020000000001:0531';
+        await exposed.get('windowApi').openMonitor('lldp-prefixes', { neighborId });
+        assert.deepEqual(invocations.at(-1), {
+            channel: OPEN_MONITOR_CHANNEL,
+            args: ['lldp-prefixes', { neighborId }]
+        });
+        await exposed.get('lldpApi').getNeighborPrefixes({ neighborId });
+        assert.deepEqual(invocations.at(-1), { channel: 'lldp:getNeighborPrefixes', args: [] });
         await exposed.get('windowApi').openMonitor('bmp-client', { clientKey });
         assert.deepEqual(invocations.at(-1), {
             channel: OPEN_MONITOR_CHANNEL,
@@ -571,6 +580,77 @@ async function verifyNetconfNotificationWindow() {
     assert.equal(notificationWindow.isDestroyed(), true);
     dispatcher.cleanup();
     sourceWindow.destroy();
+}
+
+async function verifyScopedLldpMonitorWindows() {
+    FakeBrowserWindow.instances = [];
+    const primary = new FakeBrowserWindow({ role: 'main' });
+    const rendererUrl = 'file:///tmp/netnexus/dist/index.html';
+    const manager = new MonitorWindowManager({ BrowserWindowClass: FakeBrowserWindow, rendererUrl });
+    const ipcMain = new FakeIpcMain();
+    manager.registerIpcHandlers(ipcMain);
+    const monitorId = 'lldp-prefixes';
+    const eventFor = window => ({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
+    const open = options => ipcMain.handlers.get(OPEN_MONITOR_CHANNEL)(eventFor(primary), monitorId, options);
+    const first = '045606e49f71d4:05476531';
+    const second = '045606e49f71d4:05476532';
+    const maxId = '07' + 'ab'.repeat(255);
+    const invalidIds = [
+        null,
+        1234,
+        '',
+        '0101',
+        '01:0701',
+        '0101:07',
+        '0101:070',
+        '00aa:0701',
+        '0101:08aa',
+        '0101:07zz',
+        '0101:0701:0202',
+        first + '&profileId=x',
+        maxId + 'ff:0701',
+        '0101:' + maxId + 'ff'
+    ];
+    assert.equal((await open()).status, 'error');
+    assert.equal((await open({ neighborId: first, url: '/other' })).status, 'error');
+    for (const neighborId of invalidIds) assert.equal((await open({ neighborId })).status, 'error');
+    assert.equal(manager.getOpenCount(), 0);
+
+    assert.deepEqual((await open({ neighborId: first })).data, { monitorId, neighborId: first, reused: false });
+    assert.deepEqual((await open({ neighborId: second })).data, { monitorId, neighborId: second, reused: false });
+    const [, firstWindow, secondWindow] = FakeBrowserWindow.instances;
+    assert.equal(
+        firstWindow.loadedUrl,
+        `${rendererUrl}#/monitor/lldp-prefixes?neighborId=${encodeURIComponent(first)}`
+    );
+    assert.equal(firstWindow.options.title, 'LLDP 不可达前缀 - NetNexus');
+    firstWindow.minimized = true;
+    assert.equal((await open({ neighborId: first.toUpperCase() })).data.reused, true);
+    assert.equal(firstWindow.restoreCalls, 1);
+    assert.equal(firstWindow.focusCalls, 1);
+    assert.equal(secondWindow.focusCalls, 0);
+    assert.equal(manager.getOpenCount(), 2);
+
+    const firstEvent = eventFor(firstWindow);
+    assert.deepEqual(manager.getLldpMonitorContext(firstEvent), { monitorId, neighborId: first });
+    assert.deepEqual(manager.getLldpMonitorContext(eventFor(secondWindow)), { monitorId, neighborId: second });
+    assert.equal(manager.getLldpMonitorContext(eventFor(primary)), null);
+    assert.equal(manager.getLldpMonitorContext({ sender: firstEvent.sender }), null);
+    assert.equal(manager.getLldpMonitorContext({ ...firstEvent, senderFrame: {} }), null);
+    assert.equal(manager.getBmpMonitorContext(firstEvent), null);
+    await manager.openMonitor('bmp-client', { clientKey: 'source:' + 'a'.repeat(64) });
+    const bmpWindow = FakeBrowserWindow.instances.at(-1);
+    assert.equal(manager.getLldpMonitorContext(eventFor(bmpWindow)), null);
+    firstWindow.close();
+    assert.equal(manager.getLldpMonitorContext(firstEvent), null);
+    assert.equal((await open({ neighborId: first })).data.reused, false);
+    assert.equal((await open({ neighborId: '0101:0701' })).status, 'success');
+    assert.equal((await open({ neighborId: maxId + ':' + maxId })).status, 'success');
+    assert.equal(manager.closeByProtocol('lldp'), 4);
+    assert.equal(secondWindow.isDestroyed(), true);
+    assert.equal(bmpWindow.isDestroyed(), false);
+    manager.closeAll();
+    primary.destroy();
 }
 
 async function verifyScopedBmpMonitorWindows() {
@@ -1245,6 +1325,7 @@ async function main() {
     await verifyProcessResourceWindowLifecycle();
     await verifyMonitorWindowLifecycle();
     await verifyUnopenedBmpClientIsNotQueuedOrCrossDelivered();
+    await verifyScopedLldpMonitorWindows();
     await verifyScopedBmpMonitorWindows();
     await verifyScopedNetconfEditConfigWindows();
     await verifyNetconfNotificationWindow();

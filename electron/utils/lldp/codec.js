@@ -1,6 +1,7 @@
 const { isIP } = require('net');
 const ipaddr = require('ipaddr.js');
 const { ETH_TYPE, ETH_MIN_LEN, ETH_MAX_LEN, ETH_HEADER_LEN } = require('../../pktParser/ethernetPacketParser');
+const { isPrefixTlv, decodePrefixUpdate } = require('./prefixCodec');
 
 const NEAREST_BRIDGE = Buffer.from('0180c200000e', 'hex');
 const VLAN_TYPES = new Set([ETH_TYPE.VLAN, 0x88a8, 0x9100]);
@@ -114,7 +115,7 @@ function decodeManagement(value) {
 }
 
 function lldpOffset(buffer) {
-    if (!Buffer.isBuffer(buffer) || buffer.length < ETH_HEADER_LEN || buffer.length > ETH_MAX_LEN + 8 + 4) return null;
+    if (!Buffer.isBuffer(buffer) || buffer.length < ETH_HEADER_LEN) return null;
     // LLDP agents can use the nearest bridge, nearest non-TPMR bridge or nearest customer bridge group.
     if (!buffer.subarray(0, 5).equals(NEAREST_BRIDGE.subarray(0, 5)) || ![0x0e, 0x03, 0x00].includes(buffer[5])) {
         return null;
@@ -133,7 +134,7 @@ function lldpOffset(buffer) {
     return offset;
 }
 
-function decodeFrame(buffer) {
+function decodeFrame(buffer, logger, onInvalid) {
     let offset = lldpOffset(buffer);
     if (offset === null) return null;
     const neighbor = {
@@ -144,37 +145,60 @@ function decodeFrame(buffer) {
         managementAddress: '',
         capabilities: []
     };
-    const end = Math.min(buffer.length, offset + ETH_MAX_LEN - ETH_HEADER_LEN);
+    const prefixTlvs = [];
+    function discard(message) {
+        const reason = prefixTlvs.length ? message || 'LLDPDU 格式无效' : undefined;
+        if (message) logger?.error?.(message);
+        onInvalid?.(neighbor, reason);
+        return null;
+    }
+    const limit = offset + ETH_MAX_LEN - ETH_HEADER_LEN;
+    const oversized = 'LLDPDU 长度超过 1500 字节，已丢弃整帧';
+    if (buffer.length > limit + 4) return discard(oversized);
+    const end = Math.min(buffer.length, limit);
     let position = 0;
     while (offset + 2 <= end) {
         const header = buffer.readUInt16BE(offset);
         const type = header >>> 9;
         const length = header & 0x1ff;
         offset += 2;
-        if (offset + length > end) return null;
-        const value = buffer.subarray(offset, offset + length);
+        const value = buffer.subarray(offset, Math.min(offset + length, end));
+        if (type === 127 && isPrefixTlv(value)) prefixTlvs.push(value);
+        if (value.length !== length)
+            return discard(offset + length > limit ? oversized : 'LLDP TLV 长度超过剩余报文长度');
         offset += length;
         position++;
         // Chassis ID, port ID and TTL must appear exactly once, in that order.
-        if (position <= 3 && type !== position) return null;
-        if (position > 3 && type >= 1 && type <= 3) return null;
+        if (position <= 3 && type !== position) return discard();
+        if (position > 3 && type >= 1 && type <= 3) return discard();
         switch (type) {
-            case 0:
-                return length === 0 ? neighbor : null; // Ignore Ethernet padding and an optional FCS.
+            case 0: {
+                if (length !== 0) return discard();
+                // A maximum-size payload may have a four-byte FCS after the End TLV.
+                if (buffer.length > limit && buffer.length !== offset + 4) return discard(oversized);
+                if (!prefixTlvs.length) return neighbor;
+                const update = decodePrefixUpdate(prefixTlvs, (level, message) => {
+                    logger?.[level]?.(message);
+                    neighbor.prefixNotice ||= message;
+                });
+                if (update?.error) return discard(update.error);
+                if (update) neighbor.update = update;
+                return neighbor;
+            }
             case 1:
                 neighbor.chassisId = decodeId(value, 4);
-                if (!neighbor.chassisId) return null;
+                if (!neighbor.chassisId) return discard();
                 neighbor.chassisSubtype = value[0];
                 neighbor.id = value.toString('hex');
                 break;
             case 2:
                 neighbor.portId = decodeId(value, 3);
-                if (!neighbor.portId) return null;
+                if (!neighbor.portId) return discard();
                 neighbor.portSubtype = value[0];
                 neighbor.id += ':' + value.toString('hex');
                 break;
             case 3:
-                if (length !== 2) return null;
+                if (length !== 2) return discard();
                 neighbor.ttl = value.readUInt16BE(0);
                 break;
             case 4:
@@ -193,7 +217,7 @@ function decodeFrame(buffer) {
                 break;
         }
     }
-    return null;
+    return discard(buffer.length > limit ? oversized : undefined);
 }
 
 module.exports = { encodeFrame, decodeFrame };

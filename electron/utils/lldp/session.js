@@ -1,4 +1,5 @@
 const { encodeFrame, decodeFrame } = require('./codec');
+const PrefixReceiver = require('./prefixReceiver');
 
 const MAX_NEIGHBORS = 256;
 const MAX_FRAMES_PER_POLL = 32;
@@ -19,14 +20,17 @@ function validateConfig(config) {
 }
 
 class LldpSession {
-    constructor(openTransport, now = Date.now) {
+    constructor(openTransport, now = Date.now, logger) {
         this.openTransport = openTransport;
         this.now = now;
+        this.logger = logger;
+        this.receiver = new PrefixReceiver(30, logger);
         this.transport = null;
         this.neighbors = new Map();
         this.txCount = 0;
         this.rxCount = 0;
         this.config = null;
+        this.error = '';
     }
 
     start(config) {
@@ -42,6 +46,11 @@ class LldpSession {
             this.rxCount = 0;
             this.config = settings;
             this.transport = transport;
+            this.receiver = new PrefixReceiver(settings.mode === 'both' ? settings.interval : 30, this.logger);
+            this.neighbors.clear();
+            this.error = '';
+            this.linkWarning = '';
+            this.nextLinkCheck = this.now() + 1000;
             if (this.frame) this.advertise(this.now());
             return this.getState();
         } catch (error) {
@@ -57,60 +66,154 @@ class LldpSession {
         this.nextSend = now + this.config.interval * 1000;
     }
 
-    poll() {
-        if (!this.transport) return;
-        const now = this.now();
-        if (this.frame && now >= this.nextSend) this.advertise(now);
-        this.expire(now);
-        // Bound work per tick so a busy link cannot starve stop requests.
-        for (let i = 0; i < MAX_FRAMES_PER_POLL; i++) {
-            const frame = this.transport.read();
-            if (!frame) break;
-            const peer = decodeFrame(frame);
-            if (!peer || peer.sourceMac === this.config.sourceMac) continue;
-            this.rxCount++;
-            // LLDP identifies a remote port by the chassis and port TLVs, not the Ethernet source.
-            this.neighbors.delete(peer.id);
-            if (!peer.ttl) continue;
-            if (this.neighbors.size >= MAX_NEIGHBORS) this.neighbors.delete(this.neighbors.keys().next().value);
-            this.neighbors.set(peer.id, { ...peer, lastSeen: now });
+    checkLink(now) {
+        if (!this.neighbors.size && !this.linkWarning) return;
+        if (now < this.nextLinkCheck || !this.transport.isLinkUp) return;
+        this.nextLinkCheck = now + 1000;
+        // Some drivers leave the capture handle open on cable removal. LLDP TTL
+        // expiry is not a substitute for a link-down notification.
+        if (!this.transport.isLinkUp()) {
+            if (!this.linkWarning) {
+                this.receiver.clearLink(now, '链路断开，清除该链路的前缀例外');
+                this.neighbors.clear();
+                this.transport.close();
+                this.linkWarning = '链路已断开，等待原网卡恢复';
+            }
+        } else if (this.linkWarning) {
+            this.transport = this.openTransport(this.config.interfaceId);
+            this.linkWarning = '';
         }
     }
 
-    expire(now) {
-        for (const [id, peer] of this.neighbors) {
-            if (now >= peer.lastSeen + peer.ttl * 1000) this.neighbors.delete(id);
+    poll() {
+        if (!this.transport) return;
+        const now = this.now();
+        this.checkLink(now);
+        if (this.linkWarning) return;
+        if (this.frame && now >= this.nextSend) this.advertise(now);
+        this.readPackets(now);
+    }
+
+    readPackets(now) {
+        // Bound work per tick so a busy link cannot starve stop requests.
+        for (let i = 0; i < MAX_FRAMES_PER_POLL; i++) {
+            let packet;
+            try {
+                packet = this.transport.read();
+            } catch (error) {
+                if (error.code !== 'LLDP_OVERSIZE' && error.code !== 'LLDP_TRUNCATED') throw error;
+                this.expire(error.receivedAt ?? now);
+                if (this.receiver.active) {
+                    this.receiver.invalid(null, error.message, error.receivedAt ?? now);
+                } else this.logger?.error?.(error.message);
+                continue;
+            }
+            if (!packet) {
+                // A timely refresh or fragment may still be queued if we hit the per-poll limit.
+                this.expire(now);
+                this.receiver.expire(now);
+                break;
+            }
+            // Capture times distinguish frames that arrive during the same polling interval.
+            const { frame = packet, receivedAt = now } = packet;
+            this.expire(receivedAt);
+            const peer = decodeFrame(frame, this.logger, (invalid, reason) => {
+                if (invalid.sourceMac !== this.config.sourceMac)
+                    this.receiver.invalid(invalid, reason, receivedAt, frame);
+            });
+            if (!peer || peer.sourceMac === this.config.sourceMac) continue;
+            this.rxCount++;
+            // LLDP identifies a remote port by the chassis and port TLVs, not the Ethernet source.
+            if (!peer.ttl) {
+                this.removeNeighbor(peer, receivedAt, '收到 TTL=0 关闭通告', frame);
+                continue;
+            }
+            this.neighbors.delete(peer.id);
+            if (this.neighbors.size >= MAX_NEIGHBORS) {
+                this.removeNeighbor(this.neighbors.values().next().value, receivedAt, '邻居表已满，移除最早的邻居');
+            }
+            this.receiver.receive(peer, receivedAt, frame);
+            const { update: _update, prefixNotice: _notice, ...neighbor } = peer;
+            this.neighbors.set(peer.id, { ...neighbor, lastSeen: receivedAt });
         }
+    }
+
+    removeNeighbor(peer, now, reason, frame) {
+        if (this.neighbors.delete(peer.id)) this.receiver.removeNeighbor(peer, now, reason, frame);
+    }
+
+    expire(now) {
+        for (const peer of this.neighbors.values()) {
+            const deadline = peer.lastSeen + peer.ttl * 1000;
+            if (now >= deadline) this.removeNeighbor(peer, deadline, '邻居 TTL 到期');
+        }
+    }
+
+    refreshExpired(now) {
+        if (!this.transport || this.linkWarning) return;
+        // A state request can arrive just before the next poll. Read any queued
+        // renewals before expiring a neighbor based on wall time.
+        for (const peer of this.neighbors.values()) {
+            if (now >= peer.lastSeen + peer.ttl * 1000) {
+                this.readPackets(now);
+                break;
+            }
+        }
+    }
+
+    getNeighborPrefixes(neighborId) {
+        this.refreshExpired(this.now());
+        const peer = this.neighbors.get(neighborId);
+        let neighbor = null;
+        if (peer) {
+            const { id, systemName, chassisId, portId, sourceMac } = peer;
+            neighbor = { id, systemName, chassisId, portId, sourceMac };
+        }
+        return {
+            running: Boolean(this.transport),
+            error: this.error,
+            linkWarning: this.linkWarning || '',
+            neighbor,
+            receiver: this.receiver.getNeighborState(neighborId)
+        };
     }
 
     getState() {
         const now = this.now();
-        this.expire(now);
+        this.refreshExpired(now);
         return {
             running: Boolean(this.transport),
             config: this.config,
             txCount: this.txCount,
             rxCount: this.rxCount,
-            error: '',
-            neighbors: Array.from(this.neighbors.values(), peer => ({
-                ...peer,
-                remaining: peer.ttl - Math.floor((now - peer.lastSeen) / 1000)
-            }))
+            error: this.error,
+            receiver: this.receiver.getState(),
+            linkWarning: this.linkWarning || '',
+            neighbors: Array.from(this.neighbors.values())
+                .filter(peer => this.transport && !peer.hidden)
+                .map(peer => ({
+                    ...peer,
+                    prefixCount: this.receiver.prefixCount(peer.id),
+                    remaining: Math.max(0, peer.ttl - Math.floor((now - peer.lastSeen) / 1000))
+                }))
         };
     }
 
     clearNeighbors() {
-        this.neighbors.clear();
+        // Hide existing rows until the next advertisement, without losing the TTL for their prefixes.
+        for (const peer of this.neighbors.values()) peer.hidden = true;
         return this.getState();
     }
 
     stop(error = '') {
         const transport = this.transport;
         this.transport = null;
-        this.neighbors.clear();
+        if (transport && !error) this.expire(this.now());
+        if (error) this.receiver.clearLink(this.now(), '网卡收发异常，清除该链路的前缀例外');
+        else this.receiver.cancelPending(this.now(), '已停止接收，放弃未完成的前缀更新');
         if (transport) {
             try {
-                if (this.shutdownFrame && !error) {
+                if (this.shutdownFrame && !error && !this.linkWarning) {
                     transport.send(this.shutdownFrame);
                     this.txCount++;
                 }
@@ -120,7 +223,10 @@ class LldpSession {
                 transport.close();
             }
         }
-        return { ...this.getState(), error };
+        // Freeze detail views after stop. The main process retains these when the worker exits.
+        this.error = error;
+        const neighborSnapshots = Array.from(this.neighbors.keys(), id => this.getNeighborPrefixes(id));
+        return { ...this.getState(), neighborSnapshots };
     }
 }
 

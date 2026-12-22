@@ -14,7 +14,7 @@ NetNexus 是一个基于 Vue 3、自研 NetNexus UI 和 Electron 的本地网络
 
 - **路由与安全**：BGP 模拟器、BMP v3/v4 监控与五阶段路由分析、RPKI-RTR、ROA、Router Key 和 ASPA；BMP、RPKI-RTR 可使用 TCP-AO 或 TCP MD5 认证。
 - **网络管理**：SNMP Trap/MIB/查询，以及 NETCONF over SSH、YANG 模型发现、编译、Schema 浏览和 RPC 操作。
-- **[LLDP 邻居发现与设备模拟](docs/LLDP.md)** 支持监听直连设备的通告，也可以模拟终端、交换机、路由器等设备，向对端通告本机信息。
+- **[LLDP 邻居发现与设备模拟](docs/LLDP.md)** 支持监听直连设备的通告、查看 NVIDIA LLDP 接收记录和按邻居打开独立窗口查询不可达前缀，也可以模拟终端、交换机、路由器等设备，向对端通告本机信息。
 - **本地协议服务**：FTP、DHCPv4/v6、NTP、RADIUS、HWTACACS+、TFTP 和 Syslog，覆盖配置、运行状态、请求或会话记录。HWTACACS+ 支持华为设备的认证、命令授权与计费联调，详见[使用文档](docs/HWTACACS_SERVER.md)。
 - **gRPC 工具**：运行时编译任意 .proto，通用 gRPC 服务器接收设备 Telemetry Dial-out 上报（仓库附带华为 / Cisco / gNMI proto 模板），并可在流上回写或作为 gRPC 客户端下发。
 - **开发工具**：字符串生成、报文解析、端口监控、网络信息、HTTP API 测试、TCP-AO MAC 和 TCP/UDP 收发。

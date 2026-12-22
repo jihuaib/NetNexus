@@ -58,6 +58,14 @@ assert.throws(() => service.openTransport('eth0'), /网卡不存在/);
 assert.deepEqual(service.calls, []);
 const link = service.openTransport(adapter.id);
 assert.equal(link.mac, adapter.mac);
+service.pcap.isLinkUp = selected => {
+    assert.equal(selected.id, adapter.id);
+    assert.equal(selected.device, 'eth0');
+    return true;
+};
+assert.equal(link.isLinkUp(), true);
+service.pcap.isLinkUp = () => false;
+assert.equal(link.isLinkUp(), false);
 assert.equal(link.read(), frame);
 link.send(frame);
 link.send(encodeFrame(config, 0));

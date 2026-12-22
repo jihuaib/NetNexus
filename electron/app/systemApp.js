@@ -105,7 +105,9 @@ class SystemApp {
         });
         this.dhcpApp = new DhcpApp(ipc, this.programStore);
         this.ntpApp = new NtpApp(ipc, this.programStore);
-        this.lldpApp = new LldpApp(ipc, primaryWebContents);
+        this.lldpApp = new LldpApp(ipc, primaryWebContents, {
+            resolveLldpMonitorContext: event => this.monitorWindowManager?.getLldpMonitorContext(event)
+        });
         this.radiusApp = new RadiusApp(ipc, this.programStore);
         this.hwtacacsApp = new HwtacacsApp(ipc, this.programStore);
         this.tftpApp = new TftpApp(ipc, this.programStore);

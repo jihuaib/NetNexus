@@ -81,10 +81,9 @@ function windowsInterfaces(koffi, ipHelper) {
     };
 }
 
-function interfaceInventory(koffi, { lib, ipHelper }) {
+function interfaceInventory(koffi, lib, windows) {
     const find = lib.func('int pcap_findalldevs(_Out_ void **, void *)');
     const free = lib.func('void pcap_freealldevs(void *)');
-    const windows = ipHelper && windowsInterfaces(koffi, ipHelper);
     const device = koffi.struct({
         next: 'void *',
         name: 'str',
@@ -134,7 +133,10 @@ function interfaceInventory(koffi, { lib, ipHelper }) {
                 const { name } = mapped;
                 const mac = Buffer.from(mapped.mac).toString('hex').match(/../g).join(':');
                 const ips = Array.isArray(addresses[name]) ? addresses[name].map(item => item.address) : [];
-                interfaces.push({ device: row.name, id: row.name + '/' + mac, name, mac, addresses: ips });
+                // On Windows the IP Helper inventory already excludes inactive links.
+                // Other platforms expose PCAP_IF_UP and the connection-status bits.
+                const linkUp = Boolean(adapters) || (Boolean(row.flags & 2) && (row.flags & 0x30) !== 0x20);
+                interfaces.push({ device: row.name, id: row.name + '/' + mac, name, mac, addresses: ips, linkUp });
             }
         } finally {
             if (head[0]) free(head[0]);
@@ -143,16 +145,37 @@ function interfaceInventory(koffi, { lib, ipHelper }) {
     };
 }
 
+function decodePacketHeader({ timestamp, caplen, len }, maxLength) {
+    const receivedAt = Number(timestamp.seconds) * 1000 + Math.floor(Number(timestamp.micros) / 1000);
+    const oversized = len > maxLength;
+    if (oversized || caplen !== len || caplen < 14) {
+        // A missing middle fragment invalidates the whole update. Only an empty queue returns null.
+        const error = new Error(oversized ? 'LLDPDU 长度超过 1500 字节，已丢弃整帧' : 'LLDP 抓包不完整，已丢弃整帧');
+        error.code = oversized ? 'LLDP_OVERSIZE' : 'LLDP_TRUNCATED';
+        error.receivedAt = receivedAt;
+        throw error;
+    }
+    return { caplen, receivedAt };
+}
+
 function loadPcap() {
     const koffi = require('koffi');
     const libraries = loadLibrary(koffi);
-    const { lib } = libraries;
+    const { lib, ipHelper } = libraries;
+    const windows = ipHelper && windowsInterfaces(koffi, ipHelper);
+    const interfaces = interfaceInventory(koffi, lib, windows);
     const next = lib.func('int pcap_next_ex(void *, _Out_ void **, _Out_ void **)');
     // Darwin uses a 32-bit suseconds_t with padding at the end of its 64-bit timeval.
     const timeval = koffi.struct({ seconds: 'long', micros: process.platform === 'darwin' ? 'int32' : 'long' });
     const headerType = koffi.struct({ timestamp: timeval, caplen: 'uint32', len: 'uint32' });
     return {
-        interfaces: interfaceInventory(koffi, libraries),
+        interfaces,
+        isLinkUp({ device, mac, id }) {
+            if (!windows) return interfaces().some(row => row.id === id && row.linkUp);
+            // Avoid asking Npcap to enumerate every device on each link check.
+            const current = windows().get(device.toUpperCase());
+            return Boolean(current && Buffer.from(current.mac).toString('hex') === mac.replace(/:/g, ''));
+        },
         open: lib.func('void *pcap_open_live(str, int, int, int, void *)'),
         datalink: lib.func('int pcap_datalink(void *)'),
         compile: lib.func('int pcap_compile(void *, void *, str, int, uint32)'),
@@ -168,12 +191,14 @@ function loadPcap() {
             const result = next(handle, header, data);
             if (result === 0) return null;
             if (result !== 1) throw new Error('读取 LLDP 报文失败，请检查网卡连接。' + this.error(handle));
-            const { caplen, len } = koffi.decode(header[0], headerType);
-            if (caplen !== len || caplen < 14 || caplen > maxLength) return null;
+            const { caplen, receivedAt } = decodePacketHeader(koffi.decode(header[0], headerType), maxLength);
             // libpcap only guarantees the packet storage until the next read.
-            return Buffer.from(koffi.decode(data[0], 'uint8', caplen));
+            return {
+                frame: Buffer.from(koffi.decode(data[0], 'uint8', caplen)),
+                receivedAt
+            };
         }
     };
 }
 
-module.exports = { loadPcap };
+module.exports = { loadPcap, decodePacketHeader };

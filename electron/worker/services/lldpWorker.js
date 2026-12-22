@@ -4,7 +4,7 @@ const LldpSession = require('../../utils/lldp/session');
 const logger = require('../../log/logger');
 
 const handler = new WorkerMessageHandler();
-const session = new LldpSession(openTransport);
+const session = new LldpSession(openTransport, Date.now, logger);
 let timer;
 
 function stop(error) {
@@ -30,6 +30,7 @@ const operations = {
     },
     stop: () => stop(),
     getState: () => session.getState(),
+    getNeighborPrefixes: ({ neighborId }) => session.getNeighborPrefixes(neighborId),
     clearNeighbors: () => session.clearNeighbors()
 };
 

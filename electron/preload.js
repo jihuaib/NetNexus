@@ -399,6 +399,7 @@ contextBridge.exposeInMainWorld('lldpApi', {
     start: config => ipcRenderer.invoke('lldp:start', config),
     stop: () => ipcRenderer.invoke('lldp:stop'),
     getState: () => ipcRenderer.invoke('lldp:getState'),
+    getNeighborPrefixes: () => ipcRenderer.invoke('lldp:getNeighborPrefixes'),
     clearNeighbors: () => ipcRenderer.invoke('lldp:clearNeighbors')
 });
 

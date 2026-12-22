@@ -13,12 +13,23 @@
             :data-source="state.neighbors"
             row-key="id"
             size="small"
-            :scroll="{ x: 930 }"
+            :scroll="{ x: 1090 }"
             :pagination="state.neighbors.length > 20 ? { pageSize: 20 } : false"
         >
             <template #bodyCell="{ column, record }">
                 <template v-if="column.key === 'details'">
-                    <nn-button type="link" size="small" @click="selectedId = record.id">详情</nn-button>
+                    <nn-space size="small">
+                        <nn-button
+                            type="link"
+                            size="small"
+                            title="在独立窗口中查看该邻居的不可达前缀"
+                            :loading="opening.has(record.id)"
+                            @click="openPrefixes(record.id)"
+                        >
+                            不可达前缀（{{ record.prefixCount || 0 }}）
+                        </nn-button>
+                        <nn-button type="link" size="small" @click="selectedId = record.id">详情</nn-button>
+                    </nn-space>
                 </template>
                 <template v-else-if="column.key === 'capabilities'">{{ capabilities(record) }}</template>
                 <template v-else-if="column.key === 'remaining'">{{ record.remaining }} / {{ record.ttl }}</template>
@@ -57,7 +68,8 @@
 </template>
 
 <script setup>
-    import { computed, onDeactivated, ref, watch } from 'vue';
+    import { computed, onDeactivated, reactive, ref, watch } from 'vue';
+    import { notify } from '../../utils/notify';
 
     const props = defineProps({
         state: { type: Object, required: true },
@@ -73,10 +85,24 @@
         { title: '设备能力', key: 'capabilities', ellipsis: true },
         { title: '最近接收', key: 'lastSeen', width: 96, align: 'center' },
         { title: '剩余 / TTL（秒）', key: 'remaining', width: 130, align: 'center' },
-        { title: '操作', key: 'details', width: 64, fixed: 'right', align: 'center' }
+        { title: '操作', key: 'details', width: 218, fixed: 'right', align: 'center' }
     ];
     const capabilities = neighbor => neighbor.capabilities.join('、') || '—';
     const time = timestamp => new Date(timestamp).toLocaleTimeString('zh-CN', { hour12: false });
+    const opening = reactive(new Set());
+
+    async function openPrefixes(neighborId) {
+        if (opening.has(neighborId)) return;
+        opening.add(neighborId);
+        try {
+            const response = await window.windowApi.openMonitor('lldp-prefixes', { neighborId });
+            if (response?.status !== 'success') notify.error(response?.msg || '打开不可达前缀窗口失败');
+        } catch (error) {
+            notify.error('打开不可达前缀窗口失败，' + error.message);
+        } finally {
+            opening.delete(neighborId);
+        }
+    }
 
     const selectedId = ref(null);
     const selected = computed(() => props.state.neighbors.find(item => item.id === selectedId.value));
