@@ -31,7 +31,9 @@ async function activeRuleNode(page, profile, type) {
 async function selectNlri(page, profile) {
     const prefix = `bgp-${profile}`;
     const group = await page.getByTestId(`${prefix}-route-workspace`).getAttribute('data-active-group-id');
-    await page.getByTestId(`${prefix}-tree-nlri-${group}`).click();
+    const node = page.getByTestId(`${prefix}-tree-nlri-${group}`);
+    const selected = await node.evaluate(title => title.closest('[role="treeitem"]').getAttribute('aria-selected'));
+    if (selected !== 'true') await node.click();
 }
 
 async function ruleControls(page, profile, type) {
@@ -51,7 +53,10 @@ async function ruleControls(page, profile, type) {
 
 async function configureRuleNode(page, profile, type, mode, values) {
     const controls = await ruleControls(page, profile, type);
-    await selectOption(page, controls.mode, mode === '固定值' ? controls.fixed : mode);
+    const label = mode === '固定值' ? controls.fixed : mode;
+    if ((await page.getByTestId(controls.mode).innerText()).trim() !== label) {
+        await selectOption(page, controls.mode, label);
+    }
     for (const [key, value] of Object.entries(values)) await page.getByTestId(controls.id(key)).fill(value);
 }
 
@@ -180,7 +185,8 @@ async function selectFamily(page, testId, label) {
 }
 async function dismissToasts(page) {
     const closeButtons = page.locator('.nn-toast:not(.nn-toast-leaving) .nn-toast-close');
-    while (await closeButtons.count()) await closeButtons.first().click();
+    // A toast can expire between a separate count and Playwright's actionability checks.
+    await closeButtons.evaluateAll(buttons => buttons.forEach(button => button.click()));
     await expect(page.locator('.nn-toast')).toHaveCount(0);
 }
 async function generate(page, profile) {
