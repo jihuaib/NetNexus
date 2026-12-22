@@ -15,6 +15,7 @@ NetNexus 应用构建与 CI 固定使用 Node.js `16.20.2`，桌面运行时锁�
 - Linux kernel 6.7+ 且 `CONFIG_TCP_AO=y`：运行 BMP 或 RPKI-RTR TCP-AO。
 - 内核启用 TCP MD5 Signature Option：运行 BMP 或 RPKI-RTR TCP MD5。
 - X11 或 Wayland 桌面会话：启动 Electron 界面。
+- [LLDP 邻居发现与设备模拟](./LLDP.md) 通过 Koffi 调用系统的 Npcap 或 libpcap。运行时需要网卡访问权限，协议回归测试使用内存链路，无需安装抓包驱动。
 - 对应系统权限：DHCP、TFTP、NTP 等标准低位端口可能需要管理员或 root 权限。
 
 ## 安装和启动

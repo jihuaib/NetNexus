@@ -59,6 +59,8 @@ const NetconfNotificationWindow = () => import('../view/yang/NetconfNotification
 const DhcpMain = () => import('../view/dhcp/DhcpMain.vue');
 const DhcpConfig = () => import('../view/dhcp/DhcpConfig.vue');
 const DhcpLeaseList = () => import('../view/dhcp/DhcpLeaseList.vue');
+const LldpMain = () => import('../view/lldp/LldpMain.vue');
+const LldpConfig = () => import('../view/lldp/LldpConfig.vue');
 const NtpMain = () => import('../view/ntp/NtpMain.vue');
 const NtpConfig = () => import('../view/ntp/NtpConfig.vue');
 const NtpRequestLog = () => import('../view/ntp/NtpRequestLog.vue');
@@ -550,6 +552,21 @@ const routes = [
                         path: 'dhcp-lease',
                         name: 'DhcpLeaseList',
                         component: DhcpLeaseList,
+                        meta: { keepAlive: true }
+                    }
+                ]
+            },
+            {
+                path: '/lldp',
+                name: 'LldpMain',
+                component: LldpMain,
+                meta: { keepAlive: true },
+                redirect: '/lldp/lldp-config',
+                children: [
+                    {
+                        path: 'lldp-config',
+                        name: 'LldpConfig',
+                        component: LldpConfig,
                         meta: { keepAlive: true }
                     }
                 ]

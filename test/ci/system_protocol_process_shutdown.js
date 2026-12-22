@@ -16,6 +16,7 @@ function loadSystemApp() {
         './snmpApp',
         './dhcpApp',
         './ntpApp',
+        './lldpApp',
         './radiusApp',
         './hwtacacsApp',
         './tftpApp',
@@ -105,6 +106,7 @@ function createHarness(SystemApp, options = {}) {
     app.snmpApp = protocolApp('Snmp', trace, Boolean(options.snmpRunning));
     app.dhcpApp = protocolApp('Dhcp', trace, Boolean(options.dhcpRunning));
     app.ntpApp = protocolApp('Ntp', trace, Boolean(options.ntpRunning));
+    app.lldpApp = protocolApp('Lldp', trace, Boolean(options.lldpRunning));
     app.radiusApp = {
         ...protocolApp('Radius', trace, Boolean(options.radiusRunning)),
         radiusStarting: false,
@@ -152,6 +154,7 @@ async function testFailureIsolation(SystemApp) {
         snmpRunning: true,
         dhcpRunning: true,
         ntpRunning: true,
+        lldpRunning: true,
         radiusRunning: true,
         hwtacacsRunning: true,
         tftpRunning: true,
@@ -172,6 +175,7 @@ async function testFailureIsolation(SystemApp) {
         'Snmp:stop',
         'Dhcp:stop',
         'Ntp:stop',
+        'Lldp:stop',
         'Radius:stop',
         'Hwtacacs:stop',
         'Tftp:stop',

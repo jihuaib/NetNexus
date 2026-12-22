@@ -342,6 +342,7 @@
         "fast-xml-parser": "^5.10.1",
         "iconv-lite": "^0.6.3",
         "ipaddr.js": "^2.1.0",
+        "koffi": "2.16.4",
         "net-snmp": "^3.26.3",
         "netnexus-ui": "1.0.2",
         "protobufjs": "^7.6.5",

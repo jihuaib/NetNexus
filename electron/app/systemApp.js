@@ -21,6 +21,7 @@ const FtpApp = require('./ftpApp');
 const SnmpApp = require('./snmpApp');
 const DhcpApp = require('./dhcpApp');
 const NtpApp = require('./ntpApp');
+const LldpApp = require('./lldpApp');
 const RadiusApp = require('./radiusApp');
 const HwtacacsApp = require('./hwtacacsApp');
 const TftpApp = require('./tftpApp');
@@ -104,6 +105,7 @@ class SystemApp {
         });
         this.dhcpApp = new DhcpApp(ipc, this.programStore);
         this.ntpApp = new NtpApp(ipc, this.programStore);
+        this.lldpApp = new LldpApp(ipc, primaryWebContents);
         this.radiusApp = new RadiusApp(ipc, this.programStore);
         this.hwtacacsApp = new HwtacacsApp(ipc, this.programStore);
         this.tftpApp = new TftpApp(ipc, this.programStore);
@@ -679,6 +681,7 @@ class SystemApp {
             this.snmpApp,
             this.dhcpApp,
             this.ntpApp,
+            this.lldpApp,
             this.radiusApp,
             this.hwtacacsApp,
             this.tftpApp,
@@ -817,6 +820,7 @@ class SystemApp {
             snmp: this.snmpApp.getSnmpRunning(),
             dhcp: this.dhcpApp.getDhcpRunning(),
             ntp: this.ntpApp.getNtpRunning(),
+            lldp: this.lldpApp.getLldpRunning(),
             radius: this.radiusApp.getRadiusRunning(),
             hwtacacs: this.hwtacacsApp.getHwtacacsRunning(),
             tftp: this.tftpApp.getTftpRunning(),
@@ -914,6 +918,7 @@ class SystemApp {
                 ['SNMP', () => this.snmpApp.getSnmpRunning(), () => this.snmpApp.handleStopSnmp()],
                 ['DHCP', () => this.dhcpApp.getDhcpRunning(), () => this.dhcpApp.handleStopDhcp()],
                 ['NTP', () => this.ntpApp.getNtpRunning(), () => this.ntpApp.handleStopNtp()],
+                ['LLDP', () => this.lldpApp.getLldpRunning(), () => this.lldpApp.handleStopLldp()],
                 ['RADIUS', () => this.radiusApp.getRadiusRunning(), () => this.radiusApp.handleStopRadius()],
                 ['HWTACACS+', () => this.hwtacacsApp.getHwtacacsRunning(), () => this.hwtacacsApp.handleStop()],
                 ['TFTP', () => this.tftpApp.getTftpRunning(), () => this.tftpApp.handleStopTftp()],

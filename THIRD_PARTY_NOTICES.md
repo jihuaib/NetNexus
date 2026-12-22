@@ -63,6 +63,7 @@ and legal-provisions notices in each module.
 | json-schema-traverse | 1.0.0 | MIT | git+https://github.com/epoberezkin/json-schema-traverse.git |
 | json-schema-typed | 7.0.3 | BSD-2-Clause | https://github.com/typeslick/json-schema-typed.git |
 | jsonfile | 6.1.0 | MIT | git@github.com:jprichardson/node-jsonfile.git |
+| koffi | 2.16.4 | MIT | https://github.com/Koromix/koffi |
 | lazy-val | 1.0.5 | MIT | develar/lazy-val |
 | locate-path | 3.0.0 | MIT | sindresorhus/locate-path |
 | lodash.escaperegexp | 4.1.2 | MIT | lodash/lodash |

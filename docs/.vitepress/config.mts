@@ -45,6 +45,7 @@ export default defineConfig({
                     { text: 'BMP 监控器', link: '/BMP_MONITOR' },
                     { text: 'RPKI RTR 服务', link: '/RPKI_VALIDATOR' },
                     { text: 'SNMP 工具', link: '/SNMP_MANAGER' },
+                    { text: 'LLDP 邻居发现与设备模拟', link: '/LLDP' },
                     { text: 'NETCONF / YANG', link: '/NETCONF_YANG' }
                 ]
             },

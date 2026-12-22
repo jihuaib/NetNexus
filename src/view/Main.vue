@@ -208,6 +208,13 @@
             route: '/dhcp'
         },
         {
+            key: 'LLDP邻居发现',
+            icon: h(moduleNavigationIcons.lldp),
+            label: 'LLDP',
+            title: 'LLDP邻居发现与设备模拟',
+            route: '/lldp'
+        },
+        {
             key: 'NTP服务器',
             icon: h(moduleNavigationIcons.ntp),
             label: 'NTP',

@@ -394,6 +394,14 @@ contextBridge.exposeInMainWorld('yangApi', {
     getRuntimeState: () => ipcRenderer.invoke('yang:getRuntimeState')
 });
 
+contextBridge.exposeInMainWorld('lldpApi', {
+    listInterfaces: () => ipcRenderer.invoke('lldp:listInterfaces'),
+    start: config => ipcRenderer.invoke('lldp:start', config),
+    stop: () => ipcRenderer.invoke('lldp:stop'),
+    getState: () => ipcRenderer.invoke('lldp:getState'),
+    clearNeighbors: () => ipcRenderer.invoke('lldp:clearNeighbors')
+});
+
 // ntp模块
 contextBridge.exposeInMainWorld('ntpApi', {
     saveNtpConfig: config => ipcRenderer.invoke('ntp:saveNtpConfig', config),

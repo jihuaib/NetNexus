@@ -370,6 +370,19 @@ function createServiceSpecs() {
             })
         },
         {
+            // CI hosts need neither capture privileges nor a physical link.
+            serviceName: PROTOCOL_PROCESS_SERVICES.LLDP,
+            worker: 'services/lldpWorker.js',
+            startOp: 'getState',
+            stopOp: 'stop',
+            createConfig: async () => null,
+            verify: async (client, result) => {
+                assert.equal(result.data.running, false);
+                assert.deepEqual(result.data.neighbors, []);
+                await assert.rejects(client.sendRequest('start', { mode: 'listen' }), /请选择 LLDP 网卡/u);
+            }
+        },
+        {
             serviceName: PROTOCOL_PROCESS_SERVICES.NTP,
             worker: 'services/ntpWorker.js',
             startOp: NtpConst.NTP_REQ_TYPES.START_NTP,
