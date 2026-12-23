@@ -60,7 +60,7 @@ function buildFeaturePageBrowserMockScript(featureApiScripts) {
         "        saveGeneralSettings: async data => ({ status: 'success', data }),",
         "        getToolsSettings: async () => ({ status: 'success', data: null }),",
         "        saveToolsSettings: async data => ({ status: 'success', data }),",
-        '        getWiresharkBmpPluginStatus: async () => ({',
+        '        getWiresharkPluginStatus: async () => ({',
         "            status: 'success',",
         '            data: { sourceExists: true, installed: false, upToDate: false }',
         '        }),',

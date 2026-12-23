@@ -71,6 +71,31 @@ LLDP 在本地二层链路上工作。普通交换机通常不会转发这类通
 
 发送间隔可设为 5–3600 秒，TTL 至少为间隔的两倍，最大为 65535 秒。模拟设备类型还可选交换机、路由器、IP 电话和无线接入点，用于声明设备能力。系统名称、端口 ID 和描述字段各不超过 255 个 UTF-8 字节。
 
+## 在 Wireshark 中解析 NVIDIA LLDP
+
+1. 打开 NetNexus 的 **设置 → 工具 → Wireshark**，在 **LLDP NVIDIA 前缀** 一行点击 **安装**。已安装旧版本时点击 **更新**。
+2. 重启 Wireshark，打开抓包文件，用显示过滤器 `netnexus_lldp` 找到带有 NVIDIA 前缀扩展的帧。查看全部 LLDP 通告仍可使用 `lldp`。
+3. 展开 **Link Layer Discovery Protocol**。机箱、端口和 TTL 由 Wireshark 解码。在 **NVIDIA LLDP - PDU Type** 下查看即时或周期更新、S 和 M 标志，在每个 **IPv4 Prefix** 或 **IPv6 Prefix** 下查看原始地址、掩码长度、完整 CIDR 和 W 标志。
+
+![在工具设置中单独安装 LLDP 插件（示例）](./images/lldp/wireshark-settings.png)
+
+插件文件为 `electron/resources/wireshark/netnexus-lldp-nvidia.lua`。也可以手动复制到 Wireshark 的 **Personal Lua Plugins** 目录后重启。用 `tshark -G folders` 可查询该目录。插件只解析 OUI 为 `48:b0:2d`、子类型为 0、1、2 的扩展，其他组织或子类型交给 Wireshark 处理。
+
+| Wireshark 显示过滤器 | 匹配的帧 |
+| --- | --- |
+| `netnexus_lldp.pdu_type == 0` | 即时更新 |
+| `netnexus_lldp.pdu_type == 1` | 周期更新 |
+| `netnexus_lldp.s == 1 && netnexus_lldp.m == 1` | 多帧更新的首帧 |
+| `netnexus_lldp.w == 1` | 至少有一条前缀恢复可达 |
+| `netnexus_lldp.prefix == "10.0.0.0/8"` | 包含指定 CIDR |
+| `netnexus_lldp.flush` | 完整的单帧空更新 |
+| `netnexus_lldp.invalid` | 无效长度、缺失或重复的 PDU 类型、同帧 W 冲突等异常 |
+| `netnexus_lldp.noncanonical` | 主机位非零。原始地址保留在地址字段中，CIDR 按掩码归一化 |
+
+可下载<a href="./captures/lldp-nvidia.pcap" download>五帧示例抓包</a>进行离线验证。第 1 帧是 NVIDIA 规范附录 A.4 的三个前缀，第 2 帧撤销 `10.0.0.0/8`，第 3、4 帧是同一次周期更新的首帧和尾帧，第 5 帧是附录 A.5 的清空通告。
+
+插件逐帧展示数据。`netnexus_lldp.prefix_count` 是当前帧的前缀 TLV 数量，包括重复条目和撤销条目。查看分片重组、撤销和 TTL 老化后的有效表，请在 NetNexus 的 **直连邻居** 中点击 **不可达前缀**。
+
 ## 查看 LLDP 报文和老化日志
 
 在 **设置 → 通用 → 日志** 中将 **日志级别** 设为 `debug`，点击 **保存设置**。正在监听的 LLDP 会立即使用新级别，无需重新启动监听。打开应用日志目录下的 `protocol-lldp.log`，搜索 `LLDP 接收报文` 查看收到的通告，搜索 `LLDP 发送报文` 查看模拟设备发出的标准 LLDP 通告。

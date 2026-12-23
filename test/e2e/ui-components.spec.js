@@ -1318,12 +1318,84 @@ test.describe('Custom UI component interactions', () => {
         await expect(generalCategory).toHaveAttribute('aria-selected', 'true');
         await expect(settingsDialog.getByRole('combobox')).toContainText('error');
 
+        // Observe the lock inside the page. A traced Playwright click can outlast the entire fade.
+        await settingsDialog.evaluate(dialog => {
+            const root = dialog.closest('.nn-modal-root');
+            window.__settingsLeaveOverflow = new Set();
+            const observer = new MutationObserver(() => {
+                if (root.style.display === 'none') observer.disconnect();
+                else if (root.classList.contains('nn-modal-fade-leave-active')) {
+                    window.__settingsLeaveOverflow.add(document.body.style.overflow);
+                }
+            });
+            observer.observe(root, { attributeFilter: ['class', 'style'] });
+            observer.observe(document.body, { attributeFilter: ['style'] });
+        });
         await settingsDialog.getByRole('button', { name: '关闭' }).click();
-        expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
-        await page.waitForTimeout(80);
-        expect(await page.evaluate(() => document.body.style.overflow)).toBe('hidden');
         await expect(settingsDialog).toBeHidden();
+        expect(await page.evaluate(() => [...window.__settingsLeaveOverflow])).toEqual(['hidden']);
         await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe(initialBodyOverflow);
+    });
+
+    test('manages the LLDP and BMP Wireshark plugins independently', async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.goto('/#/tools/packet-parser');
+        await page.evaluate(() => {
+            const plugins = {
+                bmp: { file: 'netnexus-bmp-v4-draft20.lua', installed: true, upToDate: false },
+                lldp: { file: 'netnexus-lldp-nvidia.lua', installed: false, upToDate: false }
+            };
+            const status = id => ({
+                status: 'success',
+                data: {
+                    sourceExists: true,
+                    installed: plugins[id].installed,
+                    upToDate: plugins[id].upToDate,
+                    installedPath: 'C:\\Users\\Lab\\AppData\\Roaming\\Wireshark\\plugins\\' + plugins[id].file,
+                    tsharkPath: 'C:\\Program Files\\Wireshark\\tshark.exe'
+                }
+            });
+            const change = (id, installed) => {
+                plugins[id].installed = plugins[id].upToDate = installed;
+                return status(id);
+            };
+            Object.assign(window.commonApi, {
+                getWiresharkPluginStatus: async id => status(id),
+                installWiresharkPlugin: async id => change(id, true),
+                uninstallWiresharkPlugin: async id => change(id, false),
+                openWiresharkPluginDirectory: async () => status('bmp')
+            });
+        });
+        const dialog = await openSettingsDialog(page);
+        await dialog.getByRole('tab', { name: '工具', exact: true }).click();
+        const plugins = dialog.getByRole('region', { name: 'Wireshark' });
+        const lldp = plugins.getByRole('group', { name: 'LLDP NVIDIA 前缀' });
+        const bmp = plugins.getByRole('group', { name: 'BMP v4 draft-20' });
+        await expect(lldp).toContainText('netnexus-lldp-nvidia.lua');
+        await expect(lldp.getByText('未安装')).toBeVisible();
+        await expect(lldp.getByRole('button', { name: '卸载' })).toBeDisabled();
+        await expect(bmp.getByText('需更新')).toBeVisible();
+        await expect(plugins.getByText('C:\\Program Files\\Wireshark\\tshark.exe')).toBeVisible();
+        await lldp.getByRole('button', { name: '安装', exact: true }).click();
+        await expect(lldp.getByText('已安装')).toBeVisible();
+        await expect(bmp.getByText('需更新')).toBeVisible();
+        await plugins.getByRole('button', { name: '打开插件目录' }).click();
+        await expect(lldp).toContainText('netnexus-lldp-nvidia.lua');
+        await bmp.getByRole('button', { name: '更新', exact: true }).click();
+        await expect(bmp.getByText('已安装')).toBeVisible();
+        await lldp.getByRole('button', { name: '卸载' }).click();
+        await plugins.getByRole('button', { name: '刷新状态' }).click();
+        await expect(lldp.getByText('未安装')).toBeVisible();
+        await expect(bmp.getByText('已安装')).toBeVisible();
+        await page.evaluate(() => {
+            const read = window.commonApi.getWiresharkPluginStatus;
+            window.commonApi.getWiresharkPluginStatus = async id =>
+                id === 'lldp' ? { status: 'error', msg: '无法读取插件' } : read(id);
+        });
+        await plugins.getByRole('button', { name: '刷新状态' }).click();
+        await expect(lldp.getByText('检测失败')).toBeVisible();
+        await expect(lldp.getByRole('button', { name: '安装', exact: true })).toBeDisabled();
+        await expect(bmp.getByRole('button', { name: '卸载' })).toBeEnabled();
     });
 
     test('uses settings primitives without flattening complex page layouts', async ({ page }) => {

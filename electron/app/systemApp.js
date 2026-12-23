@@ -317,9 +317,16 @@ class SystemApp {
         ipc.handle('common:getChangelogState', () => this.handleGetChangelogState());
         ipc.handle('common:markChangelogSeen', (event, version) => this.handleMarkChangelogSeen(version));
         ipc.handle('common:selectDirectory', () => this.handleSelectDirectory());
-        ipc.handle('common:getWiresharkBmpPluginStatus', () => this.handleGetWiresharkBmpPluginStatus());
-        ipc.handle('common:installWiresharkBmpPlugin', () => this.handleInstallWiresharkBmpPlugin());
-        ipc.handle('common:uninstallWiresharkBmpPlugin', () => this.handleUninstallWiresharkBmpPlugin());
+        ipc.handle('common:getWiresharkPluginStatus', (_event, pluginId) =>
+            this.handleGetWiresharkPluginStatus(pluginId)
+        );
+        ipc.handle('common:installWiresharkPlugin', (_event, pluginId) => this.handleInstallWiresharkPlugin(pluginId));
+        ipc.handle('common:uninstallWiresharkPlugin', (_event, pluginId) =>
+            this.handleUninstallWiresharkPlugin(pluginId)
+        );
+        ipc.handle('common:getWiresharkBmpPluginStatus', () => this.handleGetWiresharkPluginStatus('bmp'));
+        ipc.handle('common:installWiresharkBmpPlugin', () => this.handleInstallWiresharkPlugin('bmp'));
+        ipc.handle('common:uninstallWiresharkBmpPlugin', () => this.handleUninstallWiresharkPlugin('bmp'));
         ipc.handle('common:openWiresharkPluginDirectory', () => this.handleOpenWiresharkPluginDirectory());
     }
 
@@ -341,32 +348,32 @@ class SystemApp {
         }
     }
 
-    async handleGetWiresharkBmpPluginStatus() {
+    async handleGetWiresharkPluginStatus(pluginId) {
         try {
-            const status = await this.wiresharkPluginInstaller.getStatus();
+            const status = await this.wiresharkPluginInstaller.getStatus(pluginId);
             return successResponse(status, 'Wireshark插件状态获取成功');
         } catch (error) {
-            logger.error('Error getting Wireshark BMP plugin status:', error.message);
+            logger.error('Error getting Wireshark plugin status:', error.message);
             return errorResponse(error.message);
         }
     }
 
-    async handleInstallWiresharkBmpPlugin() {
+    async handleInstallWiresharkPlugin(pluginId) {
         try {
-            const status = await this.wiresharkPluginInstaller.install();
+            const status = await this.wiresharkPluginInstaller.install(pluginId);
             return successResponse(status, 'Wireshark插件已安装');
         } catch (error) {
-            logger.error('Error installing Wireshark BMP plugin:', error.message);
+            logger.error('Error installing Wireshark plugin:', error.message);
             return errorResponse(error.message);
         }
     }
 
-    async handleUninstallWiresharkBmpPlugin() {
+    async handleUninstallWiresharkPlugin(pluginId) {
         try {
-            const status = await this.wiresharkPluginInstaller.uninstall();
+            const status = await this.wiresharkPluginInstaller.uninstall(pluginId);
             return successResponse(status, 'Wireshark插件已卸载');
         } catch (error) {
-            logger.error('Error uninstalling Wireshark BMP plugin:', error.message);
+            logger.error('Error uninstalling Wireshark plugin:', error.message);
             return errorResponse(error.message);
         }
     }

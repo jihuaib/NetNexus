@@ -75,6 +75,12 @@
 - 字符串生成历史最大条数。
 - 报文解析历史最大条数。
 
+### Wireshark 插件
+
+在 **设置 → 工具 → Wireshark** 中可分别安装、更新或卸载 **BMP v4 draft-20** 和 **LLDP NVIDIA 前缀** 两个 Lua 插件。各行独立显示状态和文件路径。操作后重启 Wireshark 即可生效。
+
+点击 **打开插件目录** 可查看实际安装文件。点击 **刷新状态** 会重新检测 TShark 和插件版本。未检测到 TShark 时使用默认的个人插件目录。LLDP 的示例抓包和显示过滤器见 [LLDP 邻居发现与设备模拟](./LLDP.md#在-wireshark-中解析-nvidia-lldp)。
+
 ## FTP 设置
 
 ![FTP 设置](images/setting/setting-ftp.png)

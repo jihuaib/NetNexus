@@ -7,14 +7,13 @@ const { app, shell } = require('electron');
 
 const execFileAsync = promisify(execFile);
 
-const PLUGIN_FILENAME = 'netnexus-bmp-v4-draft20.lua';
-const PLUGIN_RELATIVE_PATH = path.join('resources', 'wireshark', PLUGIN_FILENAME);
+// Both source and destination names come from the bundled plugins, never from an IPC path.
+const PLUGINS = new Map([
+    ['bmp', { pluginName: 'BMP v4 TLV draft-20 (NetNexus)', pluginFilename: 'netnexus-bmp-v4-draft20.lua' }],
+    ['lldp', { pluginName: 'NVIDIA LLDP Prefix Exceptions (NetNexus)', pluginFilename: 'netnexus-lldp-nvidia.lua' }]
+]);
 
 class WiresharkPluginInstaller {
-    getSourcePath() {
-        return path.join(__dirname, '..', PLUGIN_RELATIVE_PATH);
-    }
-
     getTsharkCandidates() {
         const candidates = [];
         if (process.env.WIRESHARK_TSHARK_PATH) {
@@ -71,7 +70,7 @@ class WiresharkPluginInstaller {
             return '';
         }
 
-        return line.replace(/^Personal Lua Plugins:\s*/i, '').trim();
+        return line.replace(/^\s*Personal Lua Plugins:\s*/i, '').trim();
     }
 
     getFallbackPluginDir() {
@@ -84,7 +83,13 @@ class WiresharkPluginInstaller {
     }
 
     async resolvePluginDir() {
-        const folders = await this.findTsharkFolders();
+        // The settings page queries all plugins together. A later refresh should probe again.
+        if (!this.folderQuery) {
+            this.folderQuery = this.findTsharkFolders().finally(() => {
+                this.folderQuery = null;
+            });
+        }
+        const folders = await this.folderQuery;
         const wiresharkPluginDir = this.parsePersonalLuaPluginDir(folders.foldersOutput);
         return {
             tsharkPath: folders.tsharkPath,
@@ -105,17 +110,19 @@ class WiresharkPluginInstaller {
         }
     }
 
-    async getStatus() {
-        const sourcePath = this.getSourcePath();
+    async getStatus(pluginId) {
+        const plugin = PLUGINS.get(pluginId);
+        if (!plugin) throw new Error('不支持的 Wireshark 插件');
+        const sourcePath = path.join(__dirname, '..', 'resources', 'wireshark', plugin.pluginFilename);
         const sourceExists = fs.existsSync(sourcePath);
         const resolved = await this.resolvePluginDir();
-        const installedPath = path.join(resolved.pluginDir, PLUGIN_FILENAME);
+        const installedPath = path.join(resolved.pluginDir, plugin.pluginFilename);
         const installed = fs.existsSync(installedPath);
         const upToDate = installed && sourceExists ? await this.filesMatch(sourcePath, installedPath) : false;
 
         return {
-            pluginName: 'BMP v4 TLV draft-20 (NetNexus)',
-            pluginFilename: PLUGIN_FILENAME,
+            pluginId,
+            ...plugin,
             sourcePath,
             sourceExists,
             pluginDir: resolved.pluginDir,
@@ -128,19 +135,19 @@ class WiresharkPluginInstaller {
         };
     }
 
-    async install() {
-        const status = await this.getStatus();
+    async install(pluginId) {
+        const status = await this.getStatus(pluginId);
         if (!status.sourceExists) {
             throw new Error(`插件资源不存在: ${status.sourcePath}`);
         }
 
         await fs.promises.mkdir(status.pluginDir, { recursive: true });
         await fs.promises.copyFile(status.sourcePath, status.installedPath);
-        return this.getStatus();
+        return { ...status, installed: true, upToDate: true };
     }
 
-    async uninstall() {
-        const status = await this.getStatus();
+    async uninstall(pluginId) {
+        const status = await this.getStatus(pluginId);
         if (status.installed) {
             try {
                 await fs.promises.unlink(status.installedPath);
@@ -150,11 +157,11 @@ class WiresharkPluginInstaller {
                 }
             }
         }
-        return this.getStatus();
+        return { ...status, installed: false, upToDate: false };
     }
 
     async openPluginDirectory() {
-        const status = await this.getStatus();
+        const status = await this.getStatus('bmp');
         await fs.promises.mkdir(status.pluginDir, { recursive: true });
         const result = await shell.openPath(status.pluginDir);
         if (result) {
