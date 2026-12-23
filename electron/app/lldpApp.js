@@ -82,7 +82,7 @@ class LldpApp {
         // A one-shot process isolates native library loading even before the user selects a device.
         const worker = this.createWorker();
         try {
-            return (await worker.sendRequest('listInterfaces')).data;
+            return (await worker.sendRequest('listInterfaces', { logLevel: this.logLevel })).data;
         } finally {
             await worker.terminate();
         }

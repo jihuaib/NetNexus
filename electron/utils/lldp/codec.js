@@ -2,8 +2,16 @@ const { isIP } = require('net');
 const ipaddr = require('ipaddr.js');
 const { ETH_TYPE, ETH_MIN_LEN, ETH_MAX_LEN, ETH_HEADER_LEN } = require('../../pktParser/ethernetPacketParser');
 const { isPrefixTlv, decodePrefixUpdate } = require('./prefixCodec');
+const { isEnabled, logEvent } = require('./logging');
 
 const NEAREST_BRIDGE = Buffer.from('0180c200000e', 'hex');
+const AGENTS = new Map([
+    [0x0e, 'nearest-bridge'],
+    [0x03, 'nearest-non-tpmr-bridge'],
+    [0x00, 'nearest-customer-bridge']
+]);
+const CHASSIS_TYPES = ['', '机箱组件', '接口别名', '端口组件', 'MAC 地址', '网络地址', '接口名称', '本地分配'];
+const PORT_TYPES = ['', '接口别名', '端口组件', 'MAC 地址', '网络地址', '接口名称', '代理电路 ID', '本地分配'];
 const VLAN_TYPES = new Set([ETH_TYPE.VLAN, 0x88a8, 0x9100]);
 const TEXT_FIELDS = { 4: 'portDescription', 5: 'systemName', 6: 'systemDescription' };
 const DEVICE_BITS = { bridge: 2, wlan: 3, router: 4, phone: 5, station: 7 };
@@ -117,7 +125,7 @@ function decodeManagement(value) {
 function lldpOffset(buffer) {
     if (!Buffer.isBuffer(buffer) || buffer.length < ETH_HEADER_LEN) return null;
     // LLDP agents can use the nearest bridge, nearest non-TPMR bridge or nearest customer bridge group.
-    if (!buffer.subarray(0, 5).equals(NEAREST_BRIDGE.subarray(0, 5)) || ![0x0e, 0x03, 0x00].includes(buffer[5])) {
+    if (!buffer.subarray(0, 5).equals(NEAREST_BRIDGE.subarray(0, 5)) || !AGENTS.has(buffer[5])) {
         return null;
     }
     const source = buffer.subarray(6, 12);
@@ -136,7 +144,10 @@ function lldpOffset(buffer) {
 
 function decodeFrame(buffer, logger, onInvalid) {
     let offset = lldpOffset(buffer);
-    if (offset === null) return null;
+    if (offset === null) {
+        logEvent(logger, 'debug', '忽略不符合 LLDP 接收条件的以太网帧', null, { length: buffer?.length });
+        return null;
+    }
     const neighbor = {
         sourceMac: formatMac(buffer.subarray(6, 12)),
         systemName: '',
@@ -147,9 +158,8 @@ function decodeFrame(buffer, logger, onInvalid) {
     };
     const prefixTlvs = [];
     function discard(message) {
-        const reason = prefixTlvs.length ? message || 'LLDPDU 格式无效' : undefined;
-        if (message) logger?.error?.(message);
-        onInvalid?.(neighbor, reason);
+        logEvent(logger, 'error', message, neighbor, { length: buffer.length });
+        onInvalid?.(neighbor, prefixTlvs.length ? message : undefined);
         return null;
     }
     const limit = offset + ETH_MAX_LEN - ETH_HEADER_LEN;
@@ -169,16 +179,16 @@ function decodeFrame(buffer, logger, onInvalid) {
         offset += length;
         position++;
         // Chassis ID, port ID and TTL must appear exactly once, in that order.
-        if (position <= 3 && type !== position) return discard();
-        if (position > 3 && type >= 1 && type <= 3) return discard();
+        if (position <= 3 && type !== position) return discard('必选 TLV 缺失或顺序错误');
+        if (position > 3 && type >= 1 && type <= 3) return discard('必选 TLV 重复');
         switch (type) {
             case 0: {
-                if (length !== 0) return discard();
+                if (length !== 0) return discard('结束 TLV 长度无效');
                 // A maximum-size payload may have a four-byte FCS after the End TLV.
                 if (buffer.length > limit && buffer.length !== offset + 4) return discard(oversized);
                 if (!prefixTlvs.length) return neighbor;
                 const update = decodePrefixUpdate(prefixTlvs, (level, message) => {
-                    logger?.[level]?.(message);
+                    logEvent(logger, level, message, neighbor, { length: buffer.length });
                     neighbor.prefixNotice ||= message;
                 });
                 if (update?.error) return discard(update.error);
@@ -187,18 +197,18 @@ function decodeFrame(buffer, logger, onInvalid) {
             }
             case 1:
                 neighbor.chassisId = decodeId(value, 4);
-                if (!neighbor.chassisId) return discard();
+                if (!neighbor.chassisId) return discard('机箱 ID TLV 无效');
                 neighbor.chassisSubtype = value[0];
                 neighbor.id = value.toString('hex');
                 break;
             case 2:
                 neighbor.portId = decodeId(value, 3);
-                if (!neighbor.portId) return discard();
+                if (!neighbor.portId) return discard('端口 ID TLV 无效');
                 neighbor.portSubtype = value[0];
                 neighbor.id += ':' + value.toString('hex');
                 break;
             case 3:
-                if (length !== 2) return discard();
+                if (length !== 2) return discard('TTL TLV 长度无效');
                 neighbor.ttl = value.readUInt16BE(0);
                 break;
             case 4:
@@ -217,7 +227,37 @@ function decodeFrame(buffer, logger, onInvalid) {
                 break;
         }
     }
-    return discard(buffer.length > limit ? oversized : undefined);
+    return discard(buffer.length > limit ? oversized : '缺少完整的结束 TLV');
 }
 
-module.exports = { encodeFrame, decodeFrame };
+// Reuse the received LLDPDU. Only decode our own standard advertisements when tracing is enabled.
+function logFrame(logger, interfaceId, frame, receivedPeer) {
+    if (!isEnabled(logger, 'debug')) return;
+    const peer = receivedPeer || decodeFrame(frame);
+    if (!peer) return;
+    const { update, id: _id, ...fields } = peer;
+    const vlanIds = [];
+    for (let offset = ETH_HEADER_LEN; VLAN_TYPES.has(frame.readUInt16BE(offset - 2)); offset += 4) {
+        vlanIds.push(frame.readUInt16BE(offset) & 0x0fff);
+    }
+    logEvent(logger, 'debug', receivedPeer ? '接收报文' : '发送报文', peer, {
+        direction: receivedPeer ? 'RX' : 'TX',
+        interfaceId,
+        length: frame.length,
+        destinationMac: formatMac(frame.subarray(0, 6)),
+        agent: AGENTS.get(frame[5]),
+        vlanIds,
+        chassisType: CHASSIS_TYPES[peer.chassisSubtype],
+        portType: PORT_TYPES[peer.portSubtype],
+        ...fields,
+        nvidia: update && {
+            type: update.periodic ? '周期更新' : '即时更新',
+            S: Number(update.start),
+            M: Number(update.more),
+            prefixCount: update.prefixes.length,
+            prefixes: update.prefixes.map(({ prefix, withdraw }) => ({ prefix, W: Number(withdraw) }))
+        }
+    });
+}
+
+module.exports = { encodeFrame, decodeFrame, logFrame };

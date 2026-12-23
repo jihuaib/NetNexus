@@ -25,6 +25,7 @@ async function main() {
     });
     const invoke = (op, config) => handlers.get('lldp:' + op)({ sender }, config);
     const config = { mode: 'listen', interfaceId: 'test' };
+    app.logLevel = 'debug';
     const workers = [];
     app.createWorker = () => {
         const worker = {
@@ -34,6 +35,7 @@ async function main() {
                 this.fail = listener;
             },
             async sendRequest(op, settings) {
+                if (op === 'listInterfaces' || op === 'start') assert.equal(settings.logLevel, 'debug');
                 if (op === 'listInterfaces') return { data: [{ id: 'test' }] };
                 if (op === 'start' && !settings.interfaceId) throw new Error('missing interface');
                 if (op === 'getNeighborPrefixes') return { data: detail(settings.neighborId, true) };

@@ -1,4 +1,5 @@
-const { encodeFrame, decodeFrame } = require('./codec');
+const { encodeFrame, decodeFrame, logFrame } = require('./codec');
+const { logEvent } = require('./logging');
 const PrefixReceiver = require('./prefixReceiver');
 
 const MAX_NEIGHBORS = 256;
@@ -52,6 +53,11 @@ class LldpSession {
             this.linkWarning = '';
             this.nextLinkCheck = this.now() + 1000;
             if (this.frame) this.advertise(this.now());
+            logEvent(this.logger, 'info', '开始监听', null, {
+                interfaceId: settings.interfaceId,
+                mode: settings.mode,
+                sourceMac
+            });
             return this.getState();
         } catch (error) {
             this.transport = null;
@@ -63,6 +69,7 @@ class LldpSession {
     advertise(now) {
         this.transport.send(this.frame);
         this.txCount++;
+        logFrame(this.logger, this.config.interfaceId, this.frame);
         this.nextSend = now + this.config.interval * 1000;
     }
 
@@ -74,6 +81,11 @@ class LldpSession {
         // expiry is not a substitute for a link-down notification.
         if (!this.transport.isLinkUp()) {
             if (!this.linkWarning) {
+                logEvent(this.logger, 'warn', '链路断开，清除邻居和前缀', null, {
+                    interfaceId: this.config.interfaceId,
+                    neighbors: this.neighbors.size,
+                    prefixes: this.receiver.references.size
+                });
                 this.receiver.clearLink(now, '链路断开，清除该链路的前缀例外');
                 this.neighbors.clear();
                 this.transport.close();
@@ -82,6 +94,7 @@ class LldpSession {
         } else if (this.linkWarning) {
             this.transport = this.openTransport(this.config.interfaceId);
             this.linkWarning = '';
+            logEvent(this.logger, 'info', '链路恢复，重新监听', null, { interfaceId: this.config.interfaceId });
         }
     }
 
@@ -105,7 +118,7 @@ class LldpSession {
                 this.expire(error.receivedAt ?? now);
                 if (this.receiver.active) {
                     this.receiver.invalid(null, error.message, error.receivedAt ?? now);
-                } else this.logger?.error?.(error.message);
+                } else logEvent(this.logger, 'error', error.message, null, { interfaceId: this.config.interfaceId });
                 continue;
             }
             if (!packet) {
@@ -123,23 +136,47 @@ class LldpSession {
             });
             if (!peer || peer.sourceMac === this.config.sourceMac) continue;
             this.rxCount++;
+            logFrame(this.logger, this.config.interfaceId, frame, peer);
             // LLDP identifies a remote port by the chassis and port TLVs, not the Ethernet source.
             if (!peer.ttl) {
                 this.removeNeighbor(peer, receivedAt, '收到 TTL=0 关闭通告', frame);
                 continue;
             }
-            this.neighbors.delete(peer.id);
+            const refresh = this.neighbors.delete(peer.id);
             if (this.neighbors.size >= MAX_NEIGHBORS) {
-                this.removeNeighbor(this.neighbors.values().next().value, receivedAt, '邻居表已满，移除最早的邻居');
+                this.removeNeighbor(
+                    this.neighbors.values().next().value,
+                    receivedAt,
+                    '邻居表已满，移除最早的邻居',
+                    null,
+                    'warn'
+                );
             }
+            logEvent(this.logger, refresh ? 'debug' : 'info', refresh ? '邻居 TTL 刷新' : '邻居创建', peer, {
+                interfaceId: this.config.interfaceId,
+                systemName: peer.systemName,
+                ttl: peer.ttl,
+                expiresAt: receivedAt + peer.ttl * 1000
+            });
             this.receiver.receive(peer, receivedAt, frame);
             const { update: _update, prefixNotice: _notice, ...neighbor } = peer;
             this.neighbors.set(peer.id, { ...neighbor, lastSeen: receivedAt });
         }
     }
 
-    removeNeighbor(peer, now, reason, frame) {
-        if (this.neighbors.delete(peer.id)) this.receiver.removeNeighbor(peer, now, reason, frame);
+    removeNeighbor(peer, now, reason, frame, level = 'info') {
+        const previous = this.neighbors.get(peer.id);
+        if (!previous) return;
+        logEvent(this.logger, level, reason, peer, {
+            interfaceId: this.config.interfaceId,
+            systemName: previous.systemName,
+            ttl: peer.ttl,
+            lastSeen: previous.lastSeen,
+            removedAt: now,
+            prefixes: this.receiver.prefixCount(peer.id)
+        });
+        this.neighbors.delete(peer.id);
+        this.receiver.removeNeighbor(peer, now, reason, frame);
     }
 
     expire(now) {
@@ -201,6 +238,7 @@ class LldpSession {
 
     clearNeighbors() {
         // Hide existing rows until the next advertisement, without losing the TTL for their prefixes.
+        logEvent(this.logger, 'info', '清空邻居列表，保留 TTL 和前缀', null, { neighbors: this.neighbors.size });
         for (const peer of this.neighbors.values()) peer.hidden = true;
         return this.getState();
     }
@@ -209,19 +247,34 @@ class LldpSession {
         const transport = this.transport;
         this.transport = null;
         if (transport && !error) this.expire(this.now());
-        if (error) this.receiver.clearLink(this.now(), '网卡收发异常，清除该链路的前缀例外');
-        else this.receiver.cancelPending(this.now(), '已停止接收，放弃未完成的前缀更新');
+        if (error) {
+            logEvent(this.logger, 'error', '网卡收发异常，停止监听', null, {
+                interfaceId: this.config?.interfaceId,
+                error
+            });
+            this.receiver.clearLink(this.now(), '网卡收发异常，清除该链路的前缀例外');
+        } else this.receiver.cancelPending(this.now(), '已停止接收，放弃未完成的前缀更新');
         if (transport) {
             try {
                 if (this.shutdownFrame && !error && !this.linkWarning) {
                     transport.send(this.shutdownFrame);
                     this.txCount++;
+                    logFrame(this.logger, this.config.interfaceId, this.shutdownFrame);
                 }
             } catch (failure) {
                 error = 'LLDP 已停止，但撤销通告发送失败：' + failure.message;
+                logEvent(this.logger, 'error', '撤销通告发送失败', null, {
+                    interfaceId: this.config.interfaceId,
+                    error: failure.message
+                });
             } finally {
                 transport.close();
             }
+            logEvent(this.logger, 'info', '停止监听', null, {
+                interfaceId: this.config.interfaceId,
+                rxCount: this.rxCount,
+                txCount: this.txCount
+            });
         }
         // Freeze detail views after stop. The main process retains these when the worker exits.
         this.error = error;

@@ -14,7 +14,7 @@ const B = '198.51.100.0/24';
 const V6 = '2001:db8::/32';
 const update = (flags, ...prefixes) => 'fe05 48b02d 00 ' + flags + prefixes.join('');
 
-function fixture() {
+function fixture(logger = {}) {
     let now = 100000;
     const queue = [];
     const warnings = [];
@@ -23,7 +23,7 @@ function fixture() {
     const session = new LldpSession(
         () => transport,
         () => now,
-        { warn: message => warnings.push(message), error: message => errors.push(message) }
+        { warn: message => warnings.push(message), error: message => errors.push(message), ...logger }
     );
     session.start({ interfaceId: 'test', mode: 'listen' });
     const state = () => session.getState().receiver;
@@ -44,6 +44,105 @@ function fixture() {
         assert.deepEqual([...state().exceptions].sort(), expected.sort());
     }
     return { session, queue, enqueue, receive, advance, state, expectExceptions, warnings, errors };
+}
+
+function events(lines, name) {
+    const prefix = 'LLDP NVIDIA ' + name + ' ';
+    return lines.filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+}
+
+{
+    const info = [];
+    const debug = [];
+    let level = 'info';
+    const { receive, advance, expectExceptions } = fixture({
+        shouldLog: severity => level !== 'off' && (severity !== 'debug' || level === 'debug'),
+        info: message => info.push(message),
+        debug: message => debug.push(message)
+    });
+    receive(update('81', addA));
+    receive(update('81', addA), { id: secondChassis });
+    receive(update('81', addA), { id: secondChassis });
+    expectExceptions(A);
+    // Only the first advertisement per peer changes that peer's table.
+    const completed = events(info, '前缀更新完成');
+    assert.equal(completed.length, 2);
+    assert.deepEqual(completed[1], {
+        chassisId: '02:00:00:00:00:bb',
+        portId: '1',
+        sourceMac: '02:00:00:00:00:02',
+        type: '周期',
+        frames: 1,
+        prefixes: 1,
+        added: 1,
+        removed: 0,
+        total: 1
+    });
+    assert.deepEqual(debug, []);
+    level = 'debug';
+    receive(update('81', addA));
+    assert.equal(events(debug, '前缀更新完成')[0].added, 0);
+    receive(update('c0', restoreA));
+    advance(12);
+    receive(update('00', addV6));
+    expectExceptions(A, V6);
+    const [reassembled] = events(info, '前缀重组完成');
+    assert.equal(reassembled.type, '即时');
+    assert.equal(reassembled.frames, 2);
+    assert.equal(reassembled.prefixes, 2);
+    assert.equal(reassembled.added, 1);
+    assert.equal(reassembled.removed, 1);
+    assert.equal(reassembled.total, 1);
+    const [changes] = events(debug, '前缀变化明细');
+    assert.deepEqual(changes.added, [V6]);
+    assert.deepEqual(changes.removed, [A]);
+    assert.equal(events(debug, '前缀重组定时器启动')[0].timeoutMs, 30000);
+    assert.deepEqual(
+        events(debug, '前缀分片已接收').map(row => [row.frame, row.more]),
+        [
+            [1, true],
+            [2, false]
+        ]
+    );
+    assert.equal(events(debug, '前缀重组定时器停止')[0].elapsedMs, 12);
+
+    receive(update('c1', addB));
+    receive('', { ttl: '0000' });
+    expectExceptions(A);
+    const [cleared] = events(info, '邻居前缀已清理');
+    assert.match(cleared.reason, /TTL=0/u);
+    assert.equal(cleared.removed, 1);
+    assert.equal(cleared.total, 0);
+    assert.match(events(debug, '前缀重组定时器停止')[1].reason, /TTL=0/u);
+    assert.ok(info.every(line => !line.includes(A) && !line.includes(V6)));
+    level = 'off';
+    info.length = debug.length = 0;
+    receive(update('80', restoreA), { id: secondChassis });
+    expectExceptions();
+    assert.deepEqual(info, []);
+    assert.deepEqual(debug, []);
+}
+
+{
+    const debug = [];
+    const { receive, advance, warnings, errors } = fixture({ debug: message => debug.push(message) });
+    receive(update('c1', addA));
+    receive(update('c1', addB));
+    advance(30000);
+    receive(update('c1', addB));
+    receive(update('41', 'fe04 48b02d 01'));
+    const stopped = events(debug, '前缀重组定时器停止');
+    assert.equal(stopped.length, 3);
+    assert.match(stopped[0].reason, /新的起始帧/u);
+    assert.match(stopped[1].reason, /重组超时/u);
+    assert.equal(stopped[1].elapsedMs, 30000);
+    assert.match(stopped[2].reason, /前缀 TLV/u);
+    assert.equal(events(warnings, '前缀更新已丢弃').length, 2);
+    assert.equal(errors.length, 1, 'The decoder already reports the malformed TLV');
+    receive(update('c1', addA));
+    receive('0602 0078'); // Duplicate mandatory TLV, before any prefix TLVs.
+    assert.equal(errors.length, 2);
+    assert.match(events(debug, '前缀重组定时器停止').at(-1).reason, /格式错误/u);
 }
 
 {

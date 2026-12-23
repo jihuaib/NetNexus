@@ -64,7 +64,11 @@ for (const invalid of [
     };
     assert.equal(decodeFrame(frame(invalid), log, reject), null);
     assert.equal(rejected.partial.chassisId, mac);
-    assert.deepEqual(diagnostics.pop(), ['error', rejected.reason]);
+    const [level, diagnostic] = diagnostics.pop();
+    assert.equal(level, 'error');
+    assert.ok(diagnostic.includes(rejected.reason));
+    assert.ok(diagnostic.includes('"chassisId":"' + mac + '"'));
+    assert.ok(diagnostic.includes('"portId":"' + mac + '"'));
     assert.match(rejected.reason, /丢弃整帧/u);
 }
 

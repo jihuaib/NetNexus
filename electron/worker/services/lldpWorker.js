@@ -1,6 +1,7 @@
 const WorkerMessageHandler = require('../core/workerMessageHandler');
 const { listInterfaces, openTransport } = require('../../utils/lldp/transport');
 const LldpSession = require('../../utils/lldp/session');
+const { logEvent } = require('../../utils/lldp/logging');
 const logger = require('../../log/logger');
 
 const handler = new WorkerMessageHandler();
@@ -21,7 +22,10 @@ function poll() {
 }
 
 const operations = {
-    listInterfaces,
+    listInterfaces(config) {
+        if (config?.logLevel) logger.setLevel(config.logLevel);
+        return listInterfaces();
+    },
     start(config) {
         if (config?.logLevel) logger.setLevel(config.logLevel);
         const state = session.start(config);
@@ -40,6 +44,11 @@ for (const [name, operation] of Object.entries(operations)) {
         try {
             handler.sendSuccessResponse(id, operation(data));
         } catch (error) {
+            logEvent(logger, 'error', '操作失败', null, {
+                operation: name,
+                interfaceId: data?.interfaceId,
+                error: error.message
+            });
             handler.sendErrorResponse(id, error.message);
         }
     });

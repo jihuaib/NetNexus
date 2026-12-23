@@ -1,3 +1,5 @@
+const { logEvent } = require('./logging');
+
 // The session owns LLDP TTLs. Keep each remote port's prefixes and fragments
 // together so losing one neighbor never withdraws another port's advertisements.
 const MAX_FRAMES = 5;
@@ -78,11 +80,42 @@ class PrefixReceiver {
         return { added, removed, gained, lost };
     }
 
+    logChanges(peer, delta, event, { periodic, ...fields }) {
+        // For diagnostics count this neighbor's changes, including prefixes still held by another peer.
+        const { gained, lost } = delta;
+        const changed = gained.length || lost.length;
+        const level = periodic && !changed ? 'debug' : 'info';
+        if (periodic !== undefined) fields.type = periodic ? '周期' : '即时';
+        logEvent(this.logger, level, event, peer, {
+            ...fields,
+            added: gained.length,
+            removed: lost.length,
+            total: this.prefixCount(peer.id)
+        });
+        if (changed) {
+            logEvent(this.logger, 'debug', 'NVIDIA 前缀变化明细', peer, { added: gained, removed: lost });
+        }
+    }
+
+    finishPending(port, now, reason) {
+        const pending = port.pending;
+        port.pending = null;
+        if (pending?.startedAt !== undefined) {
+            logEvent(this.logger, 'debug', 'NVIDIA 前缀重组定时器停止', port.peer, {
+                reason,
+                frames: pending.frames,
+                elapsedMs: now - pending.startedAt
+            });
+        }
+    }
+
     removeNeighbor(peer, now, reason, frame) {
         const port = this.ports.get(peer.id);
         if (!port) return;
+        this.finishPending(port, now, reason);
         const delta = this.replacePrefixes(port, new Set());
         this.ports.delete(peer.id);
+        if (delta.lost.length) this.logChanges(peer, delta, 'NVIDIA 邻居前缀已清理', { reason });
         this.record('reset', reason, now, peer, frame, delta);
         this.warning = '';
     }
@@ -92,10 +125,10 @@ class PrefixReceiver {
         const port = this.ports.get(peer?.id);
         this.warning = `${reason}（机箱 ${chassisId || '未知'}，已收 ${port?.pending?.frames || 0} 帧）`;
         if (port) {
-            port.pending = null;
+            this.finishPending(port, now, reason);
             port.warning = this.warning;
         }
-        if (level) this.logger?.[level]?.(this.warning);
+        if (level) logEvent(this.logger, level, 'NVIDIA 前缀更新已丢弃', peer, { reason: this.warning });
         this.record(outcome, this.warning, now, peer, frame);
     }
 
@@ -110,11 +143,13 @@ class PrefixReceiver {
     }
 
     invalid(peer, reason, now, frame) {
+        // The decoder already logs malformed LLDPDUs. Only capture errors arrive without a peer.
+        const level = peer ? null : 'error';
+        const detail = reason || 'LLDPDU 格式错误，放弃重组';
         // For truncated captures without an identifiable port, no pending set is safe to reconcile.
-        if (!peer?.portId && this.cancelPending(now, reason || 'LLDPDU 格式错误，放弃重组', 'error')) return;
+        if (!peer?.portId && this.cancelPending(now, detail, level)) return;
         if (!this.ports.get(peer?.id)?.pending && !reason) return;
-        // The decoder already logs malformed TLVs. A capture error has no peer.
-        this.discard(reason || 'LLDPDU 格式错误，放弃重组', now, peer, frame, peer && reason ? null : 'error');
+        this.discard(detail, now, peer, frame, level);
     }
 
     expire(now) {
@@ -141,6 +176,14 @@ class PrefixReceiver {
         if (start) {
             if (port.pending) this.discard('收到新的起始帧，放弃未完成的前缀更新', now, port.peer);
             port.pending = { periodic, deadline: now + this.timeoutMs, frames: 0, changes: new Map() };
+            if (more) {
+                port.pending.startedAt = now;
+                logEvent(this.logger, 'debug', 'NVIDIA 前缀重组定时器启动', peer, {
+                    type: periodic ? '周期' : '即时',
+                    timeoutMs: this.timeoutMs,
+                    deadline: port.pending.deadline
+                });
+            }
         }
         const pending = port.pending;
         if (!pending) return this.discard('前缀更新缺少起始帧', now, peer, frame);
@@ -152,6 +195,14 @@ class PrefixReceiver {
                 return this.discard('同一前缀的可达性标志冲突', now, peer, frame, 'error');
             }
             pending.changes.set(prefix, withdraw);
+        }
+        if (pending.startedAt !== undefined) {
+            logEvent(this.logger, 'debug', 'NVIDIA 前缀分片已接收', peer, {
+                frame: pending.frames,
+                more,
+                prefixes: prefixes.length,
+                uniquePrefixes: pending.changes.size
+            });
         }
         // Apply even explicit W operations only once the complete update has arrived.
         if (more) return this.record('pending', `已收第 ${pending.frames} 帧，等待后续分片`, now, peer, frame);
@@ -194,7 +245,12 @@ class PrefixReceiver {
             receivedAt: now,
             prefixes: Array.from(changes, ([prefix, withdraw]) => ({ prefix, withdraw }))
         };
-        port.pending = null;
+        this.finishPending(port, now, '重组完成');
+        this.logChanges(peer, delta, frames > 1 ? 'NVIDIA 前缀重组完成' : 'NVIDIA 前缀更新完成', {
+            periodic,
+            frames,
+            prefixes: changes.size
+        });
         port.warning = '';
         this.warning = '';
     }
