@@ -24,7 +24,7 @@ function decimal(value, minimum, maximum, label) {
 }
 
 function normalizeReporters(reporters, { allowLocal = false, local } = {}) {
-    if (!Array.isArray(reporters) || !reporters.length) throw new Error('每个不可达前缀至少需要一个 Reporter');
+    if (!Array.isArray(reporters)) throw new Error('Reporter 列表格式无效');
 
     // Preserve wire order and repeated Reporter TLVs for simulator test cases.
     return Array.from(reporters, (input, index) => {

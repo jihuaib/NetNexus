@@ -49,7 +49,7 @@ async function checkFamily(store, addressFamily, afi, prefix, mask, ip, next) {
     assert.equal(preview[0].origin, 2);
     assert.equal(collectBgpGeneratedRoutes({ ...local, ...config, origin: 0 })[0].origin, 0);
     assert.throws(() => collectBgpGeneratedRoutes({ ...local, ...config, mask: afi === 1 ? 33 : 129 }), /Mask/);
-    assert.throws(() => collectBgpGeneratedRoutes({ ...local, ...config, reporters: [] }), /Reporter/);
+    assert.deepEqual(collectBgpGeneratedRoutes({ ...config, reporters: [] })[0].reporters, []);
     assert.throws(() => collectBgpGeneratedRoutes({ ...local, ...config, addPathEnabled: true }), /ADD-PATH/);
     await assert.rejects(
         generate({ nlriRules: [{ type: 'mpNextHop', mode: 'auto' }, { type: 'addPath' }] }),
@@ -108,6 +108,15 @@ async function checkFamily(store, addressFamily, afi, prefix, mask, ip, next) {
     // The NLRI alone fits (150 × 27 bytes plus prefix), but the complete UPDATE does not.
     await assert.rejects(generate({ reporters: Array(150).fill(second) }), /4096/);
     assert.deepEqual(instance.routeMap.get(before.routeKey).reporters, reporters);
+    await generate({ count: 2, ipStep: 2, reporters: [] });
+    assert.equal(result.updated, 2);
+    store.close();
+    store.open();
+    assert.deepEqual(store.queryDetail(instance.instanceKey, detailKey).reporters, []);
+    assert.deepEqual(
+        instance.queryRoutePage().list.map(row => row.reporters),
+        [[], []]
+    );
     await worker.withdrawRouteGroup('withdraw', { groupId });
     assert.equal(result.deleted, 2);
     assert.equal(instance.routeMap.size, 0);

@@ -172,6 +172,15 @@ async function run() {
     const original = normal.updates()[0].buffer;
     await generate();
     assert.deepEqual(normal.updates()[1].buffer, original);
+    // Clearing the list replaces the announcement without withdrawing the prefix.
+    await generate({ reporters: [] });
+    for (const peer of peers) {
+        const [prefixOnly] = peer.reaches()[2].nlri;
+        assert.equal(prefixOnly.prefix, input.ip);
+        assert.equal(prefixOnly.nlriLength, 5);
+        assert.deepEqual(prefixOnly.reporters, []);
+        assert.equal(peer.withdrawals().length, 0);
+    }
     worker.deleteRoute('delete', { ...input, reporters: undefined });
     for (const peer of peers) {
         const [withdrawn] = peer.withdrawals()[0].withdrawnRoutes;

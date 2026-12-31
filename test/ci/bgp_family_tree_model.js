@@ -1010,7 +1010,12 @@ for (const [name, family, secondPrefix, invalidHop] of [
     assert.ok(!getRouteResultColumns(config, [{ type: 'addPath' }]).some(column => column.key === 'pathId'));
     const duplicate = createRouteGroup(name, 'same prefix', { reporters: [reporter] });
     assert.ok(findRouteGroupOverlap([group, duplicate], group.id));
-    for (const reporters of [[], [{ reason: 65536 }], [{ timestamp: '18446744073709551616' }], [{}, { asn: 10 }]])
+    config.reporters = [];
+    assert.deepEqual(validateRouteConfig(config), {});
+    assert.deepEqual(compileRouteTreePayload(config, group).reporters, []);
+    const cleared = serializeRouteWorkspace(name, [group], group.id);
+    assert.deepEqual(restoreRouteWorkspace(name, cleared).groups, [group]);
+    for (const reporters of [null, [{ reason: 65536 }], [{ timestamp: '18446744073709551616' }], [{}, { asn: 10 }]])
         assert.ok(validateRouteConfig({ ...config, reporters }).reporters);
 }
 

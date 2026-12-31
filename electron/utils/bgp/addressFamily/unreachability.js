@@ -112,8 +112,10 @@ function parseUnreachabilityNlri(buffer, position, afi, isWithdrawn = false) {
     const end = position + length;
     if (end > buffer.length || length < 1) return invalid('length is inconsistent');
     const prefixLength = buffer[position];
-    const prefixBytes = Math.ceil(prefixLength / 8);
-    if (length < 1 + prefixBytes + (isWithdrawn ? 0 : REPORTER_MIN_BYTES)) return invalid('length is too short');
+    const trailingBytes = length - 1 - Math.ceil(prefixLength / 8);
+    // The simulator also supports prefix-only announcements. A partial Reporter is still invalid.
+    if (trailingBytes < 0 || (!isWithdrawn && trailingBytes > 0 && trailingBytes < REPORTER_MIN_BYTES))
+        return invalid('length is too short');
     if (afi !== BgpConst.BGP_AFI_TYPE.AFI_IPV4 && afi !== BgpConst.BGP_AFI_TYPE.AFI_IPV6)
         return invalid('AFI is invalid');
     if (prefixLength > (afi === BgpConst.BGP_AFI_TYPE.AFI_IPV4 ? 32 : 128))
@@ -125,10 +127,11 @@ function parseUnreachabilityNlri(buffer, position, afi, isWithdrawn = false) {
     route.nlriLength = length;
     const warnings = [];
     if (isWithdrawn) {
-        if (start < end) warnings.push('Ignored trailing data in Unreachability withdrawal');
+        if (trailingBytes > 0) warnings.push('Ignored trailing data in Unreachability withdrawal');
     } else {
         route.reporters = parseReporters(buffer.subarray(start, end), warnings);
-        if (!route.reporters.length) warnings.push('Unreachability NLRI has no valid Reporter TLVs');
+        if (trailingBytes > 0 && !route.reporters.length)
+            warnings.push('Unreachability NLRI has no valid Reporter TLVs');
     }
     if (warnings.length) route.warnings = warnings;
     return { position: end, route };

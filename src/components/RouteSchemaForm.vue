@@ -40,12 +40,14 @@
                             <span v-if="field.help" :id="`${fieldId(field)}-help`" class="route-field-help-description">
                                 {{ field.help }}
                             </span>
+                            <slot :name="`label-${field.key}`" />
                         </span>
                     </template>
                     <nn-input
                         v-if="field.type === 'input'"
                         :id="fieldId(field)"
                         :value="modelValue[field.key]"
+                        :allow-clear="field.allowClear"
                         :placeholder="field.placeholder || ''"
                         :disabled="disabled || isRouteFieldDisabled(field, modelValue)"
                         :status="errors[field.key] ? 'error' : ''"

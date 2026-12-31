@@ -324,6 +324,45 @@ test.describe('BGP family trees over actual TCP', () => {
         });
     }
 
+    test('Unreachability can use the current timestamp, omit it or remove all Reporters', async ({ page }) => {
+        await page.setViewportSize({ width: 1580, height: 960 });
+        await startPeer(page, controller, { family: AF.IPV4_UNREACHABILITY, clientFamily: 'ipv4-unreachability' });
+        await selectTabsItem(page, page.locator('.fixed-tabs'), 'IPv4 Unreachability路由');
+        const control = name => page.getByTestId('bgp-ipv4-unreachability-' + name);
+        const send = async () => {
+            const mark = controller.getClientUpdates().length;
+            await control('generate-routes-button').click();
+            const [packet] = await announced(controller, mark, 1, 81, 1);
+            return packet.mpReach.nlri[0].reporters;
+        };
+        await expect(control('generate-routes-button')).toBeEnabled();
+        const group = await control('route-workspace').getAttribute('data-active-group-id');
+        await control('tree-nlri-' + group).click();
+        const timestamp = control('reporter-1-timestamp');
+        const local = { routerId: '192.0.2.10', asn: 65000, reason: 9 };
+        await expect(timestamp).toHaveValue('');
+        const before = Math.floor(Date.now() / 1000);
+        await control('reporter-1-timestamp-now').click();
+        const value = await timestamp.inputValue();
+        expect(Number(value)).toBeGreaterThanOrEqual(before);
+        expect(Number(value)).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+        expect(await send()).toEqual([{ ...local, timestamp: value }]);
+
+        const editor = page.getByRole('region', { name: '不可达报告' });
+        await editor.getByRole('button', { name: '清空输入' }).click();
+        await expect(timestamp).toHaveValue('');
+        expect(await send()).toEqual([local]);
+        await page.getByRole('button', { name: '删除 Reporter 1' }).click();
+        await expect(timestamp).toHaveCount(0);
+        expect(await send()).toEqual([]);
+
+        await control('add-reporter').click();
+        await expect(timestamp).toHaveValue('');
+        await control('add-reporter').click();
+        await page.getByRole('button', { name: '清空 Reporter' }).click();
+        await expect(page.getByText('Reporter TLV · 0')).toBeVisible();
+    });
+
     test('Link-State negotiates from the peer form and updates numbered links in place', async ({ page }) => {
         await page.setViewportSize({ width: 1640, height: 960 });
         controller.setBgpPort(await BgpE2eController.getFreePort());
