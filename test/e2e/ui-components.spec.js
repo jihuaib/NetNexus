@@ -809,6 +809,27 @@ test.describe('Custom UI component interactions', () => {
         await expect.soft(mibFileName).toHaveCSS('line-height', '18.2px');
     });
 
+    test('keeps BGP neighbor tabs in route order including hidden tabs', async ({ page }) => {
+        await installLayoutApiFallbacks(page);
+        await page.goto('/#/bgp/bgp-peer-config');
+
+        const peers = page.locator('.bgp-peer-info-tabs').getByRole('tab', { includeHidden: true });
+        await expect(peers.first()).toHaveText('IPv4-UNC邻居');
+        await expect(peers.first()).toHaveAttribute('aria-selected', 'true');
+        const tabs = await page.locator('.fixed-tabs').getByRole('tab', { includeHidden: true }).allTextContents();
+        const routes = tabs.slice(2);
+        expect(routes).toHaveLength(19);
+        await expect(peers).toHaveText(
+            routes.map(
+                title =>
+                    title
+                        .replace(/路由$/, '')
+                        .replace(/^IPv6$/, 'IPv6-UNC')
+                        .replace(' QP', '-QP') + '邻居'
+            )
+        );
+    });
+
     test('uses compact typography for BGP neighbor lists', async ({ page }) => {
         await installLayoutApiFallbacks(page);
         await page.goto('/#/bgp/bgp-peer-config');

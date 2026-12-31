@@ -5,25 +5,7 @@
             <nn-tabs v-model:active-key="activeTabKey" @change="handleTabChange">
                 <nn-tab-pane key="bgp-config" tab="BGP配置" />
                 <nn-tab-pane key="bgp-peer-config" tab="邻居配置" />
-                <nn-tab-pane key="route-ipv4" tab="IPv4-UNC路由" />
-                <nn-tab-pane key="route-ipv4-label" tab="IPv4 Label路由" />
-                <nn-tab-pane key="route-ipv6" tab="IPv6路由" />
-                <nn-tab-pane key="route-ipv4-sr-policy" tab="IPv4 SR Policy" />
-                <nn-tab-pane key="route-ipv6-sr-policy" tab="IPv6 SR Policy" />
-                <nn-tab-pane key="route-vpnv4" tab="VPNv4路由" />
-                <nn-tab-pane key="route-vpnv6" tab="VPNv6路由" />
-                <nn-tab-pane key="route-evpn" tab="EVPN路由" />
-                <nn-tab-pane key="route-link-state" tab="Link-State路由" />
-                <nn-tab-pane key="route-link-state-vpn" tab="Link-State VPN路由" />
-                <nn-tab-pane key="route-ipv4-mvpn" tab="IPv4-MVPN路由" />
-                <nn-tab-pane key="route-ipv6-mvpn" tab="IPv6-MVPN路由" />
-                <nn-tab-pane key="route-ipv4-qp" tab="IPv4 QP路由" />
-                <nn-tab-pane key="route-ipv6-qp" tab="IPv6 QP路由" />
-                <nn-tab-pane key="route-ipv4-multicast" tab="IPv4 Multicast路由" />
-                <nn-tab-pane key="route-ipv6-multicast" tab="IPv6 Multicast路由" />
-                <nn-tab-pane key="route-ipv4-mdt" tab="IPv4 MDT路由" />
-                <nn-tab-pane key="route-ipv4-unreachability" tab="IPv4 Unreachability路由" />
-                <nn-tab-pane key="route-ipv6-unreachability" tab="IPv6 Unreachability路由" />
+                <nn-tab-pane v-for="tab in BGP_FAMILY_TABS" :key="tab.routeKey" :tab="tab.routeLabel" />
             </nn-tabs>
         </div>
 
@@ -41,6 +23,7 @@
 <script setup>
     import { ref, onActivated, watch } from 'vue';
     import { useRoute, useRouter } from 'vue-router';
+    import { BGP_FAMILY_TABS } from './bgpFamilyTabs';
 
     defineOptions({ name: 'BgpMain' });
 
@@ -49,29 +32,7 @@
     const activeTabKey = ref('bgp-config');
     const currentTab = ref(null);
     const defaultTabKey = 'bgp-config';
-    const tabKeys = new Set([
-        'bgp-config',
-        'bgp-peer-config',
-        'route-ipv4',
-        'route-ipv4-label',
-        'route-ipv6',
-        'route-ipv4-sr-policy',
-        'route-ipv6-sr-policy',
-        'route-vpnv4',
-        'route-vpnv6',
-        'route-evpn',
-        'route-link-state',
-        'route-link-state-vpn',
-        'route-ipv4-mvpn',
-        'route-ipv6-mvpn',
-        'route-ipv4-qp',
-        'route-ipv6-qp',
-        'route-ipv4-multicast',
-        'route-ipv6-multicast',
-        'route-ipv4-mdt',
-        'route-ipv4-unreachability',
-        'route-ipv6-unreachability'
-    ]);
+    const tabKeys = new Set([defaultTabKey, 'bgp-peer-config', ...BGP_FAMILY_TABS.map(tab => tab.routeKey)]);
 
     const handleTabChange = key => {
         router.push(`/bgp/${key}`);
